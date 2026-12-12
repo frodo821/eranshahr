@@ -69,7 +69,7 @@ entry points によるプラグインの発見と、プロセス内での登録�
 | `MESH_BACKENDS` | `eranshahr.mesh_backends` | `MeshBackend` |
 | `EFFECTS` | `eranshahr.effects` | `Effect` |
 | `FEATURES` | `eranshahr.features` | `FeatureKind`（種類名とレイヤのクラス。`features.base`） |
-| `DATASOURCES` | `eranshahr.datasources` | P3 で定める |
+| `DATASOURCES` | `eranshahr.datasources` | `DataSource`（`eranshahr.data.source`。P3 で定めた。`docs/p3-data.md`） |
 | `SYSTEMS` | `eranshahr.systems` | P4 で定める |
 
 - プラグインは「名前 → 引数なしのファクトリ（関数かクラス）」。entry point の値はファクトリを指す。

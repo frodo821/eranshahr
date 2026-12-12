@@ -166,10 +166,24 @@ Python コードで差し替えられることを最重要の性質とする。
 |---|---|
 | 標高・海底地形 | ETOPO 2022 / GEBCO |
 | 古気候 | CHELSA-TraCE21k（過去 2.1 万年、100 年刻み）、PaleoView |
-| 人口・土地利用 | HYDE 3.3 |
-| 河川・海岸 | HydroSHEDS、Natural Earth |
+| 人口・土地利用 | HYDE 3.5（3.3 から更新） |
+| 河川・海岸 | HydroSHEDS（HydroRIVERS）、GRWL（川幅）、Natural Earth |
 | 古代の道路・都市 | Pleiades、DARMC（ハーバード大学の古代・中世地理データ）など。ライセンスは要確認 |
 | 歴史的な境界 | （参照用として）CShapes、Euratlas など。ライセンスは要確認 |
+
+P3 で取り込んだデータ（版を固定。詳細と API は `docs/p3-data.md`）：
+
+| データ | 版・解像度 | 取得 | ライセンス（再配布の区分） | 決定・注意 |
+|---|---|---|---|---|
+| ETOPO 2022 | v1、15″ の surface（氷床上面）、15° タイル | スクリプト（NOAA NCEI、`ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/15s/15s_surface_elev_gtif/`） | CC0-1.0（free） | タイル名は北西の角。nodata −99999。CRS は EPSG:9518（WGS84 + EGM2008 高さ）を水平には 4326 として扱う |
+| CHELSA-TraCE21k | v1.0、30″、bio01（年平均気温 °C）・bio12（年降水量 kg m⁻² yr⁻¹ = mm/yr） | スクリプト（`os.zhdk.cloud.switch.ch/chelsav1/chelsa_trace/bio/CHELSA_TraCE21k_{var}_{id}_V1.0.tif`、1 ファイル約 540 MB） | **CC-BY-SA-4.0 として扱う**（share-alike）。配布元の表記が CC BY 4.0 と CC BY-SA の間で揺れているため、厳しい方に倒した | timeID n は 100(n−1)〜100(n−1)+99 年（ID 20 は 1900–1990）、ID = floor(Y/100)+1。各 ID の値は世紀の中央 100(n−1)+50 年（ID 20 は 1945 年）の値として時刻を付ける |
+| HYDE 3.5 | 5′、base / lower / upper | **手動**（doi:10.24416/UU01-F45D44、Utrecht 大学 Yoda。ボット避けがあり自動取得できない）。`<raw>/hyde35/<variant>/` に置く | CC-BY-4.0（attribution）。Klein Goldewijk et al. 2017（ESSD 9, 927）も引用 | 人口密度は inhabitants/km² → persons/m²（×1e-6）、面積（km²/セル）は楕円体上のセル面積で割って割合へ。時刻は HYDE の年をそのまま天文年として使う。不確実性は lower/upper と、その間を q で補間する層 |
+| HydroRIVERS | v1.0、eu 地域（中東を含む） | スクリプト（`data.hydrosheds.org/file/HydroRIVERS/HydroRIVERS_v10_eu_shp.zip`） | HydroSHEDS v1 の独自ライセンス（**restricted**：派生物の一部としてのみ再配布できる） | **現代の**流路。上流面積で間引き、NEXT_DOWN から DAG を作る。Lehner & Grill 2013 |
+| GRWL | v01.01（Landsat 由来の中心線と川幅） | スクリプト（Zenodo 1297434 の zip を HTTP Range で遠隔に読み、範囲のタイルだけを手元に保存） | CC-BY-4.0（attribution）。Allen & Pavelsky 2018 | 半径内の川幅の中央値を制御点に付ける。なければ水理幾何 w = 7.2·Q^0.5 |
+| Natural Earth | 5.1.1、10m の coastline・land | スクリプト（`naciscdn.org`） | パブリックドメイン（free） | land はカスピ海を水域とし、ウルミア湖は陸に含む |
+
+ライセンスは各層の出所（`Source.detail`）に `licence <SPDX> (<区分>)` として記録され、`check_export` が restricted を含む
+書き出しに警告（`strict=True` で例外）を出す。
 
 ## 7. 技術選定メモ
 - **有限要素の組み立て**：scikit-fem（純 Python で numpy/scipy だけに依存し、軽い）。

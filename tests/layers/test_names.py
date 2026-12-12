@@ -7,7 +7,9 @@ import pytest
 from eranshahr.layers import LayerName, standard_layer
 from eranshahr.layers.names import (
     CROP_YIELD,
+    CROPLAND_FRACTION,
     ELEVATION,
+    IRRIGATED_FRACTION,
     LAND_FRACTION,
     MOVEMENT_COST,
     POPULATION_DENSITY,
@@ -22,7 +24,9 @@ from eranshahr.layers.names import (
 def test_the_table_of_standard_layers() -> None:
     expected = {
         "crop_yield": "kg m-2 yr-1",
+        "cropland_fraction": "1",
         "elevation": "m",
+        "irrigated_fraction": "1",
         "land_fraction": "1",
         "movement_cost": "cost m-1",
         "population_density": "m-2",
@@ -35,7 +39,9 @@ def test_the_table_of_standard_layers() -> None:
     assert list(STANDARD_LAYERS) == sorted(expected)
     for ln in (
         CROP_YIELD,
+        CROPLAND_FRACTION,
         ELEVATION,
+        IRRIGATED_FRACTION,
         LAND_FRACTION,
         MOVEMENT_COST,
         POPULATION_DENSITY,

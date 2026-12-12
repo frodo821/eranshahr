@@ -12,3 +12,4 @@ build/
 
 # Downloaded / derived data (fetched and cached by eranshahr.layers.historical)
 data/cache/
+data/raw/

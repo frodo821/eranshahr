@@ -135,10 +135,28 @@ plugins/
   区間を払わない、という欠陥があった。上の一つの規則に置き換え、それぞれを回帰テストにした（`docs/p2-contracts.md` §4）。
   あわせて、経路のフックが受け取る `ctx.layers` が古い（祖先の上書きを含まない）点と、無関係な作用の弧の見え方を文書にした点を直した。
 
-### P3. 史実データの取り込み（MVP 地域）
+### P3. 史実データの取り込み（MVP 地域）　✅ 完了（HYDE の実ファイルでの確認を除く）
 - ETOPO、CHELSA-TraCE21k、HYDE、HydroSHEDS を取得し、切り出してメッシュへ射影する。キャッシュし、データのバージョンを固定する。
 - 海岸線と河川からメッシュを作る。
 - 完了条件：「t 年の地点 x の降水量」を史実の層から引ける。ノートブックでメッシュ上の場を地図として描ける。
+- 結果（仕様は `docs/p3-data.md`、データとライセンスは `docs/requirements.md` §6）：
+  - `eranshahr.data`：出典のプラグイン（`DataSource`、群 `eranshahr.datasources`。ETOPO 2022、CHELSA-TraCE21k、HYDE 3.5、
+    HydroRIVERS、GRWL、Natural Earth）、再開と完全性検査つきの取得、HYDE の手動取得の案内、bbox の切り出しと決定的なキャッシュ
+    （正規化した仕様の sha256 を鍵に `.npz` + JSON の sidecar）、`DataPaths`（`ERANSHAHR_DATA_DIR`、既定 `./data`）。
+  - ライセンスのモデル（SPDX、帰属、引用、再配布の区分）を各層の出所に記録し、`check_export` が restricted（HydroSHEDS）を警告する。
+    CHELSA は表記の揺れから CC-BY-SA-4.0 として扱う。
+  - 格子からメッシュへの射影：セルを投影した四辺形として P1 基底と厳密に交わらせる（または中心で近似）。密度は真のセル面積で
+    総量を保存し、示強量は重み付き平均。CHELSA は世紀の中央の年、HYDE は元の刻み。人口は persons/m²、HYDE の面積は割合へ。
+    HYDE の不確実性は lower/upper と `blend_layers`（q）で表す。
+  - 河川：HydroRIVERS から上流面積で間引いた DAG（出口はシャットゥルアラブ）、Douglas–Peucker の制御点、GRWL の川幅（なければ
+    水理幾何 w = 7.2·Q^0.5）。**流路は現代のもの**。海岸線の制約曲線と陸の割合の場。
+  - 研究領域の汎用の組み立て（`build_study_area`）：gmsh があれば海岸と本流を埋め込み 5 km〜25 km、なければ制約を落として一様
+    （その旨を `notes` に記録）。メッシュと射影した層をキャッシュする。
+  - サーサーン朝の設定（`scenarios/sasanian.py`：38–62°E、25–40°N、200–700 年、`Baseline`・`PopulationEnvelope`）、
+    `eranshahr.viz`（matplotlib は任意の extra `viz`）、`scripts/p3_overview.py`（地図の PNG と、クテシフォン・ペルセポリスの値と出所）。
+  - テスト：全ての読み手と変換を合成データで確かめる（既定の `make check`）。実データの検査はマーカー `data`（`uv run pytest -m data`）。
+  - 残り：HYDE 3.5 の実ファイル（手動取得）での単位・時刻・人口の桁の確認。埋め込んだ本流（折れ線）と地物の中心線（Catmull–Rom）の
+    ずれが `rivers` 作用の「埋め込み」判定に与える影響は P4 で確かめる。
 
 ### P4. 系の MVP とエンジン
 - スケジューラ（依存関係の解決、系ごとの刻み）と因果ログ。

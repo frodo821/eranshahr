@@ -19,6 +19,8 @@ import eranshahr
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
+USERS = sorted([*(ROOT / "scenarios").glob("*.py"), *(ROOT / "scripts").glob("*.py")])
+"""Scenario packages and scripts: held to the same rule as the examples."""
 CORE = sorted(Path(eranshahr.__file__).parent.rglob("*.py"))
 PLUGINS = sorted((ROOT / "plugins").rglob("src/**/*.py"))
 
@@ -89,6 +91,11 @@ def _imports_examples(path: Path) -> bool:
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
 def test_examples_use_only_the_public_api(path: Path) -> None:
+    assert _violations(path) == []
+
+
+@pytest.mark.parametrize("path", USERS, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_scenarios_and_scripts_use_only_the_public_api(path: Path) -> None:
     assert _violations(path) == []
 
 

@@ -9,10 +9,17 @@ requires-python = ">=3.12"
 dependencies = [
     "meshio>=5.3",
     "numpy>=2.1",
+    "pyogrio>=0.13.0",
     "pyproj>=3.7",
+    "rasterio>=1.5.2",
     "scikit-fem>=10",
     "scipy>=1.14",
     "shapely>=2.0",
+]
+
+[project.optional-dependencies]
+viz = [
+    "matplotlib>=3.11.2",
 ]
 
 [build-system]
@@ -32,6 +39,7 @@ eranshahr-gmsh = { workspace = true }
 dev = [
     "eranshahr-gmsh",
     "hypothesis>=6.120",
+    "matplotlib>=3.11.2",
     "mypy>=1.15",
     "pre-commit>=4.0",
     "pytest>=8.3",
@@ -41,26 +49,54 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests", "examples", "plugins/*/src", "plugins/*/tests"]
+src = ["src", "tests", "examples", "scenarios", "scripts", "plugins/*/src", "plugins/*/tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "PT"]
 
 [tool.ruff.lint.isort]
-# `examples` lives at the repository root (on pytest's pythonpath), not under a `src` root
-known-first-party = ["eranshahr", "eranshahr_gmsh", "examples"]
+# `examples` and `scenarios` live at the repository root (on pytest's pythonpath),
+# not under a `src` root
+known-first-party = ["eranshahr", "eranshahr_gmsh", "examples", "scenarios"]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests", "examples", "plugins/eranshahr-gmsh/src", "plugins/eranshahr-gmsh/tests"]
+files = [
+    "src",
+    "tests",
+    "examples",
+    "scenarios",
+    "scripts",
+    "plugins/eranshahr-gmsh/src",
+    "plugins/eranshahr-gmsh/tests",
+]
 
 [[tool.mypy.overrides]]
 # Untyped third-party packages (no py.typed, no stubs installed).
-module = ["gmsh", "meshio", "meshio.*", "scipy", "scipy.*", "shapely", "shapely.*", "skfem", "skfem.*"]
+module = [
+    "gmsh",
+    "meshio",
+    "meshio.*",
+    "pyogrio",
+    "pyogrio.*",
+    "rasterio",
+    "rasterio.*",
+    "scipy",
+    "scipy.*",
+    "shapely",
+    "shapely.*",
+    "skfem",
+    "skfem.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "plugins"]
-addopts = ["--import-mode=importlib", "-ra"]
+# Tests marked `data` read the real downloaded datasets (data/raw, data/cache): they are
+# deselected by default; run them with `uv run pytest -m data`.
+addopts = ["--import-mode=importlib", "-ra", "-m", "not data"]
+markers = [
+    "data: needs the real downloaded datasets under ERANSHAHR_DATA_DIR (default ./data)",
+]
 pythonpath = ["."]

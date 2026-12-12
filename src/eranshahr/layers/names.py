@@ -19,7 +19,8 @@ dimensionless quantity). Two conventions:
 
 Densities are per square metre, so integrating a layer over a region (m²) gives a total:
 :data:`POPULATION_DENSITY` integrates to persons, :data:`CROP_YIELD` to kilograms per
-year.
+year; fractions of the area (:data:`LAND_FRACTION`, :data:`CROPLAND_FRACTION`) integrate to
+areas.
 """
 
 from __future__ import annotations
@@ -29,8 +30,10 @@ from types import MappingProxyType
 from typing import Final
 
 __all__ = [
+    "CROPLAND_FRACTION",
     "CROP_YIELD",
     "ELEVATION",
+    "IRRIGATED_FRACTION",
     "LAND_FRACTION",
     "MOVEMENT_COST",
     "POPULATION_DENSITY",
@@ -96,6 +99,16 @@ MOVEMENT_COST: Final = LayerName(
 POPULATION_DENSITY: Final = LayerName(
     "population_density", "m-2", "persons per square metre (integrates to persons)"
 )
+CROPLAND_FRACTION: Final = LayerName(
+    "cropland_fraction",
+    "1",
+    "fraction of the area under cropland (integrates to the cropland area in m2)",
+)
+IRRIGATED_FRACTION: Final = LayerName(
+    "irrigated_fraction",
+    "1",
+    "fraction of the area that is irrigated cropland (integrates to the irrigated area in m2)",
+)
 CROP_YIELD: Final = LayerName(
     "crop_yield",
     "kg m-2 yr-1",
@@ -116,6 +129,8 @@ STANDARD_LAYERS: Final = MappingProxyType(
                 MOVEMENT_COST,
                 POPULATION_DENSITY,
                 CROP_YIELD,
+                CROPLAND_FRACTION,
+                IRRIGATED_FRACTION,
             ),
             key=lambda ln: ln.name,
         )

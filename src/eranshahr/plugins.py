@@ -10,7 +10,7 @@ group                    the factory returns
 eranshahr.mesh_backends  a ``eranshahr.mesh.backend.MeshBackend``
 eranshahr.effects        a ``eranshahr.features.base.Effect``
 eranshahr.features       a ``eranshahr.features.base.FeatureKind`` (kind name + layer class)
-eranshahr.datasources    (contract defined in P3)
+eranshahr.datasources    a ``eranshahr.data.source.DataSource``
 eranshahr.systems        (contract defined in P4)
 ======================== ==================================================================
 
@@ -19,8 +19,9 @@ Plugins come from three places, consulted in this order:
 1. in-process registrations (:func:`register`), e.g. from a scenario, a notebook or a test;
 2. installed distributions, via ``[project.entry-points."<group>"]`` in their metadata;
 3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``
-   and ``rivers`` effects, and the ``partition``/``area``/``network``/``river`` feature
-   kinds).
+   and ``rivers`` effects, the ``partition``/``area``/``network``/``river`` feature
+   kinds, and the ``chelsa``/``etopo``/``grwl``/``hyde35``/``hydrorivers``/
+   ``naturalearth`` data sources).
 
 A name provided by more than one installed distribution, or by a distribution and the
 built-ins, is ambiguous and raises :class:`PluginError` when looked up. An in-process
@@ -67,6 +68,14 @@ type Factory = Callable[[], object]
 
 _BUILTINS: Final[dict[str, dict[str, str]]] = {
     MESH_BACKENDS: {"builtin": "eranshahr.mesh.builtin:BuiltinBackend"},
+    DATASOURCES: {
+        "chelsa": "eranshahr.data.sources.chelsa:ChelsaTrace21k",
+        "etopo": "eranshahr.data.sources.etopo:Etopo2022",
+        "grwl": "eranshahr.data.sources.grwl:Grwl",
+        "hyde35": "eranshahr.data.sources.hyde:Hyde35",
+        "hydrorivers": "eranshahr.data.sources.hydrorivers:HydroRivers",
+        "naturalearth": "eranshahr.data.sources.naturalearth:NaturalEarth",
+    },
     EFFECTS: {
         "rivers": "eranshahr.features.river:RiverEffect",
         "roads": "eranshahr.features.network:RoadEffect",

@@ -1,0 +1,22 @@
+"""The built-in data sources (registered in the ``eranshahr.datasources`` plugin group).
+
+====================  =====================================================================
+name                  source
+====================  =====================================================================
+``chelsa``            :class:`~.chelsa.ChelsaTrace21k` (CHELSA-TraCE21k v1.0: bio01, bio12)
+``etopo``             :class:`~.etopo.Etopo2022` (ETOPO 2022 15" surface elevation)
+``hyde35``            :class:`~.hyde.Hyde35` (HYDE 3.5, base variant; manual download)
+``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region)
+``grwl``              :class:`~.grwl.Grwl` (GRWL v01.01 river widths)
+``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land)
+====================  =====================================================================
+"""
+
+from eranshahr.data.sources.chelsa import ChelsaTrace21k
+from eranshahr.data.sources.etopo import Etopo2022
+from eranshahr.data.sources.grwl import Grwl
+from eranshahr.data.sources.hyde import Hyde35
+from eranshahr.data.sources.hydrorivers import HydroRivers
+from eranshahr.data.sources.naturalearth import NaturalEarth
+
+__all__ = ["ChelsaTrace21k", "Etopo2022", "Grwl", "Hyde35", "HydroRivers", "NaturalEarth"]
