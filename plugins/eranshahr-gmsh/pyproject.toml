@@ -1,0 +1,22 @@
+[project]
+name = "eranshahr-gmsh"
+version = "0.0.1"
+description = "gmsh-based constrained mesh generation backend for eranshahr."
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+# gmsh itself is added in P2a, when the backend is implemented.
+dependencies = ["eranshahr"]
+
+[project.entry-points."eranshahr.mesh_backends"]
+gmsh = "eranshahr_gmsh:BACKEND_NAME"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eranshahr_gmsh"]
+
+[tool.uv.sources]
+eranshahr = { workspace = true }
