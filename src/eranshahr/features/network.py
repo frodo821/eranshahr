@@ -11,6 +11,8 @@ Model
 - **properties** per edge. ``cost_factor``: travel cost per metre along the edge, in the
   same units as the routing cost field (see ``eranshahr.space.routing``); lower than the
   terrain's cost means the road speeds travel. Required by :class:`RoadEffect`.
+  ``one_way``: non-zero (conventionally ``1.0``) makes the edge passable only from its
+  ``start`` node to its ``end`` node in routing; absent or ``0`` means both ways.
 
 Planarity: edges never cross. :meth:`NetworkLayer.add_edge` *makes* the network planar:
 wherever the new edge crosses an existing edge (or passes within ``tol`` of an existing
@@ -55,10 +57,13 @@ from eranshahr.features.topology import TopologyError
 from eranshahr.layers.base import Points
 from eranshahr.space.routing import RoutingGraph
 
-__all__ = ["COST_FACTOR", "NetworkEdge", "NetworkLayer", "RoadEffect"]
+__all__ = ["COST_FACTOR", "ONE_WAY", "NetworkEdge", "NetworkLayer", "RoadEffect"]
 
 COST_FACTOR: Final = "cost_factor"
 """Edge property: routing cost per metre along the edge."""
+ONE_WAY: Final = "one_way"
+"""Edge property: non-zero means routing may follow the edge only from ``start`` to
+``end`` (pieces of a split edge inherit it, and keep the direction)."""
 
 type EdgeCurve = CatmullRom | HermiteCurve | Polyline
 
@@ -669,10 +674,13 @@ class RoadEffect(Effect):
     """Core effect: overlays a :class:`NetworkLayer` on the routing graph.
 
     ``routing`` returns ``graph.with_network(ctx.features[layer],
-    access_spacing=..., label=self.name)`` (see :meth:`RoutingGraph.with_network`);
-    ``access_spacing`` defaults to ``ctx.mesh.median_edge_length``. Registered as the
-    built-in effect ``"roads"`` (zero-argument construction reads the feature layer
-    ``"roads"``). Run it before effects that cut edges (walls).
+    access_spacing=..., label=self.name)`` (see :meth:`RoutingGraph.with_network`): two
+    arcs per road segment, one for edges with the :data:`ONE_WAY` property, plus two-way
+    access arcs labelled ``"roads.access"``. ``access_spacing`` defaults to
+    ``ctx.mesh.median_edge_length``. Registered as the built-in effect ``"roads"``
+    (zero-argument construction reads the feature layer ``"roads"``). It declares no
+    ordering; effects that cut or cost its arcs (walls, rivers) declare
+    ``after=("roads",)`` (or ``depends_on`` if they need the roads).
     """
 
     name = "roads"

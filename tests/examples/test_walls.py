@@ -11,6 +11,7 @@ from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.features.base import (
     Effect,
     EffectContext,
+    EffectOrderError,
     FeatureHistory,
     FeatureLayer,
     apply_routing_effects,
@@ -23,7 +24,7 @@ from eranshahr.features.topology import TopologyError
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import rectangle_mesh
 from eranshahr.space.routing import Route, RoutingGraph
-from examples.walls import PENALTY, WALL, Gate, Wall, WallEffect, WallLayer, wall_kind
+from examples.walls import CUT_AFTER, PENALTY, WALL, Gate, Wall, WallEffect, WallLayer, wall_kind
 
 SIDE = 100_000.0
 H = 5_000.0  # mesh spacing: 20 x 20 cells
@@ -132,13 +133,34 @@ def test_a_gate_can_admit_roads_only() -> None:
     assert route([WallEffect()], walls=frontier(gate)).cost == pytest.approx(BASE)
 
 
-def test_walls_cut_roads_only_when_applied_after_them() -> None:
+class Way(RoadEffect):
+    """The roads effect under a name that sorts after ``"walls"``."""
+
+    name = "way"
+
+
+def test_walls_cut_the_roads_they_run_after_whatever_the_input_order() -> None:
     walls, roads = frontier(), road()
-    assert not route([RoadEffect(), WallEffect()], walls=walls, roads=roads).reachable
-    # the documented order matters: a wall applied first cannot cut a road added later
-    later = route([WallEffect(), RoadEffect()], walls=walls, roads=roads)
-    assert later.reachable
-    assert later.cost < 0.3 * BASE
+    for effects in (
+        [RoadEffect(), WallEffect()],  # default after=CUT_AFTER names "roads"
+        [WallEffect(), RoadEffect()],
+        [RoadEffect(), WallEffect(depends_on=("roads",))],
+        [WallEffect(depends_on=("roads",)), RoadEffect()],
+        [Way(), WallEffect(after=("way",))],
+        [WallEffect(after=("way",)), Way()],
+        [Way(), WallEffect(depends_on=("way",))],
+    ):
+        assert not route(effects, walls=walls, roads=roads).reachable
+    # without a declaration, ties go by name: "way" runs after "walls" and is not cut
+    for effects in ([Way(), WallEffect()], [WallEffect(), Way()]):
+        later = route(effects, walls=walls, roads=roads)
+        assert later.reachable
+        assert later.cost < 0.3 * BASE
+    assert WallEffect().after == CUT_AFTER == ("canals", "rivers", "roads")
+    # soft: absent effects are ignored; hard: a missing dependency is an error
+    assert not route([WallEffect()], walls=walls).reachable
+    with pytest.raises(EffectOrderError, match="roads"):
+        route([WallEffect(depends_on=("roads",))], walls=walls)
 
 
 # ------------------------------------------------------------------------- penalties
@@ -161,8 +183,8 @@ def test_penalised_edges_keep_their_ids_and_the_rest_is_untouched() -> None:
     factors = effect.crossing_factors(g0, frontier())
     g1 = effect.routing(g0, context(walls=frontier()))
     hit = factors > 1
-    assert hit.sum() == len(g0.edges_crossing([(WALL_X, -1e3), (WALL_X, SIDE + 1e3)]))
-    np.testing.assert_array_equal(g1.edges, g0.edges)
+    assert hit.sum() == len(g0.arcs_crossing([(WALL_X, -1e3), (WALL_X, SIDE + 1e3)]))
+    np.testing.assert_array_equal(g1.arcs, g0.arcs)
     np.testing.assert_allclose(g1.weights[hit], 10.0 * g0.weights[hit])
     np.testing.assert_array_equal(g1.weights[~hit], g0.weights[~hit])
 

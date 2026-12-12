@@ -28,6 +28,7 @@ from eranshahr.features.base import (
     FeatureLayer,
     apply_effects,
     apply_routing_effects,
+    effect_order_graph,
     feature_kind,
     load_effects,
 )
@@ -36,6 +37,7 @@ from eranshahr.features.network import COST_FACTOR, NetworkLayer
 from eranshahr.features.spline import Polyline
 from eranshahr.layers.base import Points
 from eranshahr.layers.layerset import LayerSet
+from eranshahr.layers.names import CROP_YIELD, ELEVATION, WATER_AVAILABILITY
 from eranshahr.mesh.fields import MeshField, MeshFieldLayer
 from eranshahr.mesh.spec import rectangle_mesh
 from eranshahr.space.routing import RoutingGraph
@@ -147,8 +149,8 @@ def layers() -> LayerSet:
     def constant(name: str, value: float) -> MeshFieldLayer:
         return MeshFieldLayer.constant(name, MeshField(MESH, np.full(MESH.n_nodes, value)))
 
-    elev = MeshFieldLayer.constant("elevation", MeshField.from_function(MESH, elevation))
-    return LayerSet.of(elev, constant("water", 1.0), constant("yield", 2.0))
+    elev = MeshFieldLayer.constant(ELEVATION.name, MeshField.from_function(MESH, elevation))
+    return LayerSet.of(elev, constant(WATER_AVAILABILITY.name, 1.0), constant(CROP_YIELD.name, 2.0))
 
 
 def graph() -> RoutingGraph:
@@ -158,6 +160,13 @@ def graph() -> RoutingGraph:
 @pytest.mark.usefixtures("examples_installed")
 def test_all_examples_compose_by_name_with_the_core_roads() -> None:
     names = ["roads", "canals", "walls", "dams"]
+    # the walls run last by declaration (after=CUT_AFTER), not by the accident of names
+    order = effect_order_graph(names)
+    assert order.ancestors("walls") == ("canals", "roads")
+    assert {str(e) for e in order.edges} == {
+        "canals -> walls (after, declared by 'walls')",
+        "roads -> walls (after, declared by 'walls')",
+    }
     for water_gate in (False, True):
         ctx = EffectContext(T, MESH, features(water_gate=water_gate), layers())
         g = apply_routing_effects(names, graph(), ctx)
@@ -169,15 +178,15 @@ def test_all_examples_compose_by_name_with_the_core_roads() -> None:
             assert by_canal == pytest.approx(0.1 * 80_000.0, rel=1e-6)
         else:  # the wall cut the canal: no boat crosses it
             assert by_canal > 5 * 0.1 * 80_000.0
-            crossing = g.edges_crossing([(WALL_X, -1_000.0), (WALL_X, 70_000.0)])
+            crossing = g.arcs_crossing([(WALL_X, -1_000.0), (WALL_X, 70_000.0)])
             assert "canals" not in {g.label_of(int(k)) for k in crossing}
 
         world = apply_effects(names, ctx)
         canal_side = np.array([[30_000.0, 21_000.0]])
         reservoir = np.array([[76_000.0, 80_000.0]])
-        assert world["yield"].values(T, canal_side)[0] == pytest.approx(3.0)
-        assert world["water"].values(T, reservoir)[0] == pytest.approx(4.0)
-        assert world["water"].sample(T, reservoir).provenance_at(0).latest.name == (
+        assert world[CROP_YIELD.name].values(T, canal_side)[0] == pytest.approx(3.0)
+        assert world[WATER_AVAILABILITY.name].values(T, reservoir)[0] == pytest.approx(4.0)
+        assert world[WATER_AVAILABILITY.name].sample(T, reservoir).provenance_at(0).latest.name == (
             "dams.dam:upper.reservoir"
         )
-        assert world["elevation"] is ctx.layers["elevation"]  # walls/roads override nothing
+        assert world[ELEVATION.name] is ctx.layers[ELEVATION.name]  # walls/roads override nothing

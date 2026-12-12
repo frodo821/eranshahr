@@ -23,12 +23,16 @@ curve (a frontier wall, a city's ring) with optional :class:`Gate` openings. A g
 stretch of ``width`` metres of the wall, centred on the wall point nearest to its ``xy``.
 ``geometry(fid)`` is the *solid* wall (gates cut out), polygonised at the layer's ``tol``.
 
-:class:`WallEffect` removes every routing edge whose segment crosses a solid stretch
+:class:`WallEffect` removes every routing arc whose segment crosses a solid stretch
 (an impassable wall), or multiplies its weight by the wall's ``penalty`` property (a
-wall that slows rather than stops: a ditch, a customs line). At gates, edges pass freely,
-or only edges carrying one of the effect's ``gate_labels`` (e.g. ``("roads",)``: the
-gate lets the road through, not cross-country travel). Run it *after* effects that add
-edges (``"roads"``, ``"canals"``), so the wall also cuts them.
+wall that slows rather than stops: a ditch, a customs line). Both directions of a
+crossing are cut alike. At gates, arcs pass freely, or only arcs carrying one of the
+effect's ``gate_labels`` (e.g. ``("roads",)``: the gate lets the road through, not
+cross-country travel; add ``"rivers.bridge"`` if a bridged road passes the gate). The
+wall must act *after* the effects that add arcs, so it also cuts them: it declares
+``after=("canals", "rivers", "roads")`` by default (soft: each only if applied), and
+takes other names for arc-adding plugins (``after=``) or for effects it cannot do
+without (``depends_on=``). The order of the list given to ``apply_*`` never matters.
 """
 
 from __future__ import annotations
@@ -72,7 +76,7 @@ WALL: Final = "wall"
 """The feature kind's name (``WallLayer.kind``)."""
 
 PENALTY: Final = "penalty"
-"""Wall property: factor (``>= 1``) multiplying the weight of edges crossing the wall.
+"""Wall property: factor (``>= 1``) multiplying the weight of arcs crossing the wall.
 Absent: the effect's default (impassable unless the effect says otherwise)."""
 
 ENTRY_POINTS: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
@@ -245,17 +249,25 @@ def wall_kind() -> FeatureKind:
     return FeatureKind(WALL, WallLayer, "walls with gates that cut or slow routes")
 
 
+CUT_AFTER: Final = ("canals", "rivers", "roads")
+"""The arc-adding effects :class:`WallEffect` runs after by default (when applied)."""
+
+
 class WallEffect(Effect):
-    """Cuts (or penalises) routing edges that cross walls.
+    """Cuts (or penalises) routing arcs that cross walls.
 
     - ``layer``: name of the :class:`WallLayer` in ``ctx.features`` (default ``"walls"``);
     - ``penalty``: weight factor (``>= 1``) for walls without a :data:`PENALTY` property;
-      ``None`` (default) makes them impassable (edges removed);
-    - ``gate_labels``: ``None`` (default) lets every edge through gates; otherwise only
-      edges whose label is in it (exact match, e.g. ``("roads",)``) pass, the others are
-      treated as crossing a solid wall.
+      ``None`` (default) makes them impassable (arcs removed);
+    - ``gate_labels``: ``None`` (default) lets every arc through gates; otherwise only
+      arcs whose label is in it (exact match, e.g. ``("roads",)``) pass, the others are
+      treated as crossing a solid wall;
+    - ``after``: the effects whose arcs the walls cut, run first when they are applied
+      (default :data:`CUT_AFTER`: ``"canals"``, ``"rivers"``, ``"roads"``);
+    - ``depends_on``: effects that must also be applied (and run first), e.g.
+      ``("roads",)`` for a scenario that is meaningless without them.
 
-    An edge crossing several walls gets the largest factor (impassable wins). Edges
+    An arc crossing several walls gets the largest factor (impassable wins). Arcs
     crossing a solid stretch are cut whatever their label. Registered as the effect
     ``"walls"`` (the zero-argument construction).
     """
@@ -268,12 +280,16 @@ class WallEffect(Effect):
         *,
         penalty: float | None = None,
         gate_labels: Sequence[str] | None = None,
+        after: Sequence[str] = CUT_AFTER,
+        depends_on: Sequence[str] = (),
     ) -> None:
         if penalty is not None and not (math.isfinite(penalty) and penalty >= 1):
             raise ValueError(f"penalty must be finite and >= 1, got {penalty}")
         self.layer = layer
         self.penalty = penalty
         self.gate_labels = None if gate_labels is None else tuple(gate_labels)
+        self.after = tuple(after)
+        self.depends_on = tuple(depends_on)
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
         """``KeyError`` if ``ctx.features`` lacks the layer, ``TypeError`` if it is not a
@@ -290,17 +306,17 @@ class WallEffect(Effect):
         finite = hit & np.isfinite(factor)
         if finite.any():
             graph = graph.with_weights(np.where(finite, graph.weights * factor, graph.weights))
-        return graph.without_edges(np.flatnonzero(np.isinf(factor)))
+        return graph.without_arcs(np.flatnonzero(np.isinf(factor)))
 
     def crossing_factors(self, graph: RoutingGraph, walls: WallLayer) -> NDArray[np.float64]:
-        """Per edge of ``graph``, the factor its weight is multiplied by: ``1`` if it
+        """Per arc of ``graph``, the factor its weight is multiplied by: ``1`` if it
         crosses no wall, ``inf`` if it must be removed."""
-        factor = np.ones(graph.n_edges, dtype=np.float64)
+        factor = np.ones(graph.n_arcs, dtype=np.float64)
         passing: NDArray[np.bool_] | None = None
         if self.gate_labels is not None:
-            passing = np.zeros(graph.n_edges, dtype=bool)
+            passing = np.zeros(graph.n_arcs, dtype=np.bool_)
             for label in self.gate_labels:
-                passing[graph.edges_labelled(label)] = True
+                passing[graph.arcs_labelled(label)] = True
         for fid in walls.ids:
             f = walls.properties(fid).get(PENALTY, self.penalty)
             wall_factor = math.inf if f is None else f
@@ -313,10 +329,10 @@ class WallEffect(Effect):
 
 
 def _crossing(graph: RoutingGraph, lines: Any) -> NDArray[np.bool_]:
-    """Edges of ``graph`` whose segment touches any part of ``lines`` (shapely lines)."""
-    out = np.zeros(graph.n_edges, dtype=bool)
+    """Arcs of ``graph`` whose segment touches any part of ``lines`` (shapely lines)."""
+    out = np.zeros(graph.n_arcs, dtype=np.bool_)
     for part in shapely.get_parts(lines):
-        out[graph.edges_crossing(shapely.get_coordinates(part))] = True
+        out[graph.arcs_crossing(shapely.get_coordinates(part))] = True
     return out
 
 

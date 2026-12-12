@@ -38,7 +38,7 @@ docstring を正とし、このファイルを直す。要件は `docs/requireme
 
 ### import の層（循環を避けるため、下から上へだけ import する）
 ```
-core, layers
+core, layers（layers.names を含む）
   └ features.spline, features.ids, plugins, space.projection
       └ mesh.spec
           └ features.base（mesh/routing は TYPE_CHECKING でのみ参照）
@@ -47,6 +47,7 @@ core, layers
                       └ mesh.backend, mesh.builtin, mesh.io, mesh.assembly, mesh.project
                       └ space.routing（NetworkLayer は TYPE_CHECKING）
                           └ features.partition, features.area, features.network
+                              └ features.river（NetworkLayer を包む）
 ```
 例外：`layers.base.Layer.integrate` は関数の中で `mesh.fields` を遅延 import する。
 `features.base` の組み込みの種類のファクトリ（`partition_kind` など）も各モジュールを関数の中で import する。
@@ -73,7 +74,7 @@ entry points によるプラグインの発見と、プロセス内での登録�
 
 - プラグインは「名前 → 引数なしのファクトリ（関数かクラス）」。entry point の値はファクトリを指す。
 - 解決の順：プロセス内登録（`register`）→ インストール済みの配布物の entry point → 本体の組み込み
-  （`_BUILTINS`：`builtin` メッシュ backend、`roads` 作用、`partition`/`area`/`network` の地物の種類。
+  （`_BUILTINS`：`builtin` メッシュ backend、`roads`/`rivers` 作用、`partition`/`area`/`network`/`river` の地物の種類。
   モジュールは遅延 import）。
 - 型の確認はグループごとの入口が行う：`mesh.backend.get_backend`、`features.base.load_effects`、
   `features.base.feature_kind`（期待した型でなければ `TypeError`）。
@@ -92,6 +93,28 @@ entry points によるプラグインの発見と、プロセス内での登録�
   検証地域は `SASANIAN_LONLAT_BOUNDS = (38, 25, 62, 40)`。
 - `lonlat_box(projection, bounds, points_per_side=64)`：経緯度の矩形を投影した CCW のリング
   （辺を細分してある）。`MeshSpec` の領域にそのまま使える。
+
+### `eranshahr.layers.names`（P2d で追加）
+標準の層名と単位。作用・系・データの読み込みは `LayerSet` の層を名前で引くので、同じ量は同じ名前・同じ単位で置く
+（P2c の書きにくさ 2 への対応）。`LayerName(name, unit, description)`（frozen。`str()` は名前）、定数、`STANDARD_LAYERS`
+（名前 → `LayerName`、名前順）、`standard_layer(name)`（無ければ既知の名前を添えた `KeyError`）。`eranshahr.layers` から
+`LayerName` と `standard_layer` を再公開する。単位は SI の単位文字列（UDUNITS 風）。年あたりの量は秒ではなく `yr`（ユリウス年）で、
+水の `kg m-2 yr-1` は mm/yr と同じ数値。密度は m² あたりなので、領域で積分すると総量になる。
+
+| 定数 | 名前 | 単位 | 意味 |
+|---|---|---|---|
+| `ELEVATION` | `elevation` | `m` | 平均海面からの地表の高さ |
+| `PRECIPITATION` | `precipitation` | `kg m-2 yr-1` | 年降水量（= mm/yr） |
+| `TEMPERATURE` | `temperature` | `degC` | 年平均の地上気温。古気候データと作物の閾値が °C で与えられるためケルビンにしない |
+| `LAND_FRACTION` | `land_fraction` | `1` | 陸の割合（1 陸、0 開水面） |
+| `WATER_AVAILABILITY` | `water_availability` | `kg m-2 yr-1` | 面積・年あたりの利用可能な更新性の水（天水と河川・灌漑の供給）を水深で（= mm/yr）。ダムの例が書き換える |
+| `SOIL_FERTILITY` | `soil_fertility` | `1` | 相対的な土壌の肥沃度（基準の土壌が 1、不毛が 0） |
+| `MOVEMENT_COST` | `movement_cost` | `cost m-1` | 地形を 1 m 進む費用。経路の費用の単位（時間・日数・価格などシナリオが決める）による。`RoutingGraph.from_mesh` の費用場、道路の `cost_factor`、河川の渡河費用は同じ単位 |
+| `POPULATION_DENSITY` | `population_density` | `m-2` | 1 m² あたりの人数（積分すると人数） |
+| `CROP_YIELD` | `crop_yield` | `kg m-2 yr-1` | 面積・年あたりの主穀の収穫量（穀物換算。積分すると kg/yr）。水路の例が書き換える |
+
+コアと例は該当する量にこの定数を使う（ダムの例の既定は `ELEVATION`・`WATER_AVAILABILITY`、水路の例は `CROP_YIELD`）。
+表にない層は自由な名前でよい。
 
 ### `eranshahr.mesh.spec`（実装済）
 backend との境界になるデータ型。**メッシュは海も含む**。海陸は場であってメッシュの性質ではない。
@@ -268,7 +291,7 @@ scikit-fem（`MeshTri` と `ElementTriP1`、DOF i ＝ 節点 i）で組み立て
 - `next_id(namespace, taken)`：使われていない最小の整数キー。`parse_id`、`namespace_of`、`key_of`、`is_derived`。
 
 ### `eranshahr.features.base`（プロトコル・履歴・読み込みは実装済。作用の適用は実装済・impl-areanet）
-- 種類の定数 `PARTITION="partition"`、`AREA="area"`、`NETWORK="network"`。`Properties = Mapping[str, float]`、
+- 種類の定数 `PARTITION="partition"`、`AREA="area"`、`NETWORK="network"`、`RIVER="river"`。`Properties = Mapping[str, float]`、
   `freeze_properties(props)`（読み取り専用・キー順・有限の float に揃える）。
 - `Region`（Protocol）：`polygon(tol=None) -> Polygon | MultiPolygon`。`PolygonRegion(geometry)`（`from_ring`）、
   `FeatureRegion(layer, fid)`（面状の地物を領域として使う。常にレイヤ自身の `tol` の多角形）。
@@ -277,32 +300,61 @@ scikit-fem（`MeshTri` と `ElementTriP1`、DOF i ＝ 節点 i）で組み立て
   線は LineString/MultiLineString、点は Point/MultiPoint）、`properties(fid)`。具体的なレイヤは不変の値で、
   編集は新しいレイヤを返すか `TopologyError`。
 - `FeatureKind(kind, layer_type, description="")`：`eranshahr.features` プラグインのファクトリが返すもの。
-  `feature_kind(name)` が型と `kind == name` を確かめて返す。組み込みは `partition`/`area`/`network`。
+  `feature_kind(name)` が型と `kind == name` を確かめて返す。組み込みは `partition`/`area`/`network`/`river`。
   地物レイヤは `tol`（分割は領域も）が要るので「空のレイヤ」は作らない。
 - `Change(t, source, operation, added=(), removed=(), modified=(), detail="")`：なぜ・どう変わったか。
   `source` は P1 の `Source`。系（モデル）による変更のために `SourceKind.MODEL` を追加した。
   ID の一覧は**副作用で変わった地物も含む**（頂点を動かした隣の面、交差で分割された道路片など）。
   道路網では ID は辺の片で、ラベル表は元の ID がキーなので、元の ID の説明は `pieces(origin)` を介して引く。
 - `diff_layers(old, new) -> (added, removed, modified)`：ID の集合の差と、幾何（`shapely.normalize` 後に厳密比較）
-  か属性が変わった共通 ID。
+  か属性が変わった共通 ID。幾何とスカラーの属性のほかに地物ごとのデータを持つレイヤは、任意のメソッド
+  `feature_data(fid)`（`==` で比べる値を返す）を定義でき、両方の版にあればその違いも `modified` に数える
+  （`RiverLayer` は幅・流量のプロファイルを返す。P2d）。
 - `FeatureHistory[L](times, versions, changes)`：時刻付きの版と変更記録。`start(t, layer, source)`、
   `record(layer, change)`（時刻は減らない。同時刻は後勝ち。`added`/`removed` が ID の増減と食い違えば `ValueError`）、
   `record_edit(layer, t, source, operation, *, detail="")`（`diff_layers` で一覧を埋めて記録）、`at(t)`、`latest`、
   `changes_between(t0, t1)`、`changes_of(fid)`（その地物が今の形になった理由の一覧）。
 - `EffectContext(t, mesh, features, layers=LayerSet(), rng=None)`：作用が見てよいもの。`features` は名前 → 地物レイヤ、
   `layers` は**作用を適用する前の**場の層（標高・水など。ダムや水路が地形を見るため）、`rng` は乱数
-  （`rng.stream("effect", name, ...)` で引く）。
+  （`rng.stream("effect", name, ...)` で引く）。適用中、各作用のフック（`overrides` と `routing`）には、`layers` を
+  「適用前の層＋順序グラフでのその作用の**祖先**の上書き」に差し替えた複製が渡る（P2d）。
 - `Effect`（基底クラス）：`name` を設定し、必要なフックだけ上書きする。
-  `overrides(ctx) -> {層名: [Override, ...]}`、`routing(graph, ctx) -> RoutingGraph`（足す辺には作用の名前のラベルを付ける）。
-  既定は何もしない。**順序は呼び出し側が決める**：辺を足す作用（`roads`、水路）を、辺を切る作用（城壁）より前に置く。
+  `overrides(ctx) -> {層名: [Override, ...]}`、`routing(graph, ctx) -> RoutingGraph`（足す弧には作用の名前のラベルを付ける。
+  両向きは `with_edges`、一方向は `with_arcs`）。既定は何もしない。
+  **順序は作用が宣言する**（P2d）。3 種類の制約（いずれも作用名の tuple、既定 `()`、クラス属性か `__init__` で設定）：
+  - `depends_on`（必須）：その作用の後に適用し、その作用が適用集合に**なければ** `EffectOrderError`。無いと困るものだけを宣言する。
+  - `after`（任意）：その作用が**あれば**その後に適用。無ければ無視。
+  - `before`（任意）：その作用が**あれば**その前に適用。
+  3 種類から一つの順序グラフを作り、位相順（同順位は名前順）に適用する。制約のない作用どうしは名前順で並ぶので、
+  他の作用の弧に作用する（切る・費用を課す）作用はそれを `after`/`before`/`depends_on` で宣言しなければならない
+  （名前順に頼らない）。例：城壁は `after=("canals", "rivers", "roads")`、水路は `before=("rivers",)`、河川は `after=("roads",)`。
 - `load_effects(effects)`：`Effect` はそのまま、文字列は `eranshahr.effects` プラグイン名として作る
   （`Effect` でなければ `TypeError`、未知の名前は `PluginError`）。
-- `apply_effects(effects, ctx) -> LayerSet`：`ctx.layers` に、作用の順（名前は `load_effects` で解決）、
-  各作用の層名の昇順で上書きを重ねる。各 Override は `name=f"{effect.name}.{override.name}"` に付け替える
-  （kind が OVERRIDE 以外なら `ValueError`）。存在しない層は `KeyError`、空の `name` の作用は `ValueError`。
+- `effect_order_graph(effects) -> EffectOrder`（P2d）：解決済みの順序グラフ。`EffectOrder(names, edges)` の `names` は適用順、
+  `edges` は適用集合内の制約すべて（不在の作用を指す任意制約は辺にならない）で、各辺 `OrderEdge(first, then, kind, declared_by)`
+  は「`declared_by` が `kind`（`"depends_on"`/`"after"`/`"before"`）で宣言したので `first` を `then` より先に適用する」を表す
+  （同じ前後関係の宣言が 2 つあれば辺も 2 つ）。`ancestors(name)`：任意の辺の連鎖で `name` より前に来る作用（適用順）、
+  `reasons(first, then)`：その 2 作用間の直接の辺。順は位相順（Kahn 法）、同時に出せるものは `name` の昇順（ヒープ）。
+  **入力の並びに依らない**。空の `name` は（全作用について先に検査して）`ValueError`。同名の作用が 2 つ、
+  集合にない作用への `depends_on`、自分自身を名指す制約、名前の tuple でない制約、巡回は `EffectOrderError`
+  （`ValueError` の子）。巡回のメッセージは巡回路（例 `canals -> walls -> rivers -> canals`、名前の最小の作用から）と、
+  各辺がどの宣言（種類と宣言した作用）から来たか（例 `walls -> rivers (after, declared by 'rivers')`）、および順序付けられずに
+  残った作用の一覧を含む。
+- `order_effects(effects) -> tuple[Effect, ...]`（P2d）：`effect_order_graph` の順の作用（誤りも同じ）。
+- `apply_effects(effects, ctx) -> LayerSet`：`ctx.layers` に、`order_effects` の順、各作用の層名の昇順で上書きを重ねる。
+  各作用の `overrides` が見る層は、適用前の層に、その作用の祖先（`EffectOrder.ancestors`：`depends_on`/`after`/`before`
+  のどの辺でもよい連鎖で前に来る作用）の（付け替え済みの）上書きだけを適用順に重ねたもの。祖先でない作用の上書きは、
+  先に適用されていても見えない（無関係な作用を足しても他の作用の計算は変わらない）。
+  各 Override は `name=f"{effect.name}.{override.name}"` に付け替える（kind が OVERRIDE 以外なら `ValueError`）ので、
+  出所の連鎖は作用を適用順に並べる。存在しない層は `KeyError`。順序の誤りはフックを呼ぶ前に送出する。
   結果は `ctx.t` の世界（上書きはその時刻の地物の幾何を取り込んでよい）。時刻や地物が変われば適用し直す。
-- `apply_routing_effects(effects, graph, ctx)`：作用の順に `routing` を通す（名前も可。空の `name` は `ValueError`）。
-- 実装での決定：両関数とも、空の `name` はフックを 1 つも呼ぶ前に全作用について検査する。`apply_effects` は作用がなくても新しい `LayerSet` を返す。
+- `apply_routing_effects(effects, graph, ctx)`：`order_effects` の順に `routing` を逐次通す。
+  - **弧**：各フックは前の作用すべてが変えたグラフを受け取る。関係のない作用の弧も見え、関係のない作用どうしの順は
+    名前順で決まる。他の作用の弧に作用するなら `after`/`before`/`depends_on` を宣言すること。
+  - **層**：フックの `ctx.layers` は `apply_effects` と同じく「適用前の層＋祖先の上書き」（そのために祖先の `overrides` を呼ぶ）。
+    `ctx.layers` にない層への祖先の上書きは、重ねる先がないので見せる層から除く（経路だけの文脈に場の層は要らない。
+    `apply_effects` ではこれは `KeyError`）。
+- 実装での決定：`apply_effects` は作用がなくても新しい `LayerSet` を返す。
 
 ### `eranshahr.features.topology`（`TopologyError` は実装済。残りは実装済・impl-partition）
 `is_simple(points, *, closed)`（分割のループ辺は末尾の重複点を除き `closed=True` で調べる）、
@@ -387,8 +439,10 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   （丸め誤差程度、`tol` 以下）。だから分割が新しい交差を生まない。辺の曲線は `CatmullRom | HermiteCurve | Polyline`。
   それ以外の編集（節点・制御点の移動）で交差が生じたら分割せず `TopologyError`。
 - 属性 `cost_factor`（定数 `COST_FACTOR`）：その辺に沿って 1 m 進むコスト。単位は経路のコスト場と同じ。
+- 属性 `one_way`（定数 `ONE_WAY`、P2d）：0 でなければ、経路ではその辺を `start` から `end` へだけ進める。分割片も継ぐ（向きも保つ）。
 - `RoadEffect(layer="roads", *, access_spacing=None)`：組み込みの作用 `"roads"`。
-  `routing` は `graph.with_network(..., label="roads")` を返す。`access_spacing` の既定はメッシュの辺長中央値。
+  `routing` は `graph.with_network(..., label="roads")` を返す（区間ごとに両向きの 2 弧、`one_way` の辺は 1 弧、両向きのアクセス弧
+  `"roads.access"`）。`access_spacing` の既定はメッシュの辺長中央値。どの作用にも依存しない。
 - 実装での決定：不変条件（構築時と毎編集後に検査）は、辺の両端が節点で曲線の端がその座標に厳密に一致／折れ線が単純／
   2 辺は共有する節点でだけ接する（交差・重なりなし）／節点どうし、および節点と自分が端でない辺は `tol` より離れる。
   `add_edge` の新しい辺は `CatmullRom([始点, *via, 終点])`。交点の `k` は、この呼び出しで**新たに作る**交点の節点を
@@ -397,30 +451,97 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   削除で鎖が切れたら断片を先頭の片の ID 順に並べる。現在の片がない `origin` は `KeyError`。
   `move_control_point` は内部の制御点のみ（それ以外の添字は `IndexError`）。
 
-### `eranshahr.space.routing`（構造の操作は実装済。残りは実装済・impl-areanet）
-- `RoutingGraph(coords, n_mesh_nodes, edges, weights, *, node_costs, edge_mesh=None, edge_label=None, labels=("mesh",))`：
-  無向グラフ。節点 0..n_mesh_nodes−1 はメッシュの節点（同じ番号・座標）、それ以降は道路などの追加節点。
-  `node_costs` は節点ごとの地形コスト（1 m あたり、正で有限）。重みは正で有限（csgraph では重み 0 と辺なしが区別できないため。
-  通行不能は辺の削除で表す）。平行辺は可で、経路では最小を使う。
-- 辺の記録：`edge_mesh[k]` は `mesh.edges` への添字（メッシュの辺でなければ −1）。`from_mesh` ではグラフの辺 k が
-  メッシュの辺 k。辺を消しても対応は保たれ、`edges_of_mesh_edges(mesh.tag_edge_ids("river"))` で川などの辺を引ける。
-  `edge_label[k]` は `labels` への添字で、辺を足したもの（`"mesh"`、`"roads"`、`"roads.access"`、作用の名前）。
-  `edges_labelled(label)`、`label_of(k)`。城壁の門（道路だけ通す）や経路の説明に使う。
-- 実装済：`with_nodes(coords, costs=None) -> (graph, 添字)`（コストの既定は最寄りのメッシュ節点の値）、
-  `with_edges(edges, weights, *, label)`、`without_edges(indices)`、`with_weights(weights)`、上の問い合わせ。
-- impl-areanet が実装：`from_mesh(cost: MeshField)`（重み＝辺長 × 両端のコストの平均。`node_costs = cost.values`）、
-  `edges_crossing(polyline, *, closed=False)`（城壁用）、
-  `with_network(network, *, access_spacing=None, label="roads", access="points")`
-  （道路を自身の `tol` で折れ線化し、`access_spacing` があればその間隔以下に節点化。区間の重みは長さ × `cost_factor`。
-  節点を最寄りのメッシュ節点 m へ「アクセス辺」（`max(距離, 1e-9 × メッシュ辺長の中央値) × node_costs[m]`、
-  ラベル `f"{label}.access"`）でつなぐ。`access="points"`（道路。`access_spacing` 必須）は全節点を、
-  `access="nodes"`（水路・鉄道など乗り場でだけ乗り降りする網）は網の節点だけをつなぐ。P2c の書きにくさ 4 を受けて追加）、
-  `to_csgraph()`（平行辺は**最小**。和ではない）、
-  `nearest_nodes`、`shortest_path(start, end) -> Route`、`costs(sources, targets) -> (S, T)`。
+### `eranshahr.features.river`（P2d で追加）
+`RiverLayer(nodes=None, edges=None, *, tol, widths, discharges=None, properties=None, origins=None)`（種類 `"river"`）：
+河川の中心線の有向ネットワーク。辺はすべて**下流向き**（`start` が上流、`end` が下流）。合流（1 節点に入る辺が複数）・分流（出る辺が複数）・
+分かれて再び合う流路を許すので、全体は木ではなく**有向非巡回グラフ**。巡回は構築時もどの編集でも `TopologyError`（元のレイヤは不変）。
+- 平面性・交点・ID・分割片・`origin`/`pieces`・`tol` は `NetworkLayer` の仕組みをそのまま使う（`RiverLayer` は `NetworkLayer` を包み、
+  `network` で取り出せる。`RiverLayer.of(network, widths, discharges=None)` でも作れる）。分割片は下流向きを保つ。
+- **プロファイル**（`RiverProfile(width, discharge=None)`）：辺の制御点ごとの値を、制御点の間は**弧長について線形に**補間する。
+  `width`（m、正）は渡河費用と航行の判定に使う。`discharge`（m³/s、0 以上）は任意で、モデル用に持ち運ぶ。`widths`/`discharges` は
+  辺ごとにスカラー（全制御点に複製）か制御点ごとの配列。幅のない辺、未知の辺、長さの違う配列は `ValueError`/`KeyError`。
+  辺が分割されると、各片のプロファイルは親のプロファイルを片の範囲に制限したもの（切り口の値は弧長で補間）になり、幅は切り口で連続する。
+  制御点・節点の移動はプロファイルの値を保つ。プロファイルはスカラーの属性ではないので、`feature_data(fid)` で `diff_layers` に見せる
+  （幅だけを変えた編集も `record_edit` の `modified` に載る）。
+- 問い合わせ：`ids`、`geometry(fid)`（中心線の `LineString`、上流から）、`properties`、`tol`、`nodes`、`edges`、`length`、`origin`、`pieces`、
+  `inflows(node)`/`outflows(node)`、`downstream_order()`（どの辺も上流の辺より後。同順位は ID 順）、`profile(fid)`、`stations(fid)`
+  （制御点の弧長）、`width(fid, s)`/`discharge(fid, s)`（上流端からの弧長 `s`。範囲外は `ValueError`）、`centreline(fid)`
+  （`tol` の折れ線と各頂点の弧長）、`nearest(points) -> RiverPositions`（最寄りの中心線上の位置：辺の添字、弧長、距離、点、下流向きの単位接線）、
+  `width_at(points)`（最寄りの位置での幅）、`band(fid=None)`。
+- 弧長：制御点では曲線の弧長（区間ごとのガウス–ルジャンドル）、その間は `tol` の折れ線の弦長を区間の弧長に合わせて伸縮したもの。
+- **帯** `band(fid=None)`：中心線を局所の幅の半分で膨らませた面（可変幅のバッファ）。折れ線の区間ごとに両端の半幅で法線方向に
+  ずらした台形、内部頂点の丸い継ぎ目（2 区間の法線の間の扇形。まっすぐなら面積 0）、レイヤ全体では 2 本以上の辺が会う節点の円
+  （半径はそこでの最大の半幅）の和。源流と河口は平らに切るので、一定幅 w・長さ L の直線は面積 w·L、線形に細る直線は L·(w0+w1)/2。
+  氾濫原や灌漑帯の積分（`PolygonRegion(layer.band())`）に使う。
+- 編集：`add_node`、`add_edge(eid, start, end, via=(), *, width, discharge=None, properties=None)`（`CatmullRom([start, *via, end])`）、
+  `remove_edge`、`remove_node`、`move_node`、`move_control_point`、`with_properties`、`with_profile(fid, width, discharge=None)`。
+  流路の変遷（ユーフラテスの流路変更など）は旧流路の `remove_edge` と新流路の `add_edge` を同じ時刻に `FeatureHistory` へ記録する。
+- **河川は線であり、2 次元の岸は持たない。** メッシュの解像度より広い水域（シャット・アル＝アラブの河口部、湿地、湖）は
+  `AreaLayer` の水域（と海陸の場）で表し、`RiverLayer` には含めない。
+
+**組み込みの作用 `"rivers"`**：`RiverEffect(layer="rivers", *, roads="roads", access_spacing=None)`。メッシュは 5〜10 km、川幅は数十〜数百 m
+なので幅はメッシュより細かい量である。**決定：安定した本流だけをメッシュに埋め込み（制約曲線、タグ `RIVER_TAG = "river"`）、
+流路が動く区間は地物だけにする。** 渡河の費用は両者を区別しない**一つの規則**で決める（区別は船の置き方にだけ効く）。
+費用のモデル（定数はモジュールの定数。作用ごとの設定は意図して保留、§6）：
+
+- 渡河：幅 w の流れを渡る費用は、地形を `crossing_distance(w) = CROSSING_BASE_DISTANCE (1000 m) + CROSSING_DISTANCE_PER_WIDTH (20) × w`
+  メートル歩くのと同じ（浅瀬や渡し船を探す、荷を降ろす、家畜を泳がせる）。費用はその距離 × 地形の 1 m あたりの費用 c（`node_costs`）。
+  300 m の川で 7 km、1 km のティグリスで 21 km 相当。
+- 水の中：`eps = EMBED_DISTANCE_REL (0.01) × メッシュ辺長の中央値 + tol`。**全ての**中心線（埋め込み・地物だけ、全辺まとめて）から
+  `eps` 以内の点を「水の中」とする。判定は距離だけで行い、厳密な幾何述語は使わない（弧の両向きが同じ扱いになる）。
+  そこでの幅は `eps` 以内にある中心線の区間の幅の**最大**（合流点は支流ではなく本流の幅）。
+- 課金する弧：作用が走る時点にある**全ての弧**（地形、道路、道路の乗り場、水路やプラグインの弧）。ただし自分が足す弧（船と乗り場）は除く。
+  弧に課金させたい作用は `before=("rivers",)` を宣言する（水路の例はそうしている）。`rivers` より**後に**順序付けた弧を足す作用の弧には
+  課金しない。
+- 規則：各弧の線分を中心線の `eps` 帯で切り、水の区間（stretch）を得る（近傍が重なる交点は、同じ線でも別の線でも一つの区間。
+  合流点や複数の辺が共有する節点は 1 回）。
+  - 水の中にある弧の**端点**を含む区間：その端点での幅の渡河の**半分** × **その端点の**地形費用。川の節点に着く弧が半分、出る弧が半分を
+    払い、別々の線の川の節点どうしを結ぶ弧は両方の半分を払う。
+  - 弧の**内部**の区間：渡河 **1 回分** × 区間の中点で弧に沿って線形補間した地形費用。
+  - 全長が水の中の弧（線に沿う弧、例えばタグの辺）：0。
+  よってどの経路でも 1 回の渡河はちょうど `crossing_distance` 1 回分で、岸に沿って乾いた節点を歩けば 0。
+  タグの節点は `eps` 以内に中心線がなければ `ValueError`。中心線がタグの辺の `eps` 以内に（長さの 0.1% を除いて）収まる河川の辺を
+  「埋め込み済み」とみなす（船の置き方だけに使う）。
+- 船：連続する川の点の間に、ラベル `"rivers"` の有向の弧。下り `長さ × DOWNSTREAM_FACTOR (0.1) × c`、上り（曳航）
+  `長さ × UPSTREAM_FACTOR (0.4) × c`（c は両端の地形費用の平均）。埋め込んだ本流ではタグの辺の両端の節点の間（向きはその辺の中点での
+  中心線の下流方向で決める。節点の幅は `eps` 以内の最も広い線の幅）。地物だけの区間では、中心線を `access_spacing`（既定はメッシュ辺長の
+  中央値）以下の間隔に標本化した点（網の節点は共有）を足し、各点を最寄りのメッシュ節点と両向きの乗り場の弧 `"rivers.access"` で結ぶ。
+  乗り場の弧は渡河の半分を含む（水に入る。最寄りの節点が水の中なら水から水なので 0）。よって船旅は乗り降りで渡河 1 回分と移動の費用。
+  区間のどちらかの端の幅が `NAVIGABLE_WIDTH`（50 m）未満なら船の弧を置かない（渡る費用はかかる）。
+- 橋：道路の作用の名前のラベル（`"roads"`）の弧は渡河費用が `BRIDGE_FACTOR`（0.1）倍（`"roads.access"` は橋ではない）。道路が川を横切る
+  点に最も近い水の中のメッシュ節点（メッシュ辺長の中央値以内）を橋の節点とし、その節点で課す半分の費用は、どの弧でも
+  `BRIDGE_FACTOR` 倍にする（道路を外れた旅人も橋を使う）。`rivers` は `after=("roads",)`（任意の制約）を宣言するので、道路があれば
+  その後に走り、なくても動く。
+- ラベル：船の弧 `"rivers"`、乗り場 `"rivers.access"`。重みを上げた地形の弧は `"rivers.crossing"`、道路の弧は `"rivers.bridge"` に
+  付け替える（`arc_mesh` は保つ）。他の作用の弧はラベルを保つ。道路だけを通す城壁の門は `gate_labels=("roads", "rivers.bridge")` とする。
+- 埋め込んだ本流と地物だけの区間の継ぎ目で船を乗り継ぐには、継ぎ目の河川の節点をメッシュの節点（制約曲線の頂点）に置く。
+
+### `eranshahr.space.routing`（P2d で有向に変更）
+- `RoutingGraph(coords, n_mesh_nodes, arcs, weights, *, node_costs, arc_mesh=None, arc_label=None, labels=("mesh",))`：
+  **有向グラフ**。弧 `(tail, head)` ごとに重みを持つので、向きで費用が違ってよい（川の上り下り、一方通行、片道の通行料）。
+  節点 0..n_mesh_nodes−1 はメッシュの節点（同じ番号・座標）、それ以降は道路・河川などの追加節点。
+  `node_costs` は節点ごとの地形コスト（1 m あたり、正で有限。`layers.names.MOVEMENT_COST`）。重みは正で有限（csgraph では重み 0 と弧なしが
+  区別できないため。通行不能は弧の削除で表す）。平行弧は可で、経路では最小を使う。
+- 弧の記録：`arc_mesh[k]` は弧が沿う `mesh.edges` の添字（どちら向きでも。メッシュの辺でなければ −1）。`from_mesh` ではメッシュの辺 e が
+  弧 2e（`i → j`、`i < j`）と 2e+1（`j → i`）になる。弧を消しても対応は保たれ、`arcs_of_mesh_edges(mesh.tag_edge_ids("river"))` で
+  両向きの弧を引ける。`arc_label[k]` は `labels` への添字で、弧を足したもの（`"mesh"`、`"roads"`、`"roads.access"`、作用の名前）。
+  `arcs_labelled(label)`、`label_of(k)`。
+- 構築と変換：`from_mesh(cost: MeshField)`（重み＝辺長 × 両端のコストの平均、両向き同じ重み）、`with_nodes(coords, costs=None)`、
+  `with_arcs(arcs, weights, *, label)`（一方向）、`with_edges(edges, weights, *, label, reverse_weights=None)`（両向き。(順, 逆) の組で
+  続けて足す。逆向きの重みの既定は同じ重み）、`without_arcs(indices)`、`with_weights(weights)`、
+  `with_access(nodes, *, label, extra=0.0)`（節点を最寄りのメッシュ節点 m と両向きの弧で結ぶ。重みは
+  `max(距離, MIN_ACCESS_REL × L) × node_costs[m] + extra`。`extra` は乗り降りの割増、例えば渡河の半分）、
+  `arcs_crossing(polyline, *, closed=False)`（城壁用。接触も交差。両向きの弧を返す）、`arc_tree`（弧の線分の STRtree）。
+- `with_network(network, *, access_spacing=None, label="roads", access="points")`：道路を自身の `tol` で折れ線化し、`access_spacing` が
+  あればその間隔以下に節点化（`densify`）。区間ごとに重み「長さ × `cost_factor`」の弧を両向き（(順, 逆) の組）、辺の `one_way` が 0 でなければ
+  `start` から `end` への向きだけ。節点の乗り降りは `with_access` でラベル `f"{label}.access"`。`access="points"`（道路。`access_spacing` 必須）は
+  全節点を、`access="nodes"`（水路・鉄道など乗り場でだけ乗り降りする網）は網の節点だけをつなぐ。
+- 問い合わせ：`to_csgraph()`（行＝始点、列＝終点。平行弧は**最小**。対称とは限らない。キャッシュ）、`nearest_nodes`、
+  `shortest_path(start, end) -> Route`（start から end へ、弧の向きに沿って）、`costs(sources, targets) -> (S, T)`（各出発点から各目的点へ）。
+- `densify(points, spacing)`：各区間に等間隔の点を挿入し、隣り合う点を `spacing` 以下にする（元の頂点は厳密に保つ）。
 - 実装での決定：`with_network` の追加節点は、道路網の節点（ID 昇順、孤立した節点も含む）の後に各辺の内部点
-  （`ids` 順、辺に沿った順）。メッシュ辺長の中央値 L は `edge_mesh >= 0` の辺から（なければメッシュ節点どうしの辺、
-  それもなければ 1 m）。長さ 0 の道路区間も L × 1e-9 を下限にする。`to_csgraph` はキャッシュする。
-  `costs` は同じ出発点を 1 回だけ Dijkstra で解く。
+  （`ids` 順、辺に沿った順）。メッシュ辺長の中央値 L は `arc_mesh >= 0` の弧から（なければメッシュ節点どうしの弧、
+  それもなければ 1 m）。長さ 0 の道路区間も `MIN_ACCESS_REL`（1e-9）× L を下限にする。`costs` は同じ出発点を 1 回だけ Dijkstra で解く。
 - `Route(cost, nodes, coords)`：到達不能なら `cost == inf` で空。`reachable`、`length`。
 - 精度：メッシュの辺に沿った最短経路は直線より最大約 15%（正三角形に近いメッシュで 2/√3）長く、向きにも依る。経路の比較は余裕を持って行う。
 
@@ -472,6 +593,21 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
 | 曲線が全制御点を通り、区間内に尖点・自己ループがない | 契約（済） | `tests/features/test_spline.py`（hypothesis） |
 | 城壁・ダム・水路がコアに手を入れずに動く | P2c | `examples/` から公開 API だけを使う（`tests/examples/test_public_api.py` が `ast` で検査する：`eranshahr` からの import は各モジュールの `__all__`（なければ `_` で始まらない名前）か公開のサブモジュールに限り、`eranshahr` 由来の名前の `_` 属性を読まない。`src/eranshahr` と `plugins/` は `examples` を import しない）。`plugins.registered` で作用と地物の種類を登録し、**名前で**コアから使う（`apply_routing_effects(["roads", "walls"], ...)`、`apply_effects(["dams"], ctx)`、`feature_kind("wall")`） |
 | （backend の品質） | impl-mesh | backend のテスト群で全 backend の最小角が 10° 以上 |
+| 有向経路（P2d） | P2d | `tests/space/test_routing_graph_contract.py`・`test_routing.py`：弧は向きを持ち（行き 1、帰り 3 の有向 4 角形）、メッシュの辺は等しい重みの両向き、`one_way` の道路は片道だけ安い |
+| 下りは上りより安い（P2d） | P2d | `tests/features/test_river_effect.py`：埋め込んだ本流では下り 0.1×L、上り 0.4×L ちょうど。地物だけの区間でも下り < 上り < 徒歩 |
+| 渡河はちょうど 1 回分（P2d） | P2d | 埋め込み・地物だけの両方、幅 30/200/1000 m、往復とも、徒歩の経路との差が `crossing_distance(w)` と相対 1e-9 で一致。局所の幅（線形の縦断）で決まる |
+| 一つの規則（P2d、レビューの指摘 1〜7） | P2d | `tests/features/test_river_effect.py`：道路の乗り場の弧も払い橋ではない（`test_road_access_arcs_pay_the_crossing_and_are_no_bridges`）、平行な 2 本の本流は 2 回（`test_two_parallel_stems_cost_two_crossings`）、合流点は最も広い線の幅（`test_a_confluence_node_has_the_widest_lines_width`、支流が広い場合も）、共有節点は 1 回（`test_a_node_shared_by_several_edges_counts_once`）、メッシュ節点の近く（±5e-6〜40 m）でも両向き 1 回（`test_a_line_near_a_mesh_node_costs_one_crossing_both_ways`）、線に沿えば 0（`test_walking_along_a_line_costs_nothing`）、本流の節点に触れる弧も地物だけの区間を払う（`test_arcs_touching_a_stem_node_pay_for_feature_only_reaches`）、水の中かは距離で決める（`test_wetness_is_decided_by_distance_not_by_the_buffer_polygon`）、水の中の節点からの乗船は割増なし（`test_boarding_from_a_wet_mesh_node_pays_no_second_half`）。水路の乗り場：`tests/examples/test_canals.py::test_a_canal_landing_in_the_river_pays_the_whole_crossing` |
+| 一様でない地形費用（P2d） | P2d | `test_halves_use_their_own_ends_cost_and_interior_crossings_interpolate`（半分はその端点の費用、内部は補間）、`test_boat_arcs_cost_the_mean_of_their_ends`（最大ではなく平均） |
+| 本流・支流・合流・水路の組み合わせ（P2d） | P2d | `tests/examples/test_canals.py::test_one_rule_for_stems_reaches_confluences_and_landings_in_any_input_order`（全順列で同じグラフ、各渡河が 1 回分）、`test_canal_arcs_pay_river_crossings_when_ordered_before_rivers`（後に順序付けた水路は課金されない） |
+| 下流順の同順位（P2d） | P2d | `tests/features/test_river.py::test_downstream_order_breaks_ties_by_smallest_ready_id`（ヒープの順。ID 順・FIFO・LIFO と異なる例） |
+| 岸に沿って歩けば 0（P2d） | P2d | 航行できない幅では両向き、航行できる幅でも短い移動は徒歩と一致し、長い移動は徒歩より高くならない |
+| 橋で渡河が下がる（P2d） | P2d | 道路に沿った費用の差が `BRIDGE_FACTOR × crossing_distance(w)`。埋め込んだ本流では橋の節点に入る弧・出る弧の半分 × `BRIDGE_FACTOR` |
+| 細い区間に船がない（P2d） | P2d | 幅 25 m で `"rivers"` の弧も乗り場もなく、渡る費用はかかる。細→太の縦断では 50 m を超えた下流にだけ船の弧 |
+| 河川の巡回の拒否・幅・帯（P2d） | P2d | `tests/features/test_river.py`：巡回を作る `add_edge` と構築が `TopologyError` で元は不変。幅は弧長で線形、分割で連続。一定幅 w・長さ L の直線の帯の面積が w·L（相対 1e-9） |
+| 作用の順序（P2d） | P2d | `tests/features/test_effects.py`：全順列で同じ順、依存する作用は依存先の上書きを見て依存しない作用は見えない（値と出所の連鎖の順）、巡回・欠けた依存・同名・自己依存の `EffectOrderError` |
+| `after`/`before`（P2d） | P2d | `test_after_and_before_order_present_effects_and_ignore_absent_ones`（相手があれば順序、なければ無視、`effect_order_graph` の辺と出所・祖先）、`test_a_mixed_cycle_error_spells_out_the_path_and_its_declarations`（`depends_on`/`after`/`before` の混じった巡回で、巡回路と各辺の宣言の種類・宣言した作用、全順列で同じ文）、`test_soft_ordering_errors` |
+| 祖先だけが見える（P2d） | P2d | `test_overrides_hooks_see_their_ancestors_through_soft_edges_and_nothing_else`（`after`、相手側の `before`、混じった辺の推移。先に適用されても祖先でない作用は見えない）、`test_routing_hooks_see_their_ancestors_overrides`（経路のフックの `ctx.layers`。文脈にない層への上書きは除く）、`test_routing_hooks_see_every_earlier_effects_arcs_ordered_by_name`（弧は無関係な先行作用のものも見え、順は名前か宣言で決まる） |
+| 埋め込んだ川（P2d、統合） | 統合 | `tests/integration/test_p2_end_to_end.py`：gmsh の川の制約に沿う `RiverLayer` で、全てのタグの辺に両向きの船、渡河 1 回分、下り < 上り/2、王の道に橋 |
 | モジュールをまたいで動く | 統合 | `tests/integration/test_p2_end_to_end.py`：海岸と川を制約にした gmsh メッシュ（架空のメソポタミア、200×150 km）に、ラスタと 3 分類のガウス核を射影し、3 面の分割（境界を海岸と川に吸着）、川をまたぐ市域、道路網を作る。面ごとの積分の和＝全体（相対 1e-10）、市域の面割合の和＝1、`"roads"` 作用で道路沿いの費用が半分未満、上書きの作用の名前が `Sample` の出所に出る |
 
 ## 5. 要件・方針からの判断と逸脱
@@ -488,7 +624,17 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   u については接線の向きの連続（G¹）になる。
 - 分割の辺の番号は `int`（ブリーフの「符号付き辺番号」のため）。ラベルを付ける対象である面・市域・道路は `FeatureId`。
 - 道路の `cost_factor` はブリーフどおり「重み＝長さ × cost_factor」とし、単位を「1 m あたりのコスト」（コスト場と同じ）と定めた。
-- 経路グラフは無向。方向のある費用（川の下りなど）が必要になったら有向に拡張する。
+- 経路グラフは当初は無向としたが、P2d で有向にした（川の上り下り、一方通行）。メッシュの辺は等しい重みの両向きの弧、道路は既定で両向き。
+- 河川（P2d）：**安定した本流だけをメッシュに埋め込み、流路が動く区間は地物だけにする**。川幅はメッシュより細かいので、渡河は
+  場ではなく河川レイヤの幅から費用を課す。規則は一つ（水の中の端点で半分ずつ、内部の交差で 1 回分、全ての線をまとめて `eps` で判定）で、
+  埋め込みか地物だけかは費用に効かない（当初は両者で別の規則だったが、継ぎ目で無料・半額・二重の渡河が生じたので統一した）。
+  川は線で、メッシュより広い水域は `AreaLayer`。重みを上げた弧はラベルを `"rivers.crossing"`/`"rivers.bridge"` に付け替える
+  （弧ごとのラベルは 1 つなので、元のラベルは失われる。メッシュの辺との対応 `arc_mesh` は残る）。
+- 作用の順序（P2d）：呼び出し側の並べ方ではなく宣言で決め、同順位は名前順。必須の `depends_on`（集合になければエラー）と、
+  任意の `after`/`before`（あれば従う）から一つの順序グラフを作る。フックが見る上書きは順序グラフの祖先のものだけ。
+  経路のフックは逐次なので先行する作用の弧は全て見え、無関係な作用の順は名前で決まる（必要なら宣言する）。
+  城壁の例は既定で `after=("canals", "rivers", "roads")`、水路は `before=("rivers",)`、河川は `after=("roads",)`。
+  上書きフックが見る層は依存先（推移的）の上書きだけを重ねたもの（全ての先行作用ではない）。
 - 座標系 `crs` は `Mesh` と `MeshSpec` のメタデータとして持ち、生成と入出力で保たれることを検査する。
 - 地物レイヤは自身の `tol` でだけ幾何を返す（`geometry(fid)` に `tol` 引数はない）。別の `tol` での折れ線化は
   交差・重なり・自己交差を生みうるため（レビューで実例を確認）。
@@ -498,13 +644,16 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
 - `.msh` は gmsh 2.2 形式（meshio の 4.1 形式は混在セルのタグを往復できない）。
 - `Mesh` は連結でくびれのないものに限り、`MeshSpec` は接するリングと `1e-3 × min_size` 未満の特徴を拒む。
   実データ（P3）は読み込み側で吸着・単純化してから渡す。
-- 経路グラフは辺ごとにメッシュの辺との対応とラベルを持つ（作用がタグの辺を探し、追加した辺を説明できるように）。
+- 経路グラフは弧ごとにメッシュの辺との対応とラベルを持つ（作用がタグの辺を探し、追加した弧を説明できるように）。
 - 作用はプラグイン名で読み込める（`load_effects`）。地物の種類のプラグインは `FeatureKind` を返す（空のレイヤは作れないため）。
 
 ## 6. 未決事項（実装中に決めてよい。決めたら本書に書く）
 - ~~`mesh/io` で crs を保存する具体的な方法~~ → 決定：`.msh` の物理名（次元 2・番号 0）にパーセント符号化して保存（§2 `mesh.io`）。
 - `PartitionLayer` で次数 2 の頂点を併合（辺をつなぐ）するかどうか。現状は残す。
 - 経路の「アクセス辺」の重みの付け方の妥当性（P4 の交易モデルで見直す）。
+- **作用ごとの設定**（引数なしのプラグインのファクトリにコンストラクタ引数を渡す口。§7 の書きにくさ 1）は、具体的な必要が出るまで
+  意図して保留する。それまでは設定を地物の属性に置くか、モジュールの定数（河川の費用モデル）にするか、作用を直接作って渡す。
+- 河川の費用モデルの定数（`crossing_distance` の 1000 m と 20 倍、橋 0.1、下り 0.1・上り 0.4、航行 50 m）は目安。P3/P4 で史料と照らして見直す。
 
 ## 7. P2c の結果：拡張 API の検証（`examples/`）
 
@@ -520,23 +669,24 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
 
 | 例 | 地物の種類（`eranshahr.features`） | 作用（`eranshahr.effects`） | 内容 |
 |---|---|---|---|
-| `examples/walls.py` | `wall` → `WallLayer`（開曲線・閉曲線の壁と門 `Gate(xy, width)`。`geometry` は門を除いた固い部分） | `walls` → `WallEffect(layer="walls", *, penalty=None, gate_labels=None)` | 固い部分を横切る辺を削除（`penalty` か壁の属性 `penalty` があれば重みを倍）。門は全通過か、`gate_labels` のラベルの辺（例 `("roads",)`）だけ通す |
-| `examples/dams.py` | `dam` → `DamLayer`（ダム軸の開曲線。属性 `height` 必須） | `dams` → `DamEffect(...)` | `ctx.layers["elevation"]` を節点で読み、軸上の最低点＋高さ＝堤頂より低い節点を軸で切った連結成分に分け、最低点が高い方を貯水池、低い方を下流とする。`water` を貯水池で×`reservoir_factor`、下流 `downstream_reach` 内で×`downstream_factor`。出所は `dams.<ID>.reservoir`／`.downstream`。回り込み・解像不足・複数の谷は `ValueError` |
-| `examples/canals.py` | `canal` → `CanalLayer`（`NetworkLayer` を包む） | `canals` → `CanalEffect(...)` | 水路の折れ線を `cost_factor` の辺（ラベル `canals`）として足し、乗り場（網の節点）だけを最寄りのメッシュ節点へつなぐ（`with_network(..., access="nodes")`、ラベル `canals.access`）。`yield` 層を水路から `irrigation_reach` 内で×`yield_factor`（重なりは最大値。積にしない） |
+| `examples/walls.py` | `wall` → `WallLayer`（開曲線・閉曲線の壁と門 `Gate(xy, width)`。`geometry` は門を除いた固い部分） | `walls` → `WallEffect(layer="walls", *, penalty=None, gate_labels=None, after=CUT_AFTER, depends_on=())` | 固い部分を横切る弧（両向き）を削除（`penalty` か壁の属性 `penalty` があれば重みを倍）。門は全通過か、`gate_labels` のラベルの弧（例 `("roads",)`）だけ通す。切るべき網の作用の後に走る：既定 `CUT_AFTER = ("canals", "rivers", "roads")`（任意の制約。P2d） |
+| `examples/dams.py` | `dam` → `DamLayer`（ダム軸の開曲線。属性 `height` 必須） | `dams` → `DamEffect(...)` | `ctx.layers["elevation"]`（`ELEVATION`）を節点で読み、軸上の最低点＋高さ＝堤頂より低い節点を軸で切った連結成分に分け、最低点が高い方を貯水池、低い方を下流とする。`water_availability`（`WATER_AVAILABILITY`。P2d まで `water`）を貯水池で×`reservoir_factor`、下流 `downstream_reach` 内で×`downstream_factor`。出所は `dams.<ID>.reservoir`／`.downstream`。回り込み・解像不足・複数の谷は `ValueError` |
+| `examples/canals.py` | `canal` → `CanalLayer`（`NetworkLayer` を包む） | `canals` → `CanalEffect(...)` | 水路の折れ線を `cost_factor` の両向きの弧（ラベル `canals`）として足し、乗り場（網の節点）だけを最寄りのメッシュ節点へつなぐ（`with_network(..., access="nodes")`、ラベル `canals.access`）。`before=("rivers",)` なので、川を横切る水路の弧と乗り場の弧も渡河を払う。`crop_yield` 層（`CROP_YIELD`。P2d まで `yield`）を水路から `irrigation_reach` 内で×`yield_factor`（重なりは最大値。積にしない） |
 
 `test_compose.py` は `["roads", "canals", "walls", "dams"]` を名前だけで 1 つの世界に適用する（道路は門を通り、水門がなければ壁が水路を切る）。
+P2d 以降、並べ方は意味を持たず `order_effects` が決める。引数なしの `walls` は `after=("canals", "rivers", "roads")` を宣言するので、
+名前順の偶然ではなく宣言によって城壁が網の作用の後になる。
 
 ### P2c で見つかった書きにくさ（P4 の前に API へ反映を検討する）
 コアを変えずに回避できたが、回避の仕方が不自然だった点。
 
-1. **名前で引いた作用に設定を渡せない**（`plugins.py:64` の `Factory = Callable[[], object]`、`features/base.py:441` の
+1. **名前で引いた作用に設定を渡せない**（P2d：具体的な必要が出るまで**意図して保留**。§6）（`plugins.py:64` の `Factory = Callable[[], object]`、`features/base.py:441` の
    `load_effects`）。シナリオが `"walls"` を「`penalty=50`、門は道路だけ」で使うには、クラスを import して
    インスタンスを渡すか、`functools.partial` をプロセス内登録するしかない（entry point による分離が崩れる）。
    回避：設定を地物の属性に置く（壁ごとの `penalty`、ダムごとの `reservoir_factor` など）。案：`load_effects` に
    `(名前, kwargs)` を許す、または作用の設定をシナリオのパラメータとして渡す口を P4 で作る。
-2. **入力の層・地物レイヤの名前に規約がない**（`EffectContext.layers`／`features` は文字列キー、`features/base.py:402`）。
-   各作用が `"elevation"`、`"water"`、`"yield"`、`"walls"` を既定値として抱え、1 と合わせると名前で引いた作用は別名の層を読めない。
-   案：標準の層名（と単位）の表をコアに置く。
+2. ~~**入力の層・地物レイヤの名前に規約がない**~~ → **解消**（P2d）：標準の層名と単位の表 `eranshahr.layers.names` を置き、
+   ダムと水路の例の既定をその定数にした（§2 `layers.names`）。地物レイヤの名前（`"roads"`、`"walls"`）の規約はまだない。
 3. **`NetworkLayer` を特殊化できない**：`kind: Final = NETWORK`（`features/network.py:120`）なので種類名を変えた子クラスが
    型検査を通らず、編集は `NetworkLayer.__new__(NetworkLayer)`（`network.py:203`）で基底クラスを返す。水路は包む形
    （`CanalLayer`）にして編集メソッドを 1 つずつ包み直した。さらに `RoutingGraph.with_network` は具象の `NetworkLayer` を取る
@@ -552,14 +702,13 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
 6. **`FeatureKind.layer_type` が `type[Any]`**（`features/base.py:198`）。`feature_kind("wall").layer_type(...)` は型が
    `Any` になり、構築の引数もレイヤごとに違うので、種類名だけからレイヤを作る汎用コード（シナリオのローダなど）は書けない。
    P2 の判断（空のレイヤを作らない）どおりだが、P3/P4 で地物をデータから読むときに構築のプロトコルが要る。
-7. **作用の順序を作用の側から宣言できない**。`apply_routing_effects(["walls", "roads"])` は道路を切らないまま黙って通る
-   （`test_walls_cut_roads_only_when_applied_after_them` が確かめる）。案：P4 のスケジューラで `after=("roads", "canals")`
-   のような順序制約を作用に持たせる。
+7. ~~**作用の順序を作用の側から宣言できない**~~ → **解消**（P2d）：`Effect.depends_on`（必須）・`after`/`before`（任意）と
+   `effect_order_graph`/`order_effects`（§2 `features.base`）。
 8. **メッシュの節点集合・等値線から領域を作る道具がない**。ダムは貯水池の節点集合を「3 節点とも入る三角形の和」の多角形に
    して `region_mask(PolygonRegion(...))` に渡し、連結成分も `mesh.edges` から scipy で自前で組んだ。境界は要素の解像度で
    ギザギザになる（P1 の等値線 `{z < 堤頂}` で三角形を切れば厳密）。案：`MeshField` の等値線領域・節点マスクから `Region` を作る補助。
 9. 小さな点：属性は有限の `float` だけ（`features/base.py:70`）なので「通行不能」を `penalty=inf` で書けず、属性なし＝通行不能
-   とした。経路グラフは無向なので、水路の上り・下りや一方通行の門の費用差は書けない（§5 で既知）。`EffectContext` に異なる
+   とした。~~経路グラフは無向なので、水路の上り・下りや一方通行の門の費用差は書けない~~ → **解消**（P2d：有向の経路グラフ）。`EffectContext` に異なる
    レイヤのクラスを混ぜた辞書リテラルを渡すと mypy が `dict[str, object]` と推論するので、`dict[str, FeatureLayer]` の注釈が要る。
 10. リポジトリの設定：~~ruff の isort は `examples` を第一者と見なさない~~ → **解消**：`[tool.ruff.lint.isort]
     known-first-party = ["eranshahr", "eranshahr_gmsh", "examples"]` を足した。

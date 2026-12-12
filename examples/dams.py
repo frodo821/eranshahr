@@ -72,6 +72,7 @@ from eranshahr.features.base import (
 from eranshahr.features.ids import FeatureId, parse_id
 from eranshahr.features.spline import Curve
 from eranshahr.features.topology import TopologyError
+from eranshahr.layers.names import ELEVATION, WATER_AVAILABILITY
 from eranshahr.layers.override import Override
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
@@ -226,8 +227,10 @@ class DamEffect(Effect):
     """Raises water availability in each dam's reservoir and lowers it below the dam.
 
     ``layer``: the :class:`DamLayer` in ``ctx.features``; ``elevation``/``water``: names
-    of the layers in ``ctx.layers``. The factors and reach are defaults for dams without
-    the corresponding property. Registered as the effect ``"dams"``.
+    of the layers in ``ctx.layers`` (default the standard ``ELEVATION`` and
+    ``WATER_AVAILABILITY`` of ``eranshahr.layers.names``). It depends on no other effect:
+    it reads elevation, which no built-in effect overrides. The factors and reach are
+    defaults for dams without the corresponding property. Registered as the effect ``"dams"``.
     """
 
     name = "dams"
@@ -236,8 +239,8 @@ class DamEffect(Effect):
         self,
         layer: str = "dams",
         *,
-        elevation: str = "elevation",
-        water: str = "water",
+        elevation: str = ELEVATION.name,
+        water: str = WATER_AVAILABILITY.name,
         reservoir_factor: float = 4.0,
         downstream_factor: float = 0.5,
         downstream_reach: float = 5_000.0,

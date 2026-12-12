@@ -11,10 +11,13 @@ One small world built through the public APIs only, in the order a scenario woul
    snapped to the coast and the river;
 4. an ``AreaLayer`` city on the river and a ``NetworkLayer`` road;
 5. the built-in ``"roads"`` effect plus an override effect, applied to the routing graph
-   and the field layers.
+   and the field layers;
+6. a ``RiverLayer`` along the embedded river and the built-in ``"rivers"`` effect.
 
 Checks: face integrals sum to the whole-mesh integral, the city's overlap fractions sum to
-1, the road makes the route along it cheaper, and overridden samples name the effect.
+1, the road makes the route along it cheaper, overridden samples name the effect, and the
+embedded river costs one crossing, carries boats faster downstream, and is bridged by the
+road.
 """
 
 import math
@@ -37,10 +40,12 @@ from eranshahr.features.base import (
     region_mask,
 )
 from eranshahr.features.ids import FeatureId, feature_id
-from eranshahr.features.network import COST_FACTOR, NetworkLayer
+from eranshahr.features.network import COST_FACTOR, NetworkEdge, NetworkLayer
 from eranshahr.features.partition import PartitionLayer
+from eranshahr.features.river import RiverLayer, crossing_distance
 from eranshahr.features.spline import Polyline
 from eranshahr.layers.layerset import LayerSet
+from eranshahr.layers.names import POPULATION_DENSITY
 from eranshahr.layers.override import Override
 from eranshahr.mesh.backend import available_backends, generate_mesh
 from eranshahr.mesh.fields import MeshField, MeshFieldLayer
@@ -164,11 +169,12 @@ class Irrigation(Effect):
 
     def overrides(self, ctx: EffectContext) -> Mapping[str, Sequence[Override]]:
         mask = region_mask(FeatureRegion(ctx.features["cities"], BABYLON))
-        return {"population": [Override.scale("canals", 2.0, where=mask)]}
+        return {POPULATION_DENSITY.name: [Override.scale("canals", 2.0, where=mask)]}
 
 
 def _context(w: World) -> EffectContext:
-    layers = LayerSet.of(MeshFieldLayer("population", w.mesh, [T], w.population.values[None]))
+    density = MeshFieldLayer(POPULATION_DENSITY.name, w.mesh, [T], w.population.values[None])
+    layers = LayerSet.of(density)
     return EffectContext(
         t=T,
         mesh=w.mesh,
@@ -234,7 +240,7 @@ def test_roads_effect_lowers_the_route_cost(world: World) -> None:
     graph = RoutingGraph.from_mesh(world.cost)
     with_roads = apply_routing_effects(["roads"], graph, ctx)
     assert "roads" in with_roads.labels
-    assert len(with_roads.edges_labelled("roads")) > 0
+    assert len(with_roads.arcs_labelled("roads")) > 0
 
     kish, susa = xy((40, 110))[0], xy((185, 120))[0]
     before = graph.shortest_path(kish, susa)
@@ -253,14 +259,42 @@ def test_effect_overrides_show_in_provenance(world: World) -> None:
     ctx = _context(world)
     layers = apply_effects(["roads", Irrigation()], ctx)
     inside, outside = xy((125, 70))[0], xy((40, 110))[0]
-    sample = layers["population"].sample(T, np.vstack([inside, outside]))
-    base = ctx.layers["population"].sample(T, np.vstack([inside, outside]))
+    sample = layers[POPULATION_DENSITY.name].sample(T, np.vstack([inside, outside]))
+    base = ctx.layers[POPULATION_DENSITY.name].sample(T, np.vstack([inside, outside]))
     np.testing.assert_allclose(sample.values, base.values * [2.0, 1.0], rtol=1e-12)
     prov = sample.provenance_at(0)
     assert prov.is_modified
     assert prov.latest.name == "irrigation.canals"
     assert prov.latest.kind == SourceKind.OVERRIDE
-    assert prov.origin.name == "population"
+    assert prov.origin.name == POPULATION_DENSITY.name
     assert not sample.provenance_at(1).is_modified
     # the context's own layers are untouched
-    assert not ctx.layers["population"].sample(T, inside[None]).provenance_at(0).is_modified
+    untouched = ctx.layers[POPULATION_DENSITY.name].sample(T, inside[None])
+    assert not untouched.provenance_at(0).is_modified
+
+
+def test_embedded_river_crossings_boats_and_bridge(world: World) -> None:
+    source, mouth = feature_id("node", "source"), feature_id("node", "mouth")
+    euphrates = feature_id("river", "euphrates")
+    width = 300.0
+    rivers = RiverLayer(
+        {source: RIVER[0], mouth: RIVER[-1]},
+        {euphrates: NetworkEdge(Polyline(RIVER), source, mouth)},  # the constraint itself
+        tol=1.0,
+        widths={euphrates: width},
+    )
+    ctx = EffectContext(T, world.mesh, {"roads": world.roads, "rivers": rivers})
+    graph = RoutingGraph.from_mesh(world.cost)
+    roads = apply_routing_effects(["roads"], graph, ctx)
+    g = apply_routing_effects(["rivers", "roads"], graph, ctx)
+    tagged = world.mesh.tag_edge_ids("river")
+    assert len(g.arcs_labelled("rivers")) == 2 * len(tagged)  # every stem edge, both ways
+    assert len(g.arcs_labelled("rivers.access")) == 0  # nothing feature-only
+    assert len(g.arcs_labelled("rivers.bridge")) > 0  # the royal road crosses it
+    # one crossing on land (cost 1 per metre), far from the road
+    west, east = xy((70, 130))[0], xy((120, 130))[0]
+    extra = g.shortest_path(west, east).cost - roads.shortest_path(west, east).cost
+    assert extra == pytest.approx(float(crossing_distance(width)), rel=1e-9)
+    # downstream by boat is cheaper than upstream
+    upper, lower = xy((95, 120))[0], xy((155, 38))[0]
+    assert g.shortest_path(upper, lower).cost < 0.5 * g.shortest_path(lower, upper).cost

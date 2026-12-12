@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import heapq
+import itertools
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -40,28 +42,35 @@ __all__ = [
     "AREA",
     "NETWORK",
     "PARTITION",
+    "RIVER",
     "Change",
     "Effect",
     "EffectContext",
+    "EffectOrder",
+    "EffectOrderError",
     "FeatureHistory",
     "FeatureKind",
     "FeatureLayer",
     "FeatureRegion",
+    "OrderEdge",
     "PolygonRegion",
     "Properties",
     "Region",
     "apply_effects",
     "apply_routing_effects",
     "diff_layers",
+    "effect_order_graph",
     "feature_kind",
     "freeze_properties",
     "load_effects",
+    "order_effects",
     "region_mask",
 ]
 
 PARTITION: Final = "partition"
 AREA: Final = "area"
 NETWORK: Final = "network"
+RIVER: Final = "river"
 
 type Properties = Mapping[str, float]
 """Numeric properties of a feature (e.g. ``{"cost_factor": 0.002}``). Never names."""
@@ -132,7 +141,7 @@ class FeatureLayer(Protocol):
 
     @property
     def kind(self) -> str:
-        """``"partition"``, ``"area"``, ``"network"``, or a plugin's kind."""
+        """``"partition"``, ``"area"``, ``"network"``, ``"river"``, or a plugin's kind."""
         ...
 
     @property
@@ -205,7 +214,7 @@ class FeatureKind:
 
 def feature_kind(name: str) -> FeatureKind:
     """The feature kind registered as ``name`` (built in: ``"partition"``, ``"area"``,
-    ``"network"``). ``PluginError`` if unknown; ``TypeError`` if the plugin does not
+    ``"network"``, ``"river"``). ``PluginError`` if unknown; ``TypeError`` if the plugin does not
     return a :class:`FeatureKind` whose ``kind`` is ``name``."""
     obj = plugins.create(plugins.FEATURES, name)
     if not isinstance(obj, FeatureKind) or obj.kind != name:
@@ -232,6 +241,15 @@ def network_kind() -> FeatureKind:
     from eranshahr.features.network import NetworkLayer
 
     return FeatureKind(NETWORK, NetworkLayer, "planar graph of curve edges (roads)")
+
+
+def river_kind() -> FeatureKind:
+    """Built-in ``"river"`` kind (plugin factory)."""
+    from eranshahr.features.river import RiverLayer
+
+    return FeatureKind(
+        RIVER, RiverLayer, "downstream-directed centrelines with width profiles (rivers)"
+    )
 
 
 # ----------------------------------------------------------------------------- history
@@ -365,15 +383,22 @@ def diff_layers(
     """``(added, removed, modified)`` feature IDs from ``old`` to ``new``, each sorted.
 
     ``modified``: IDs in both whose geometry (compared exactly after
-    ``shapely.normalize``) or properties differ.
+    ``shapely.normalize``) or properties differ, or, for layers that carry more per
+    feature than geometry and scalar properties, whose ``feature_data(fid)`` differs. A
+    layer may define that optional method (returning a value compared with ``==``, e.g.
+    a tuple of floats); ``RiverLayer`` does, for its width and discharge profiles.
     """
     a, b = set(old.ids), set(new.ids)
+    data_old = getattr(old, "feature_data", None)
+    data_new = getattr(new, "feature_data", None)
     modified = []
     for fid in sorted(a & b):
         g0 = shapely.normalize(old.geometry(fid))
         g1 = shapely.normalize(new.geometry(fid))
-        if not shapely.equals_exact(g0, g1, 0.0) or dict(old.properties(fid)) != dict(
-            new.properties(fid)
+        if (
+            not shapely.equals_exact(g0, g1, 0.0)
+            or dict(old.properties(fid)) != dict(new.properties(fid))
+            or (callable(data_old) and callable(data_new) and data_old(fid) != data_new(fid))
         ):
             modified.append(fid)
     return tuple(sorted(b - a)), tuple(sorted(a - b)), tuple(modified)
@@ -392,7 +417,10 @@ class EffectContext:
       ``"roads"``, ...);
     - ``layers``: the world's field layers *before* any effect is applied (elevation,
       water, ...), so an effect can depend on terrain; :func:`apply_effects` stacks the
-      effects' overrides on these;
+      effects' overrides on these. While applying, each hook (``overrides`` and
+      ``routing``) is given a copy of the context whose ``layers`` also carry the
+      overrides of the effect's *ancestors* in the ordering graph
+      (:func:`effect_order_graph`), and nothing else;
     - ``rng``: the run's random streams, if the effect needs randomness (draw from
       ``rng.stream("effect", effect.name, ...)`` so other consumers are unaffected).
     """
@@ -402,6 +430,15 @@ class EffectContext:
     features: Mapping[str, FeatureLayer]
     layers: LayerSet = field(default_factory=LayerSet)
     rng: RngStreams | None = None
+
+
+class EffectOrderError(ValueError):
+    """The effects cannot be ordered: a cycle of ordering constraints, a ``depends_on``
+    naming an effect that is not among those applied, an effect naming itself, or two
+    effects with the same name."""
+
+
+_ORDER_KINDS: Final = ("depends_on", "after", "before")
 
 
 class Effect:
@@ -415,12 +452,28 @@ class Effect:
     factory returns an ``Effect`` (see ``eranshahr.plugins``); :func:`load_effects` and the
     ``apply_*`` functions accept plugin names in place of effect objects.
 
-    Order matters and is the caller's: effects run in the order given. Put effects that
-    *add* routing edges (``"roads"``, canals) before effects that *remove or penalise*
-    edges (walls), so a wall also cuts the roads crossing it.
+    Order is declared, not given (class attributes, or set per instance in
+    ``__init__``; tuples of effect names):
+
+    - ``depends_on`` (hard): this effect runs after those, which must be applied too
+      (:class:`EffectOrderError` otherwise). Declare only what the effect cannot do
+      without.
+    - ``after`` (soft): runs after those effects *if they are applied*; ignored for
+      absent ones.
+    - ``before`` (soft): runs before those effects if they are applied.
+
+    The ``apply_*`` functions build one graph from the three (:func:`effect_order_graph`)
+    and apply the effects in its topological order, ties by name, so the order of the
+    list passed in never matters. Whatever is *not* constrained is ordered by name, and
+    routing hooks act on the graph their predecessors produced: an effect whose result
+    depends on another's arcs (walls cutting road arcs, rivers charging canal arcs)
+    must say so with ``after``/``before``/``depends_on``.
     """
 
     name: str = ""
+    depends_on: tuple[str, ...] = ()
+    after: tuple[str, ...] = ()
+    before: tuple[str, ...] = ()
 
     def overrides(self, ctx: EffectContext) -> Mapping[str, Sequence[Override]]:
         """Overrides to stack on named layers, e.g. ``{"water": [Override(...)]}``.
@@ -433,8 +486,11 @@ class Effect:
         return {}
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
-        """A transformed routing graph (remove or penalise edges, add edges). Label
-        added edges with the effect's name (``graph.with_edges(..., label=self.name)``)."""
+        """A transformed routing graph (remove or penalise arcs, add nodes and arcs).
+        Label added arcs with the effect's name (``graph.with_edges(..., label=self.name)``
+        for two-way connections, ``graph.with_arcs`` for one-way ones). The graph passed
+        in holds the arcs of every effect applied before this one (see
+        :func:`apply_routing_effects`)."""
         return graph
 
 
@@ -457,57 +513,279 @@ def load_effects(effects: Iterable[Effect | str]) -> tuple[Effect, ...]:
     return tuple(out)
 
 
+@dataclass(frozen=True)
+class OrderEdge:
+    """One edge of the ordering graph: ``first`` is applied before ``then`` because
+    effect ``declared_by`` declared ``kind`` (``"depends_on"``, ``"after"`` or
+    ``"before"``) naming the other one."""
+
+    first: str
+    then: str
+    kind: str
+    declared_by: str
+
+    def __str__(self) -> str:
+        return f"{self.first} -> {self.then} ({self.kind}, declared by {self.declared_by!r})"
+
+
+@dataclass(frozen=True)
+class EffectOrder:
+    """The resolved ordering graph of a set of effects (:func:`effect_order_graph`).
+
+    ``names``: the effects in application order; ``edges``: every constraint between
+    effects that are applied (a soft constraint naming an absent effect produces no
+    edge), sorted. Two declarations of the same precedence are two edges.
+    """
+
+    names: tuple[str, ...]
+    edges: tuple[OrderEdge, ...]
+
+    def ancestors(self, name: str) -> tuple[str, ...]:
+        """The effects ordered before ``name`` through any chain of edges, in application
+        order: those whose overrides ``name``'s hooks see. ``KeyError`` for an unknown
+        name."""
+        if name not in self.names:
+            raise KeyError(f"no effect named {name!r} in {list(self.names)}")
+        preds: dict[str, set[str]] = {}
+        for edge in self.edges:
+            preds.setdefault(edge.then, set()).add(edge.first)
+        found: set[str] = set()
+        stack = [name]
+        while stack:
+            for p in preds.get(stack.pop(), ()):
+                if p not in found:
+                    found.add(p)
+                    stack.append(p)
+        return tuple(n for n in self.names if n in found)
+
+    def reasons(self, first: str, then: str) -> tuple[OrderEdge, ...]:
+        """The edges ``first -> then`` (empty if there is no direct constraint)."""
+        return tuple(e for e in self.edges if e.first == first and e.then == then)
+
+
+def effect_order_graph(effects: Iterable[Effect | str]) -> EffectOrder:
+    """The ordering graph of ``effects`` (names resolved by :func:`load_effects`) and the
+    order they are applied in: every effect after those it ``depends_on`` and those
+    named in its ``after``, and before those named in its ``before`` (both soft: only
+    if applied); among effects free to go next, the smallest ``name`` first (Kahn's
+    algorithm with a heap), so the result does not depend on the order of ``effects``.
+
+    ``ValueError`` for an empty ``name`` (checked for all effects first);
+    :class:`EffectOrderError` (a ``ValueError``) if two effects share a name, an
+    ordering attribute is not a tuple of names or names the effect itself, a
+    ``depends_on`` names an effect not in ``effects``, or the constraints form a cycle;
+    the message of the last spells the cycle out, e.g. ``walls -> rivers -> canals ->
+    walls``, with the declaration behind each edge.
+    """
+    return _resolve(effects)[1]
+
+
+def order_effects(effects: Iterable[Effect | str]) -> tuple[Effect, ...]:
+    """The effects (names resolved by :func:`load_effects`) in the order they are applied
+    (:func:`effect_order_graph`, which gives the errors)."""
+    return _resolve(effects)[0]
+
+
+def _resolve(effects: Iterable[Effect | str]) -> tuple[tuple[Effect, ...], EffectOrder]:
+    loaded = load_effects(effects)
+    for effect in loaded:
+        if not isinstance(effect.name, str) or not effect.name:
+            raise ValueError(f"effect {type(effect).__name__} has an empty name")
+    by_name: dict[str, Effect] = {}
+    for effect in loaded:
+        if effect.name in by_name:
+            raise EffectOrderError(f"two effects are named {effect.name!r}")
+        by_name[effect.name] = effect
+    edges: set[OrderEdge] = set()
+    for name in sorted(by_name):
+        effect = by_name[name]
+        for kind in _ORDER_KINDS:
+            for other in _declared(effect, kind):
+                if other not in by_name:
+                    if kind == "depends_on":
+                        missing = sorted(set(_declared(effect, kind)) - set(by_name))
+                        raise EffectOrderError(
+                            f"effect {name!r} depends on {missing}, which are not among "
+                            f"the effects applied {sorted(by_name)}"
+                        )
+                    continue
+                first, then = (name, other) if kind == "before" else (other, name)
+                edges.add(OrderEdge(first, then, kind, name))
+    ordered_edges = tuple(
+        sorted(edges, key=lambda e: (e.first, e.then, _ORDER_KINDS.index(e.kind), e.declared_by))
+    )
+    succ: dict[str, set[str]] = {name: set() for name in by_name}
+    waiting = dict.fromkeys(by_name, 0)
+    for edge in ordered_edges:
+        if edge.then not in succ[edge.first]:
+            succ[edge.first].add(edge.then)
+            waiting[edge.then] += 1
+    ready = sorted(name for name, n in waiting.items() if n == 0)
+    heapq.heapify(ready)
+    order: list[str] = []
+    while ready:
+        name = heapq.heappop(ready)
+        order.append(name)
+        for nxt in sorted(succ[name]):
+            waiting[nxt] -= 1
+            if waiting[nxt] == 0:
+                heapq.heappush(ready, nxt)
+    if len(order) != len(by_name):
+        stuck = {name for name, n in waiting.items() if n > 0}
+        raise EffectOrderError(_cycle_message(stuck, ordered_edges))
+    graph = EffectOrder(tuple(order), ordered_edges)
+    return tuple(by_name[name] for name in order), graph
+
+
+def _declared(effect: Effect, kind: str) -> tuple[str, ...]:
+    names = getattr(effect, kind)
+    if isinstance(names, str) or not all(isinstance(d, str) and d for d in names):
+        raise EffectOrderError(
+            f"effect {effect.name!r}: {kind} must be a tuple of effect names, got {names!r}"
+        )
+    if effect.name in names:
+        raise EffectOrderError(f"effect {effect.name!r} names itself in {kind} (a cycle)")
+    return tuple(names)
+
+
+def _cycle_message(stuck: set[str], edges: tuple[OrderEdge, ...]) -> str:
+    """A deterministic cycle among ``stuck`` (the effects Kahn's algorithm could not
+    place: each has a stuck predecessor), spelled out with the edges' declarations."""
+    preds: dict[str, list[str]] = {}
+    for edge in edges:
+        if edge.first in stuck and edge.then in stuck:
+            preds.setdefault(edge.then, []).append(edge.first)
+    walk = [min(stuck)]
+    while True:
+        prev = min(preds[walk[-1]])
+        if prev in walk:
+            cycle = walk[walk.index(prev) :][::-1]
+            break
+        walk.append(prev)
+    k = cycle.index(min(cycle))
+    cycle = cycle[k:] + cycle[:k]
+    loop = [*cycle, cycle[0]]
+    why = [
+        "; ".join(str(e) for e in edges if e.first == a and e.then == b)
+        for a, b in itertools.pairwise(loop)
+    ]
+    return (
+        f"the ordering constraints of effects {sorted(stuck)} form a cycle: "
+        f"{' -> '.join(loop)} [{'; '.join(why)}]"
+    )
+
+
 def apply_effects(effects: Iterable[Effect | str], ctx: EffectContext) -> LayerSet:
-    """``ctx.layers`` with every effect's overrides stacked on, effects in the given order
-    (names resolved by :func:`load_effects`) and each effect's layers in sorted name order.
+    """``ctx.layers`` with every effect's overrides stacked on, effects in
+    :func:`order_effects` order and each effect's layers in sorted name order.
+
+    What each effect sees: its ``overrides`` hook gets ``ctx`` with ``layers`` replaced by
+    ``ctx.layers`` plus the (stamped) overrides of its ancestors in the ordering graph
+    (:meth:`EffectOrder.ancestors`: the effects ordered before it through any chain of
+    ``depends_on``/``after``/``before`` edges), stacked in application order. Other
+    effects are invisible to it, even those applied earlier, so adding an unrelated
+    effect never changes what another computes.
 
     Contract: each ``Override`` is re-labelled with ``dataclasses.replace`` to
     ``name=f"{effect.name}.{override.name}"`` (kind must be ``OVERRIDE``, else
-    ``ValueError``), so ``Provenance.latest.name`` starts with the effect's name. An
-    override for a layer missing from ``ctx.layers`` raises ``KeyError``. An effect with
-    an empty ``name`` raises ``ValueError``. Returns a new ``LayerSet``.
+    ``ValueError``), so ``Provenance.latest.name`` starts with the effect's name and a
+    provenance chain lists the effects in application order. An override for a layer
+    missing from ``ctx.layers`` raises ``KeyError``. Ordering errors as in
+    :func:`effect_order_graph` (raised before any hook runs). Returns a new ``LayerSet``.
 
     The result describes the world at ``ctx.t`` (overrides may capture the feature
     geometry of that time): re-apply when the time or the features change.
     """
-    loaded = _named_effects(effects)
+    ordered, graph = _resolve(effects)
+    produced: dict[str, list[tuple[str, tuple[Override, ...]]]] = {}
+    for effect in ordered:
+        view = _view(ctx, graph.ancestors(effect.name), produced)
+        produced[effect.name] = _stamped(effect, effect.overrides(view), ctx.layers)
     layers = ctx.layers
-    for effect in loaded:
-        produced = effect.overrides(ctx)
-        for layer_name in sorted(produced):
-            if layer_name not in layers:
-                raise KeyError(
-                    f"effect {effect.name!r} overrides layer {layer_name!r}, which is not in "
-                    f"the context's layers {sorted(layers)}"
-                )
-            stamped = []
-            for ov in produced[layer_name]:
-                if ov.kind != SourceKind.OVERRIDE:
-                    raise ValueError(
-                        f"effect {effect.name!r}: override {ov.name!r} on {layer_name!r} has "
-                        f"kind {ov.kind}, expected {SourceKind.OVERRIDE}"
-                    )
-                stamped.append(dataclasses.replace(ov, name=f"{effect.name}.{ov.name}"))
-            layers = layers.override(layer_name, *stamped)
+    for effect in ordered:
+        layers = _stack(layers, produced[effect.name])
     return LayerSet({name: layers[name] for name in layers})  # new even with no effects
 
 
 def apply_routing_effects(
     effects: Iterable[Effect | str], graph: RoutingGraph, ctx: EffectContext
 ) -> RoutingGraph:
-    """Thread ``graph`` through each effect's ``routing`` hook, in the given order (names
-    resolved by :func:`load_effects`). An effect with an empty ``name`` raises
-    ``ValueError``."""
-    for effect in _named_effects(effects):
-        graph = effect.routing(graph, ctx)
+    """Thread ``graph`` through each effect's ``routing`` hook in :func:`order_effects`
+    order: each hook transforms the graph its predecessors produced.
+
+    - **Arcs**: a hook sees the arcs of *every* effect applied before it, related or not.
+      Effects with no constraint between them are ordered by name, so when one must act
+      on another's arcs (cut them, charge them), declare it (``after``, ``before`` or
+      ``depends_on``); do not rely on the name order.
+    - **Layers**: the hook's ``ctx.layers`` is ``ctx.layers`` plus the overrides of the
+      effect's ancestors in the ordering graph, exactly as :func:`apply_effects` shows
+      them to ``overrides`` hooks (the ancestors' ``overrides`` hooks are run for this).
+      An ancestor's override of a layer ``ctx.layers`` lacks is left out of the view
+      (there is nothing to stack it on), so a routing-only context needs only the
+      layers the hooks actually read.
+
+    Ordering errors as in :func:`effect_order_graph` (raised before any hook runs)."""
+    ordered, order = _resolve(effects)
+    ancestors = {effect.name: order.ancestors(effect.name) for effect in ordered}
+    needed = {a for names in ancestors.values() for a in names}
+    produced: dict[str, list[tuple[str, tuple[Override, ...]]]] = {}
+    for effect in ordered:
+        if effect.name in needed:
+            view = _view(ctx, ancestors[effect.name], produced)
+            produced[effect.name] = _stamped(
+                effect, effect.overrides(view), ctx.layers, strict=False
+            )
+    for effect in ordered:
+        graph = effect.routing(graph, _view(ctx, ancestors[effect.name], produced))
     return graph
 
 
-def _named_effects(effects: Iterable[Effect | str]) -> tuple[Effect, ...]:
-    """:func:`load_effects`, then ``ValueError`` if any effect has an empty ``name`` (checked
-    for all of them before any hook runs)."""
-    loaded = load_effects(effects)
-    for effect in loaded:
-        if not isinstance(effect.name, str) or not effect.name:
-            raise ValueError(f"effect {type(effect).__name__} has an empty name")
-    return loaded
+def _view(
+    ctx: EffectContext,
+    ancestors: tuple[str, ...],
+    produced: Mapping[str, list[tuple[str, tuple[Override, ...]]]],
+) -> EffectContext:
+    """``ctx`` with the ancestors' overrides stacked on its layers (``ctx`` itself if
+    there are none)."""
+    if not ancestors:
+        return ctx
+    seen = ctx.layers
+    for name in ancestors:
+        seen = _stack(seen, produced[name])
+    return dataclasses.replace(ctx, layers=LayerSet({name: seen[name] for name in seen}))
+
+
+def _stamped(
+    effect: Effect,
+    produced: Mapping[str, Sequence[Override]],
+    layers: LayerSet,
+    *,
+    strict: bool = True,
+) -> list[tuple[str, tuple[Override, ...]]]:
+    """``produced`` checked and re-labelled ``"<effect>.<override>"``, by layer name. A
+    layer missing from ``layers`` is a ``KeyError`` (``strict``) or left out."""
+    out = []
+    for layer_name in sorted(produced):
+        if layer_name not in layers:
+            if not strict:
+                continue
+            raise KeyError(
+                f"effect {effect.name!r} overrides layer {layer_name!r}, which is not in "
+                f"the context's layers {sorted(layers)}"
+            )
+        stamped = []
+        for ov in produced[layer_name]:
+            if ov.kind != SourceKind.OVERRIDE:
+                raise ValueError(
+                    f"effect {effect.name!r}: override {ov.name!r} on {layer_name!r} has "
+                    f"kind {ov.kind}, expected {SourceKind.OVERRIDE}"
+                )
+            stamped.append(dataclasses.replace(ov, name=f"{effect.name}.{ov.name}"))
+        out.append((layer_name, tuple(stamped)))
+    return out
+
+
+def _stack(layers: LayerSet, overrides: list[tuple[str, tuple[Override, ...]]]) -> LayerSet:
+    for layer_name, ovs in overrides:
+        layers = layers.override(layer_name, *ovs)
+    return layers

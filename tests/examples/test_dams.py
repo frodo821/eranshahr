@@ -19,6 +19,7 @@ from eranshahr.features.spline import Polyline
 from eranshahr.features.topology import TopologyError
 from eranshahr.layers.base import Points
 from eranshahr.layers.layerset import LayerSet
+from eranshahr.layers.names import ELEVATION, WATER_AVAILABILITY
 from eranshahr.mesh.fields import MeshField, MeshFieldLayer
 from eranshahr.mesh.spec import rectangle_mesh
 from examples.dams import (
@@ -50,9 +51,9 @@ def elevation(points: Points) -> NDArray[np.float64]:
 
 
 def world() -> LayerSet:
-    elev = MeshFieldLayer.constant("elevation", MeshField.from_function(MESH, elevation))
+    elev = MeshFieldLayer.constant(ELEVATION.name, MeshField.from_function(MESH, elevation))
     water = MeshFieldLayer.constant(
-        "water", MeshField(MESH, np.ones(MESH.n_nodes)), kind=SourceKind.HISTORICAL
+        WATER_AVAILABILITY.name, MeshField(MESH, np.ones(MESH.n_nodes)), kind=SourceKind.HISTORICAL
     )
     return LayerSet.of(elev, water)
 
@@ -119,20 +120,22 @@ def test_dam_rewrites_water_with_provenance() -> None:
     ctx = context()
     after = apply_effects([DamEffect()], ctx)
     pts = np.vstack([INSIDE, BELOW, FAR_BELOW, DRY])
-    sample = after["water"].sample(T, pts)
+    sample = after[WATER_AVAILABILITY.name].sample(T, pts)
     np.testing.assert_allclose(sample.values, [4.0, 4.0, 0.5, 0.5, 1.0, 1.0, 1.0])
     names = [sample.provenance_at(i).latest.name for i in range(len(pts))]
     assert names[:2] == ["dams.dam:karun.reservoir"] * 2
     assert names[2:4] == ["dams.dam:karun.downstream"] * 2
-    assert names[4:] == ["water"] * 3
+    assert names[4:] == [WATER_AVAILABILITY.name] * 3
     for i in range(4):
         prov = sample.provenance_at(i)
         assert prov.origin.kind == SourceKind.HISTORICAL
         assert prov.latest.kind == SourceKind.OVERRIDE
         assert f"crest {CREST:.6g} m" in prov.latest.detail
     # the world before the effect is untouched, and elevation is not overridden
-    np.testing.assert_array_equal(ctx.layers["water"].values(T, pts), np.ones(len(pts)))
-    assert after["elevation"] is ctx.layers["elevation"]
+    np.testing.assert_array_equal(
+        ctx.layers[WATER_AVAILABILITY.name].values(T, pts), np.ones(len(pts))
+    )
+    assert after[ELEVATION.name] is ctx.layers[ELEVATION.name]
 
 
 def test_stored_water_integrates_over_the_reservoir() -> None:
@@ -141,15 +144,21 @@ def test_stored_water_integrates_over_the_reservoir() -> None:
     after = apply_effects([DamEffect()], ctx)
     region = PolygonRegion(imp.reservoir)
     assert imp.reservoir.area > 0
-    assert after["water"].integrate(T, region) == pytest.approx(4.0 * imp.reservoir.area)
-    assert ctx.layers["water"].integrate(T, region) == pytest.approx(imp.reservoir.area)
+    assert after[WATER_AVAILABILITY.name].integrate(T, region) == pytest.approx(
+        4.0 * imp.reservoir.area
+    )
+    assert ctx.layers[WATER_AVAILABILITY.name].integrate(T, region) == pytest.approx(
+        imp.reservoir.area
+    )
 
 
 def test_per_dam_properties_override_the_effect_defaults() -> None:
     layer = dams(**{RESERVOIR_FACTOR: 2.0, DOWNSTREAM_FACTOR: 0.8, DOWNSTREAM_REACH: 2_000.0})
     after = apply_effects([DamEffect()], context(layer))
-    np.testing.assert_allclose(after["water"].values(T, INSIDE), [2.0, 2.0])
-    np.testing.assert_allclose(after["water"].values(T, BELOW), [0.8, 1.0])  # 6 km: beyond
+    np.testing.assert_allclose(after[WATER_AVAILABILITY.name].values(T, INSIDE), [2.0, 2.0])
+    np.testing.assert_allclose(
+        after[WATER_AVAILABILITY.name].values(T, BELOW), [0.8, 1.0]
+    )  # 6 km: beyond
 
 
 def test_dams_by_plugin_name() -> None:
@@ -165,7 +174,7 @@ def test_dams_by_plugin_name() -> None:
             properties={KARUN: {HEIGHT: HEIGHT_M}},
         )
         after = apply_effects(["dams"], context(layer))
-    sample = after["water"].sample(T, INSIDE)
+    sample = after[WATER_AVAILABILITY.name].sample(T, INSIDE)
     assert sample.provenance_at(0).latest.name == "dams.dam:karun.reservoir"
 
 
@@ -210,7 +219,7 @@ def test_dam_layer_validation() -> None:
         )
     with pytest.raises(KeyError, match="no layer named 'elevation'"):
         DamEffect().impoundments(
-            EffectContext(T, MESH, {"dams": dams()}, LayerSet.of(world()["water"]))
+            EffectContext(T, MESH, {"dams": dams()}, LayerSet.of(world()[WATER_AVAILABILITY.name]))
         )
     layer = dams()
     assert dict(layer.with_properties(KARUN, {HEIGHT: 5.0}).properties(KARUN)) == {HEIGHT: 5.0}

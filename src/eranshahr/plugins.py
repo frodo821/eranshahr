@@ -19,7 +19,8 @@ Plugins come from three places, consulted in this order:
 1. in-process registrations (:func:`register`), e.g. from a scenario, a notebook or a test;
 2. installed distributions, via ``[project.entry-points."<group>"]`` in their metadata;
 3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``
-   effect, and the ``partition``/``area``/``network`` feature kinds).
+   and ``rivers`` effects, and the ``partition``/``area``/``network``/``river`` feature
+   kinds).
 
 A name provided by more than one installed distribution, or by a distribution and the
 built-ins, is ambiguous and raises :class:`PluginError` when looked up. An in-process
@@ -66,11 +67,15 @@ type Factory = Callable[[], object]
 
 _BUILTINS: Final[dict[str, dict[str, str]]] = {
     MESH_BACKENDS: {"builtin": "eranshahr.mesh.builtin:BuiltinBackend"},
-    EFFECTS: {"roads": "eranshahr.features.network:RoadEffect"},
+    EFFECTS: {
+        "rivers": "eranshahr.features.river:RiverEffect",
+        "roads": "eranshahr.features.network:RoadEffect",
+    },
     FEATURES: {
         "area": "eranshahr.features.base:area_kind",
         "network": "eranshahr.features.base:network_kind",
         "partition": "eranshahr.features.base:partition_kind",
+        "river": "eranshahr.features.base:river_kind",
     },
 }
 """Plugins shipped with eranshahr, as ``module:attribute`` references (imported lazily)."""

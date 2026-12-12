@@ -33,12 +33,15 @@ edits so they return canal layers. Edge properties:
 
 - ``routing``: ``graph.with_network(network, label="canals", access="nodes")``: every
   canal vertex (polygonised at the layer's ``tol``) becomes a graph node and consecutive
-  vertices are joined by edges labelled ``"canals"`` weighing ``length * cost_factor``.
-  Unlike roads, boats board only at *landings*: the canal network's nodes (ends,
-  junctions, and any node added with :meth:`CanalLayer.add_node`), each joined to its
-  nearest mesh node by an edge labelled ``"canals.access"``
-  (``max(distance, 1e-9 * L) * node_cost``, ``L`` the mesh's median edge length);
-- ``overrides``: one override ``"irrigation"`` of the yield layer, true within
+  vertices are joined by two arcs (one per direction; a canal edge with the ``one_way``
+  property gets only the arc from its start to its end) labelled ``"canals"`` weighing
+  ``length * cost_factor``. Unlike roads, boats board only at *landings*: the canal
+  network's nodes (ends, junctions, and any node added with
+  :meth:`CanalLayer.add_node`), each joined to its nearest mesh node both ways by arcs
+  labelled ``"canals.access"`` (``max(distance, 1e-9 * L) * node_cost``, ``L`` the
+  mesh's median edge length);
+- ``overrides``: one override ``"irrigation"`` of the crop yield layer
+  (``eranshahr.layers.names.CROP_YIELD``, ``"crop_yield"``), true within
   ``irrigation_reach`` of a canal, multiplying the yield by the largest ``yield_factor``
   of the canals reaching the point (overlapping strips do not compound).
 """
@@ -64,6 +67,7 @@ from eranshahr.features.base import (
 from eranshahr.features.ids import FeatureId
 from eranshahr.features.network import NetworkEdge, NetworkLayer
 from eranshahr.layers.base import Points
+from eranshahr.layers.names import CROP_YIELD
 from eranshahr.layers.override import Override
 from eranshahr.space.routing import RoutingGraph
 
@@ -179,17 +183,21 @@ class CanalEffect(Effect):
     ``layer``: the :class:`CanalLayer` in ``ctx.features`` (a bare ``NetworkLayer`` is
     accepted too); ``yield_layer``: the layer in ``ctx.layers`` that irrigation raises.
     ``irrigation_reach`` and ``yield_factor`` are the defaults for canals without the
-    property. Registered as the effect ``"canals"``. Put it before ``"walls"`` if walls
-    should cut the canals (a water gate is then ``gate_labels=("canals",)``).
+    property. Registered as the effect ``"canals"``. It declares ``before=("rivers",)``
+    (soft): the built-in ``"rivers"`` effect charges the crossing costs of every arc
+    present when it runs, so canal arcs (and their landings) crossing a river pay them.
+    Walls run after canals by default (:data:`examples.walls.CUT_AFTER`; a water gate is
+    ``gate_labels=("canals",)``).
     """
 
     name = "canals"
+    before: tuple[str, ...] = ("rivers",)
 
     def __init__(
         self,
         layer: str = "canals",
         *,
-        yield_layer: str = "yield",
+        yield_layer: str = CROP_YIELD.name,
         irrigation_reach: float = 2_000.0,
         yield_factor: float = 1.5,
     ) -> None:
