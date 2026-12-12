@@ -15,6 +15,8 @@ class SourceKind(StrEnum):
     """Replaced by a scenario's assumption."""
     INTERVENTION = "intervention"
     """Replaced at run time by an intervention."""
+    MODEL = "model"
+    """Computed by a system (a model) during a run, e.g. a border moved by a war model."""
 
 
 @dataclass(frozen=True, slots=True)

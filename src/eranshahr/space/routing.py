@@ -1,0 +1,500 @@
+"""Travel cost and shortest routes over the mesh, roads, and anything effects add.
+
+Owner: impl-areanet (the dataclass layout and the small structural methods are contract
+and already implemented).
+
+Model
+-----
+An undirected graph with positive edge weights (cost units, e.g. hours or "days of
+travel"). Graph nodes ``0 .. n_mesh_nodes - 1`` are the mesh nodes, at the same indices
+and coordinates; further nodes (road vertices, canal ends, ...) are appended after them.
+Every node carries a terrain cost per metre (``node_costs``): the cost field's value for
+mesh nodes, and for appended nodes by default the value at their nearest mesh node.
+
+- A mesh edge ``(i, j)`` weighs ``length_ij * (c_i + c_j) / 2`` where ``c`` is the cost
+  field (cost per metre, a ``MeshField`` with positive finite values; e.g. derived from
+  slope, land/sea and rivers by the caller).
+- Effects transform the graph: walls remove or penalise the edges crossing them, roads and
+  canals add nodes and edges (see ``eranshahr.features.base.Effect.routing``).
+
+Edge bookkeeping, so effects can find the edges they care about:
+
+- ``edge_mesh[k]`` is the index into ``mesh.edges`` of graph edge ``k``, or ``-1`` for an
+  edge that is not a mesh edge. :meth:`RoutingGraph.from_mesh` makes graph edge ``k`` the
+  mesh edge ``k``; removing edges keeps the mapping, so ``mesh.tag_edge_ids("river")``
+  finds river edges at any time through :meth:`RoutingGraph.edges_of_mesh_edges`.
+- ``edge_label[k]`` indexes ``labels``: who added the edge (``"mesh"`` for terrain edges,
+  ``"roads"``/``"roads.access"`` for :meth:`RoutingGraph.with_network`, an effect's own
+  label for anything it adds). :meth:`RoutingGraph.edges_labelled` finds them, e.g. a wall
+  gate that lets only roads through, or explaining a route.
+
+Weights must be ``> 0`` and finite (zero-weight edges are indistinguishable from missing
+ones in ``scipy.sparse.csgraph``; impassable means *removed*). Parallel edges are allowed;
+routing uses the cheapest. Every transformation returns a new graph.
+
+Accuracy: a cheapest path along mesh edges is longer than the straight line by up to
+about 15% (``2 / sqrt(3)`` on near-equilateral meshes), depending on direction. Compare
+routes with a margin, not exactly.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+import numpy as np
+import scipy.sparse
+import scipy.sparse.csgraph
+import shapely
+from numpy.typing import ArrayLike, NDArray
+from scipy.spatial import cKDTree
+
+from eranshahr.layers.base import Points, as_points
+from eranshahr.mesh.fields import MeshField
+
+if TYPE_CHECKING:
+    from eranshahr.features.network import NetworkLayer
+
+__all__ = ["MESH_LABEL", "Route", "RoutingGraph"]
+
+MESH_LABEL: Final = "mesh"
+"""``labels[0]`` of every graph: the label of terrain (mesh) edges."""
+
+_COST_FACTOR: Final = "cost_factor"
+"""``eranshahr.features.network.COST_FACTOR`` (not imported: the network module sits above
+this one in the import layering)."""
+_MIN_ACCESS_REL: Final = 1e-9
+"""Floor of an access edge's length, relative to the median mesh edge length."""
+
+
+def _readonly[T: np.generic](arr: NDArray[T]) -> NDArray[T]:
+    arr.setflags(write=False)
+    return arr
+
+
+@dataclass(frozen=True, eq=False)
+class Route:
+    """A cheapest route: total ``cost``, the graph ``nodes`` visited, and their ``coords``
+    (``(k, 2)`` metres). Unreachable: ``cost == inf`` and empty ``nodes``/``coords``."""
+
+    cost: float
+    nodes: NDArray[np.intp]
+    coords: Points
+
+    @property
+    def reachable(self) -> bool:
+        return bool(np.isfinite(self.cost))
+
+    @property
+    def length(self) -> float:
+        """Polyline length of the route in metres."""
+        if len(self.coords) < 2:
+            return 0.0
+        return float(np.linalg.norm(np.diff(self.coords, axis=0), axis=1).sum())
+
+
+@dataclass(frozen=True, eq=False, init=False)
+class RoutingGraph:
+    """Nodes (``coords``, ``(V, 2)``) with terrain costs (``node_costs``, ``(V,)`` per
+    metre, positive and finite), undirected ``edges`` (``(E, 2)`` node indices,
+    ``i != j``), their ``weights`` (``(E,)``, positive, finite), and per-edge bookkeeping
+    ``edge_mesh`` (``(E,)``, mesh edge index or ``-1``) and ``edge_label`` (``(E,)``,
+    index into ``labels``; ``labels[0] == "mesh"``, labels unique). Arrays are stored
+    read-only.
+
+    Defaults: ``edge_mesh`` all ``-1``; ``edge_label`` all ``0`` with ``labels=("mesh",)``.
+    """
+
+    coords: Points
+    node_costs: NDArray[np.float64]
+    n_mesh_nodes: int
+    edges: NDArray[np.intp]
+    weights: NDArray[np.float64]
+    edge_mesh: NDArray[np.intp]
+    edge_label: NDArray[np.intp]
+    labels: tuple[str, ...]
+
+    def __init__(
+        self,
+        coords: ArrayLike,
+        n_mesh_nodes: int,
+        edges: ArrayLike,
+        weights: ArrayLike,
+        *,
+        node_costs: ArrayLike,
+        edge_mesh: ArrayLike | None = None,
+        edge_label: ArrayLike | None = None,
+        labels: tuple[str, ...] = (MESH_LABEL,),
+    ) -> None:
+        object.__setattr__(self, "n_mesh_nodes", int(n_mesh_nodes))
+        xy = as_points(coords).copy()
+        c = np.array(node_costs, dtype=np.float64).reshape(-1)
+        ij = np.array(edges, dtype=np.intp).reshape(-1, 2)
+        w = np.array(weights, dtype=np.float64).reshape(-1)
+        em = np.full(len(ij), -1, np.intp) if edge_mesh is None else np.array(edge_mesh, np.intp)
+        el = np.zeros(len(ij), np.intp) if edge_label is None else np.array(edge_label, np.intp)
+        labels = tuple(labels)
+        if not 0 <= self.n_mesh_nodes <= len(xy):
+            raise ValueError(f"n_mesh_nodes={self.n_mesh_nodes} out of range")
+        if c.shape != (len(xy),) or not np.all(np.isfinite(c) & (c > 0)):
+            raise ValueError("node_costs must be one positive finite cost per node")
+        if len(w) != len(ij):
+            raise ValueError(f"{len(ij)} edges but {len(w)} weights")
+        if len(ij) and (ij.min() < 0 or ij.max() >= len(xy)):
+            raise ValueError("edge node index out of range")
+        if np.any(ij[:, 0] == ij[:, 1]):
+            raise ValueError("self-loop edges are not allowed")
+        if not np.all(np.isfinite(w) & (w > 0)):
+            raise ValueError("edge weights must be positive and finite")
+        if em.shape != (len(ij),) or el.shape != (len(ij),):
+            raise ValueError("edge_mesh and edge_label need one entry per edge")
+        if np.any(em < -1):
+            raise ValueError("edge_mesh entries must be mesh edge indices or -1")
+        if not labels or labels[0] != MESH_LABEL or len(set(labels)) != len(labels):
+            raise ValueError(f"labels must be unique and start with {MESH_LABEL!r}")
+        if len(el) and (el.min() < 0 or el.max() >= len(labels)):
+            raise ValueError("edge_label index out of range")
+        object.__setattr__(self, "coords", _readonly(xy))
+        object.__setattr__(self, "node_costs", _readonly(c))
+        object.__setattr__(self, "edges", _readonly(ij))
+        object.__setattr__(self, "weights", _readonly(w))
+        object.__setattr__(self, "edge_mesh", _readonly(em))
+        object.__setattr__(self, "edge_label", _readonly(el))
+        object.__setattr__(self, "labels", labels)
+
+    @property
+    def n_nodes(self) -> int:
+        return len(self.coords)
+
+    @property
+    def n_edges(self) -> int:
+        return len(self.edges)
+
+    # -- construction -------------------------------------------------------------------
+
+    @classmethod
+    def from_mesh(cls, cost: MeshField) -> RoutingGraph:
+        """The graph of ``cost.mesh``'s edges, weighted ``length * mean(cost at ends)``.
+
+        Graph edge ``k`` is ``mesh.edges[k]`` (``edge_mesh == arange(E)``, label
+        ``"mesh"``); ``node_costs == cost.values``. ``ValueError`` if any cost value is not
+        positive and finite.
+        """
+        mesh = cost.mesh
+        c = np.asarray(cost.values, dtype=np.float64)
+        if not np.all(np.isfinite(c) & (c > 0)):
+            raise ValueError("cost values must be positive and finite")
+        edges = mesh.edges
+        weights = mesh.edge_lengths * 0.5 * (c[edges[:, 0]] + c[edges[:, 1]])
+        return cls(
+            mesh.nodes,
+            mesh.n_nodes,
+            edges,
+            weights,
+            node_costs=c,
+            edge_mesh=np.arange(len(edges), dtype=np.intp),
+        )
+
+    # -- structural transformations (contract, implemented) -------------------------------
+
+    def with_nodes(
+        self, coords: ArrayLike, costs: ArrayLike | None = None
+    ) -> tuple[RoutingGraph, NDArray[np.intp]]:
+        """Append nodes (unconnected); returns the new graph and their indices.
+
+        ``costs`` (per metre) default to the cost of each new node's nearest mesh node
+        (``ValueError`` if the graph has no mesh nodes).
+        """
+        new = as_points(coords)
+        if costs is None:
+            if self.n_mesh_nodes == 0:
+                raise ValueError("no mesh nodes to take default node costs from")
+            _, nearest = cKDTree(self.coords[: self.n_mesh_nodes]).query(new)
+            c = self.node_costs[np.asarray(nearest, dtype=np.intp)]
+        else:
+            c = np.broadcast_to(np.asarray(costs, dtype=np.float64), (len(new),))
+        start = self.n_nodes
+        graph = replace(
+            self,
+            coords=np.concatenate([self.coords, new]),
+            node_costs=np.concatenate([self.node_costs, c]),
+        )
+        return graph, np.arange(start, start + len(new), dtype=np.intp)
+
+    def with_edges(self, edges: ArrayLike, weights: ArrayLike, *, label: str) -> RoutingGraph:
+        """Append edges (``(k, 2)`` node indices) with their weights, labelled ``label``
+        (who added them, e.g. ``"canals"``); they are not mesh edges."""
+        if not label or label != label.strip():
+            raise ValueError(f"invalid edge label {label!r}")
+        e = np.asarray(edges, dtype=np.intp).reshape(-1, 2)
+        w = np.asarray(weights, dtype=np.float64).reshape(-1)
+        labels = self.labels if label in self.labels else (*self.labels, label)
+        code = labels.index(label)
+        return replace(
+            self,
+            edges=np.concatenate([self.edges, e]),
+            weights=np.concatenate([self.weights, w]),
+            edge_mesh=np.concatenate([self.edge_mesh, np.full(len(e), -1, np.intp)]),
+            edge_label=np.concatenate([self.edge_label, np.full(len(e), code, np.intp)]),
+            labels=labels,
+        )
+
+    def without_edges(self, indices: ArrayLike) -> RoutingGraph:
+        """Remove the edges at ``indices`` (e.g. those crossing a wall). The remaining
+        edges keep their order, ``edge_mesh`` and ``edge_label``."""
+        keep = np.ones(self.n_edges, dtype=bool)
+        keep[np.asarray(indices, dtype=np.intp)] = False
+        return replace(
+            self,
+            edges=self.edges[keep],
+            weights=self.weights[keep],
+            edge_mesh=self.edge_mesh[keep],
+            edge_label=self.edge_label[keep],
+        )
+
+    def with_weights(self, weights: ArrayLike) -> RoutingGraph:
+        """The same edges with new weights (e.g. penalised: ``g.weights * factor``)."""
+        return replace(self, weights=np.asarray(weights, dtype=np.float64))
+
+    # -- bookkeeping queries (contract, implemented) ---------------------------------------
+
+    def edges_of_mesh_edges(self, mesh_edges: ArrayLike) -> NDArray[np.intp]:
+        """Sorted graph edge indices whose ``edge_mesh`` is in ``mesh_edges`` (indices
+        into ``mesh.edges``, e.g. ``mesh.tag_edge_ids("river")``)."""
+        wanted = np.asarray(mesh_edges, dtype=np.intp).reshape(-1)
+        out: NDArray[np.intp] = np.flatnonzero(
+            (self.edge_mesh >= 0) & np.isin(self.edge_mesh, wanted)
+        ).astype(np.intp)
+        return out
+
+    def edges_labelled(self, label: str) -> NDArray[np.intp]:
+        """Sorted indices of the edges labelled ``label`` (empty if no such label)."""
+        if label not in self.labels:
+            return np.zeros(0, dtype=np.intp)
+        out: NDArray[np.intp] = np.flatnonzero(self.edge_label == self.labels.index(label)).astype(
+            np.intp
+        )
+        return out
+
+    def label_of(self, edge: int) -> str:
+        """The label of edge ``edge``."""
+        return self.labels[int(self.edge_label[edge])]
+
+    # -- geometry-aware transformations ----------------------------------------------------
+
+    def edges_crossing(self, polyline: ArrayLike, *, closed: bool = False) -> NDArray[np.intp]:
+        """Sorted indices of edges whose straight segment intersects ``polyline``
+        (``(k, 2)``; a ring if ``closed``). Touching counts as crossing. Vectorised
+        (shapely STRtree)."""
+        pts = as_points(polyline)
+        if len(pts) < 2:
+            raise ValueError("a polyline needs at least 2 points")
+        if closed:
+            if len(pts) < 3:
+                raise ValueError("a closed polyline needs at least 3 points")
+            if not np.array_equal(pts[0], pts[-1]):
+                pts = np.concatenate([pts, pts[:1]])
+        if self.n_edges == 0:
+            return np.zeros(0, dtype=np.intp)
+        line = shapely.LineString(pts)
+        hits = self._edge_tree.query(line, predicate="intersects")
+        out: NDArray[np.intp] = np.unique(np.asarray(hits, dtype=np.intp))
+        return out
+
+    @cached_property
+    def _edge_tree(self) -> Any:
+        """STRtree over the edges' straight segments (item ``k`` is edge ``k``)."""
+        return shapely.STRtree(shapely.linestrings(self.coords[self.edges]))
+
+    def with_network(
+        self,
+        network: NetworkLayer,
+        *,
+        access_spacing: float | None = None,
+        label: str = "roads",
+        access: Literal["points", "nodes"] = "points",
+    ) -> RoutingGraph:
+        """Overlay a road network.
+
+        Each network edge is polygonised at the network's own tolerance
+        (``network.geometry(fid)``) and, if ``access_spacing`` is given, resampled so
+        consecutive points are at most ``access_spacing`` metres apart (keeping the
+        polyline's vertices). Every resulting point becomes a graph node (cost: its
+        nearest mesh node's); network nodes become one shared graph node each. Consecutive
+        points are joined by an edge labelled ``label`` weighing
+        ``segment_length * cost_factor`` (``ValueError`` if an edge lacks a positive
+        ``cost_factor``).
+
+        ``access`` says where travellers get on and off. ``"points"`` (roads; needs
+        ``access_spacing``): every new node is joined to its nearest mesh node ``m``.
+        ``"nodes"`` (canals, railways: boarding only at landings or stations): only the
+        network's nodes are. Each such access edge is labelled ``f"{label}.access"`` and
+        weighs ``max(distance, 1e-9 * L) * node_costs[m]``, with ``L`` the median length
+        of the mesh edges (so it is never zero).
+
+        Details: network nodes are appended first (sorted by id, isolated nodes
+        included), then each edge's interior points (edges in ``network.ids`` order, points
+        along the edge), so node indices are deterministic. ``L`` is taken from the graph's
+        edges that are mesh edges (``edge_mesh >= 0``), else from the edges between mesh
+        nodes, else 1 m. A zero-length road segment (repeated point) weighs as if it were
+        ``1e-9 * L`` long. ``ValueError`` if ``access`` is unknown, ``access_spacing`` is
+        missing (with ``access="points"``) or not positive and finite, ``label`` is invalid
+        or the graph has no mesh nodes.
+        """
+        if access not in ("points", "nodes"):
+            raise ValueError(f"access must be 'points' or 'nodes', got {access!r}")
+        if access_spacing is None:
+            if access == "points":
+                raise ValueError("access_spacing is required with access='points'")
+            spacing = np.inf
+        else:
+            spacing = float(access_spacing)
+            if not (np.isfinite(spacing) and spacing > 0):
+                raise ValueError(
+                    f"access_spacing must be positive and finite, got {access_spacing}"
+                )
+        if not label or label != label.strip():
+            raise ValueError(f"invalid edge label {label!r}")
+        if self.n_mesh_nodes == 0:
+            raise ValueError("the graph has no mesh nodes to connect a network to")
+        floor = _MIN_ACCESS_REL * self._mesh_edge_scale()
+
+        node_ids = sorted(network.nodes)
+        node_index = {nid: k for k, nid in enumerate(node_ids)}
+        new_coords: list[NDArray[np.float64]] = [
+            np.array([network.nodes[nid] for nid in node_ids], dtype=np.float64).reshape(-1, 2)
+        ]
+        n_new = len(node_ids)
+        road_a: list[NDArray[np.intp]] = []
+        road_b: list[NDArray[np.intp]] = []
+        road_w: list[NDArray[np.float64]] = []
+        for fid in network.ids:
+            factor = network.properties(fid).get(_COST_FACTOR)
+            if factor is None or not factor > 0:
+                raise ValueError(f"network edge {fid} needs a positive {_COST_FACTOR!r} property")
+            edge = network.edges[fid]
+            pts = np.asarray(shapely.get_coordinates(network.geometry(fid)), dtype=np.float64)
+            if np.isfinite(spacing):
+                pts = _resample(pts, spacing)
+            n_inner = len(pts) - 2
+            local = np.empty(len(pts), dtype=np.intp)  # indices into the new nodes
+            local[0] = node_index[edge.start]
+            local[-1] = node_index[edge.end]
+            local[1:-1] = np.arange(n_new, n_new + n_inner, dtype=np.intp)
+            new_coords.append(pts[1:-1])
+            n_new += n_inner
+            seg = np.hypot(*np.diff(pts, axis=0).T)
+            road_a.append(local[:-1])
+            road_b.append(local[1:])
+            road_w.append(np.maximum(seg, floor) * factor)
+
+        coords = np.concatenate(new_coords)
+        dist, nearest = cKDTree(self.coords[: self.n_mesh_nodes]).query(coords)
+        nearest = np.asarray(nearest, dtype=np.intp)
+        graph, idx = self.with_nodes(coords, self.node_costs[nearest])
+        if road_a:
+            a = idx[np.concatenate(road_a)]
+            b = idx[np.concatenate(road_b)]
+            graph = graph.with_edges(np.column_stack([a, b]), np.concatenate(road_w), label=label)
+        access_w = np.maximum(np.asarray(dist, dtype=np.float64), floor) * self.node_costs[nearest]
+        board = slice(None) if access == "points" else slice(len(node_ids))
+        return graph.with_edges(
+            np.column_stack([idx[board], nearest[board]]), access_w[board], label=f"{label}.access"
+        )
+
+    def _mesh_edge_scale(self) -> float:
+        """Median length of the mesh edges (see :meth:`with_network`)."""
+        for mask in (
+            self.edge_mesh >= 0,
+            (self.edges < self.n_mesh_nodes).all(axis=1),
+        ):
+            if mask.any():
+                ij = self.edges[mask]
+                d = self.coords[ij[:, 1]] - self.coords[ij[:, 0]]
+                return float(np.median(np.hypot(d[:, 0], d[:, 1])))
+        return 1.0
+
+    # -- queries --------------------------------------------------------------------------
+
+    def to_csgraph(self) -> scipy.sparse.csr_matrix:
+        """Symmetric ``(V, V)`` CSR adjacency with the *minimum* weight among parallel
+        edges (never their sum). May be cached (``functools.cached_property`` works on
+        this frozen dataclass)."""
+        return self._csgraph
+
+    @cached_property
+    def _csgraph(self) -> scipy.sparse.csr_matrix:
+        n = self.n_nodes
+        rows = np.concatenate([self.edges[:, 0], self.edges[:, 1]])
+        cols = np.concatenate([self.edges[:, 1], self.edges[:, 0]])
+        w = np.concatenate([self.weights, self.weights])
+        order = np.lexsort((w, cols, rows))  # cheapest first within each (row, col)
+        rows, cols, w = rows[order], cols[order], w[order]
+        first = np.ones(len(rows), dtype=bool)
+        first[1:] = (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])
+        mat = scipy.sparse.csr_matrix((w[first], (rows[first], cols[first])), shape=(n, n))
+        mat.sort_indices()
+        return mat
+
+    @cached_property
+    def _mesh_node_tree(self) -> cKDTree:
+        if self.n_mesh_nodes == 0:
+            raise ValueError("the graph has no mesh nodes")
+        return cKDTree(self.coords[: self.n_mesh_nodes])
+
+    @cached_property
+    def _node_tree(self) -> cKDTree:
+        if self.n_nodes == 0:
+            raise ValueError("the graph has no nodes")
+        return cKDTree(self.coords)
+
+    def nearest_nodes(self, points: ArrayLike, *, mesh_only: bool = True) -> NDArray[np.intp]:
+        """Nearest graph node to each point (among mesh nodes only, by default).
+        ``ValueError`` if there is no candidate node."""
+        pts = as_points(points)
+        tree = self._mesh_node_tree if mesh_only else self._node_tree
+        _, idx = tree.query(pts)
+        out: NDArray[np.intp] = np.asarray(idx, dtype=np.intp).reshape(-1)
+        return out
+
+    def shortest_path(self, start: ArrayLike, end: ArrayLike) -> Route:
+        """Cheapest route between the mesh nodes nearest to ``start`` and ``end``
+        (``(2,)`` metres each). Dijkstra via ``scipy.sparse.csgraph``."""
+        s, t = (int(k) for k in self.nearest_nodes(np.vstack([as_points(start), as_points(end)])))
+        dist, pred = scipy.sparse.csgraph.dijkstra(
+            self.to_csgraph(), directed=True, indices=s, return_predecessors=True
+        )
+        cost = float(dist[t])
+        if not np.isfinite(cost):
+            return Route(float("inf"), np.zeros(0, dtype=np.intp), np.zeros((0, 2)))
+        path = [t]
+        while path[-1] != s:
+            path.append(int(pred[path[-1]]))
+        nodes = _readonly(np.array(path[::-1], dtype=np.intp))
+        return Route(cost, nodes, _readonly(self.coords[nodes].copy()))
+
+    def costs(self, sources: ArrayLike, targets: ArrayLike) -> NDArray[np.float64]:
+        """``(S, T)`` matrix of cheapest costs between the mesh nodes nearest to each
+        source and target point; ``inf`` where unreachable."""
+        src = self.nearest_nodes(sources)
+        dst = self.nearest_nodes(targets)
+        if len(src) == 0 or len(dst) == 0:
+            return np.zeros((len(src), len(dst)))
+        unique, inverse = np.unique(src, return_inverse=True)
+        dist = scipy.sparse.csgraph.dijkstra(self.to_csgraph(), directed=True, indices=unique)
+        dist = np.asarray(dist, dtype=np.float64).reshape(len(unique), self.n_nodes)
+        out: NDArray[np.float64] = dist[np.asarray(inverse).reshape(-1)][:, dst]
+        return out
+
+
+def _resample(pts: NDArray[np.float64], spacing: float) -> NDArray[np.float64]:
+    """``pts`` (``(k, 2)``) with evenly spaced points inserted in every segment longer than
+    ``spacing``, so consecutive points are at most ``spacing`` apart. Keeps every vertex."""
+    d = np.diff(pts, axis=0)
+    n_sub = np.maximum(np.ceil(np.hypot(d[:, 0], d[:, 1]) / spacing), 1).astype(np.intp)
+    seg = np.repeat(np.arange(len(d), dtype=np.intp), n_sub)
+    starts = np.concatenate([[0], np.cumsum(n_sub)[:-1]])
+    frac = (np.arange(len(seg)) - np.repeat(starts, n_sub)) / np.repeat(n_sub, n_sub)
+    out: NDArray[np.float64] = np.concatenate([pts[seg] + frac[:, None] * d[seg], pts[-1:]])
+    return out  # frac == 0 reproduces each vertex exactly

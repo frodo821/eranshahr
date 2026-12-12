@@ -7,7 +7,12 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
+    "meshio>=5.3",
     "numpy>=2.1",
+    "pyproj>=3.7",
+    "scikit-fem>=10",
+    "scipy>=1.14",
+    "shapely>=2.0",
 ]
 
 [build-system]
@@ -26,6 +31,7 @@ eranshahr-gmsh = { workspace = true }
 [dependency-groups]
 dev = [
     "eranshahr-gmsh",
+    "hypothesis>=6.120",
     "mypy>=1.15",
     "pre-commit>=4.0",
     "pytest>=8.3",
@@ -35,16 +41,26 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests", "plugins/*/src", "plugins/*/tests"]
+src = ["src", "tests", "examples", "plugins/*/src", "plugins/*/tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "PT"]
 
+[tool.ruff.lint.isort]
+# `examples` lives at the repository root (on pytest's pythonpath), not under a `src` root
+known-first-party = ["eranshahr", "eranshahr_gmsh", "examples"]
+
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests", "plugins/eranshahr-gmsh/src", "plugins/eranshahr-gmsh/tests"]
+files = ["src", "tests", "examples", "plugins/eranshahr-gmsh/src", "plugins/eranshahr-gmsh/tests"]
+
+[[tool.mypy.overrides]]
+# Untyped third-party packages (no py.typed, no stubs installed).
+module = ["gmsh", "meshio", "meshio.*", "scipy", "scipy.*", "shapely", "shapely.*", "skfem", "skfem.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "plugins"]
 addopts = ["--import-mode=importlib", "-ra"]
+pythonpath = ["."]

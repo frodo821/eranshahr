@@ -1,8 +1,9 @@
 """gmsh-based mesh generation backend for eranshahr (GPL-3.0-or-later).
 
-Placeholder until P2a: the backend protocol does not exist yet.
+The entry point ``gmsh`` in group ``eranshahr.mesh_backends`` resolves to
+:class:`GmshBackend`, whose zero-argument constructor is the backend factory.
 """
 
-BACKEND_NAME = "gmsh"
+from eranshahr_gmsh.backend import BACKEND_NAME, GmshBackend
 
-__all__ = ["BACKEND_NAME"]
+__all__ = ["BACKEND_NAME", "GmshBackend"]

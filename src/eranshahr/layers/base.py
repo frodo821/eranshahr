@@ -1,7 +1,9 @@
 """Layers: fields readable at any time and place, each value carrying its provenance.
 
-``where`` is an array of points of shape ``(n, 2)`` in the run's projected coordinates.
-P2 adds integration over regions; P1 needs only point sampling.
+``where`` is an array of points of shape ``(n, 2)`` in the run's projected coordinates
+(metres; see ``eranshahr.space.projection``). Layers backed by a mesh (``mesh`` is not
+``None``) can also integrate over a region (``integrate``); others raise
+``NotImplementedError``.
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ from numpy.typing import ArrayLike, NDArray
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 
 if TYPE_CHECKING:
+    from eranshahr.features.base import Region
     from eranshahr.layers.override import Override
+    from eranshahr.mesh.spec import Mesh
 
 type Points = NDArray[np.float64]
 """Point coordinates, shape ``(n, 2)``."""
@@ -69,6 +73,36 @@ class Layer(ABC):
     def values(self, t: float, points: ArrayLike) -> Values:
         """Values only, when provenance is not needed."""
         return self.sample(t, points).values
+
+    @property
+    def mesh(self) -> Mesh | None:
+        """The mesh the layer lives on, or ``None`` (the default) if it is not mesh-based.
+        Layers derived from a mesh layer (e.g. with overrides) report their base's mesh."""
+        return None
+
+    def integrate(
+        self, t: float, region: Region | None = None, *, tol: float | None = None
+    ) -> float:
+        """Integral of the field at time ``t`` over ``region`` (the whole mesh if ``None``).
+
+        Units: the layer's unit times square metres. ``tol`` (metres) is passed to
+        ``region.polygon(tol)`` (``None``: the region chooses; see
+        ``eranshahr.features.base.Region``).
+
+        Default: if :attr:`mesh` is set, interpolate the layer at the mesh nodes
+        (``MeshField.from_layer``) and integrate that P1 field, exactly for the polygon;
+        a P1 approximation of the layer, exact when the layer is itself P1 on the mesh
+        (mesh layers override this to integrate their own field). Without a mesh,
+        ``NotImplementedError``.
+        """
+        mesh = self.mesh
+        if mesh is None:
+            raise NotImplementedError(
+                f"layer {self.name!r} ({type(self).__name__}) cannot integrate: no mesh"
+            )
+        from eranshahr.mesh.fields import MeshField
+
+        return MeshField.from_layer(self, mesh, t).integrate(region, tol=tol)
 
     def override(self, override: Override) -> Layer:
         """This layer with ``override`` applied on top."""

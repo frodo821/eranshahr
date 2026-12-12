@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -17,6 +18,9 @@ from numpy.typing import ArrayLike, NDArray
 from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.core.time import Interval
 from eranshahr.layers.base import Layer, Points, Sample, Values, _values_for, as_points
+
+if TYPE_CHECKING:
+    from eranshahr.mesh.spec import Mesh
 
 type ValueFn = Callable[[float, Points, Values], ArrayLike]
 """``(t, points, values beneath) -> new values``."""
@@ -90,6 +94,11 @@ class OverriddenLayer(Layer):
         super().__init__(base.name)
         self.base = base
         self.applied = override
+
+    @property
+    def mesh(self) -> Mesh | None:
+        """The base layer's mesh, so an overridden mesh layer can still ``integrate``."""
+        return self.base.mesh
 
     def sample(self, t: float, points: ArrayLike) -> Sample:
         pts = as_points(points)
