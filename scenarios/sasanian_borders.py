@@ -73,7 +73,12 @@ from eranshahr.state.borders import (
     suppress_actor,
 )
 from eranshahr.state.polity import War
-from eranshahr.systems import BorderModel, BorderModelParams, HistoricalBorders
+from eranshahr.systems import (
+    BorderModel,
+    BorderModelParams,
+    HistoricalBorders,
+    MortalityShock,
+)
 from scenarios.sasanian import (
     PERIOD,
     POLITY_PROPERTIES,
@@ -764,7 +769,7 @@ class ModelledP6d(Modelled):
     P6d model, the baseline each mechanism is compared with (§13.5)."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        exhaustion=False, bargaining=False
+        exhaustion=False, bargaining=False, cohesion=False
     )
 
 
@@ -772,4 +777,39 @@ class ModelledExhaustion(Modelled):
     """:class:`Modelled` with war exhaustion (§13.1) and the P6d peace rule (no
     bargaining): mechanism (1) alone."""
 
-    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(bargaining=False)
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        bargaining=False, cohesion=False
+    )
+
+
+class ModelledBargaining(Modelled):
+    """:class:`Modelled` with war exhaustion and peace bargaining (§13.1, §13.2) and no
+    cohesion: mechanisms (1) and (3)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(cohesion=False)
+
+
+SHEROE: Final = MortalityShock(
+    "plague of Sheroe",
+    ce(627),
+    ce(629),
+    0.1,
+    polities=(SASANIANS,),
+    detail=(
+        "the plague of Sheroe (Kavad II), 627-628, in the Sasanian lands (al-Tabari; "
+        "Pourshariati 2008); 10 %/yr over two years is an assumption (要確認)"
+    ),
+)
+"""The epidemic at the end of the 602-628 war (§13.3's check: does a 628-632-like crisis
+follow without forcing it). Only in :class:`ModelledSheroe`: the baseline (P4/P5) has
+the Justinianic plague alone."""
+
+
+class ModelledSheroe(Modelled):
+    """:class:`Modelled` with the plague of Sheroe (:data:`SHEROE`)."""
+
+    def system_params(self, p: Params) -> dict[str, Any]:
+        sp = dict(super().system_params(p))
+        d = sp["demography"]
+        sp["demography"] = replace(d, shocks=(*d.shocks, SHEROE))
+        return sp

@@ -75,6 +75,12 @@ topology is tried once at half, then dropped (deterministic). Vertices never mov
 cannot eat another). Not done (deviations from §4.4): snapping a drifting edge to a
 river, resampling its points.
 
+**P6d.2** (``docs/p6-borders.md`` §13): war exhaustion (``exhaustion``), peace bargaining
+(``bargaining``), cohesion and succession crises (``cohesion``: a crisis lowers strength,
+raises the will to make peace and can make units secede as a new polity that fights a
+civil war with its parent, a war of the model's own); the early-peace hazard is one of
+:data:`PEACE_HAZARDS` (``peace_hazard_form``).
+
 All model changes have the source ``MODEL`` (``borders.model``) and empty names (they
 cannot be suppressed). Parameters are ``Param`` values drawn per run from
 ``("param", "borders.<field>")``. Every random draw is keyed by its event, so two runs
@@ -130,7 +136,42 @@ from eranshahr.systems.common import (
     unit_shares,
 )
 
-__all__ = ["BorderModel", "BorderModelParams", "capture_probability", "supply_costs"]
+__all__ = [
+    "PEACE_HAZARDS",
+    "BorderModel",
+    "BorderModelParams",
+    "PeaceTerms",
+    "capture_probability",
+    "product_hazard",
+    "supply_costs",
+]
+
+
+@dataclass(frozen=True)
+class PeaceTerms:
+    """What an early-peace hazard sees of a war in a year (§13.2): each side's
+    exhaustion ``x_*`` and willingness ``u_*`` (exhaustion, losing and crises combined),
+    the war score of side a, the war's years so far and ``h_peace``."""
+
+    x_a: float
+    x_b: float
+    u_a: float
+    u_b: float
+    score: float
+    years: float
+    h_peace: float
+
+
+def product_hazard(terms: PeaceTerms) -> float:
+    """``h = h_peace u_a u_b`` a year: peace needs both sides willing (§13.1, §13.2)."""
+    return terms.h_peace * terms.u_a * terms.u_b
+
+
+PEACE_HAZARDS: Mapping[str, Any] = MappingProxyType({"product": product_hazard})
+"""The early-peace hazard forms by name (``BorderModelParams.peace_hazard_form``): a
+function of :class:`PeaceTerms` giving the yearly hazard. Only ``"product"`` so far; the
+alternatives of the literature (duration-dependent Weibull hazards, truce and renewal)
+are listed in ``docs/p6-borders.md`` §13.8."""
 
 _SOURCE = "borders.model"
 
@@ -208,10 +249,36 @@ class BorderModelParams(BorderParams):
     """Weights of a unit's value at the peace (§13.2): population and surplus (each over
     the mean of the side's front units), fortress (0 or 1) and the proximity to the
     winner ``exp(-c_winner(x_u)/λ)``."""
+    peace_hazard_form: str = "product"
+    """The early-peace hazard: a name of :data:`PEACE_HAZARDS`."""
+    cohesion: bool = True
+    """Cohesion and succession crises (§13.3)."""
+    loss_stress: Param = 5.0
+    """Stress per unit of the year's relative loss of the people of a polity's units
+    (famine, epidemic, war, cession): one unit for a fifth lost (要確認)."""
+    exhaustion_stress: Param = 0.1
+    """Stress a year per unit of war exhaustion ``X`` (要確認)."""
+    cohesion_years: Param = 10.0
+    """``τ_K``: e-folding time of the stress (要確認)."""
+    crisis_rate: Param = 0.02
+    """``h_0``: succession crises a year at full cohesion (要確認, Kokkonen & Sundell 2014)."""
+    crisis_sensitivity: Param = 2.302585
+    """``β``: ``h = h_0 exp(β (1 - K))``; ln 10 (要確認)."""
+    crisis_years: Param = 3.0
+    """Mean length of a crisis (exponential; 要確認)."""
+    crisis_penalty: Param = 0.5
+    """``φ_c``: the share of strength a crisis takes, and its added will to make peace."""
+    secession_rate: Param = 0.2
+    """``q_0``: a unit's yearly secession chance in a crisis at ``K = 0`` and far from the
+    capital: ``q = q_0 (1 - K)(1 - exp(-c/λ))`` (要確認)."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
             raise ValueError("max_occupations must be >= 0")
+        if self.peace_hazard_form not in PEACE_HAZARDS:
+            raise ValueError(
+                f"unknown peace_hazard_form {self.peace_hazard_form!r}: {sorted(PEACE_HAZARDS)}"
+            )
         if not self.drift_min_step > 0:
             raise ValueError("drift_min_step must be > 0")
         names = [w.name for w in self.wars]
@@ -275,6 +342,36 @@ class _Places:
     boundary: Mapping[FeatureId, tuple[int, ...]]
 
 
+def _components(
+    units: Sequence[FeatureId], adj: Mapping[FeatureId, Iterable[FeatureId]]
+) -> list[list[FeatureId]]:
+    """The connected groups of ``units`` (by unit adjacency), each sorted, in the order
+    of their first unit."""
+    left = set(units)
+    out = []
+    for u in sorted(units, key=str):
+        if u not in left:
+            continue
+        group, todo = [], [u]
+        left.discard(u)
+        while todo:
+            v = todo.pop()
+            group.append(v)
+            for w in adj.get(v, ()):
+                if w in left:
+                    left.discard(w)
+                    todo.append(w)
+        out.append(sorted(group, key=str))
+    return out
+
+
+@dataclass
+class _Crisis:
+    start: float
+    end: float
+    event: int
+
+
 @dataclass
 class _Occupation:
     war: str
@@ -294,6 +391,7 @@ class BorderModel(HistoricalBorders):
         {
             **HistoricalBorders.tables,
             "war_exhaustion": TableSpec(("t", "polity")),
+            "cohesion": TableSpec(("t", "polity")),
         }
     )
 
@@ -337,6 +435,12 @@ class BorderModel(HistoricalBorders):
         self._peace_burden: dict[FeatureId, float] = {}
         self._enemy_share: dict[FeatureId, dict[str, list[float]]] = {}
         self._fiscal: dict[FeatureId, float] = {}
+        self._stress: dict[FeatureId, float] = {}
+        self._people: dict[FeatureId, float] = {}
+        self._crises: dict[FeatureId, _Crisis] = {}
+        self._civil: list[War] = []
+        self._crisis_now: float | None = None
+        self._rebel_shift: dict[FeatureId, tuple[FeatureId, float]] = {}
         self._ended_early: dict[str, float] = {}
         self._losers: set[FeatureId] = set()
 
@@ -474,9 +578,18 @@ class BorderModel(HistoricalBorders):
         return out
 
     def _strengths(self, ctx: SystemContext) -> Mapping[FeatureId, float]:
+        out: dict[FeatureId, float] = {}
         if MILITARY_STRENGTH in ctx.state:
-            return {parse_id(k): float(v) for k, v in ctx.state[MILITARY_STRENGTH].items()}
-        return {}
+            out = {parse_id(k): float(v) for k, v in ctx.state[MILITARY_STRENGTH].items()}
+        # a polity born of a secession this year has no strength of last year yet: its
+        # share of its parent's (moved from the parent) until the polity system has one
+        for rebel, (parent, amount) in list(self._rebel_shift.items()):
+            if rebel in out:
+                del self._rebel_shift[rebel]
+                continue
+            out[rebel] = amount
+            out[parent] = max(0.0, out.get(parent, 0.0) - amount)
+        return out
 
     def _members(self, state: PolityState, side: FeatureId, t: float) -> tuple[FeatureId, ...]:
         if not self.params.clients_fight:
@@ -538,6 +651,7 @@ class BorderModel(HistoricalBorders):
         work = state
         out: list[BorderChange] = []
         self._step_treaties = []
+        self._crisis_now = t
         found = self._found(ctx, work)
         if found is not None:
             work = apply_change(work, found, mesh=ctx.mesh)
@@ -555,6 +669,11 @@ class BorderModel(HistoricalBorders):
             out.append(campaign)
         if self.params.exhaustion:
             self._update_weariness(ctx, work)
+        if self.params.cohesion:
+            secession = self._update_cohesion(ctx, work)
+            if secession is not None:
+                work = apply_change(work, secession, mesh=ctx.mesh)
+                out.append(secession)
         if param(self.params.drift_speed) > 0:
             drift = self._drift_change(ctx, work)
             if drift is not None:
@@ -630,6 +749,178 @@ class BorderModel(HistoricalBorders):
                     at_war=pol in fighting,
                 )
 
+    def _update_cohesion(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        """Stress and cohesion after the year (§13.3), succession crises (keyed draws) and
+        the secessions of a crisis year; the ``cohesion`` rows."""
+        p = self.params
+        t, dt = ctx.t, ctx.dt
+        people = self._unit_totals(ctx, state, POPULATION)
+        decay = math.exp(-dt / param(p.cohesion_years))
+        crises: list[tuple[FeatureId, _Crisis]] = []
+        for pol in state.active:
+            if state.polities[pol].external:
+                continue
+            now = sum(people.get(u, 0.0) for u in state.units.ids if state.owner[u] == pol)
+            before = self._people.get(pol)
+            self._people[pol] = now
+            loss = max(0.0, (before - now) / before) if before else 0.0
+            s0 = self._stress.get(pol, 0.0)
+            s1 = (
+                s0 * decay
+                + param(p.loss_stress) * loss
+                + param(p.exhaustion_stress) * self.exhaustion(pol) * dt
+            )
+            self._stress[pol] = s1
+            k = math.exp(-s1)
+            started = False
+            c = self._crises.get(pol)
+            if c is not None and t >= c.end - 1e-9:
+                ctx.log.event(
+                    "crisis_end",
+                    f"the succession crisis of {pol} ends",
+                    region=str(pol),
+                    causes=(Cause("crisis since", c.start, "year"),),
+                    caused_by=[c.event],
+                )
+                del self._crises[pol]
+                c = None
+            if c is None:
+                h = param(p.crisis_rate) * math.exp(param(p.crisis_sensitivity) * (1.0 - k))
+                rng = ctx.substream("succession", str(pol), f"{t:g}")
+                draw = float(rng.random())
+                if draw < h * dt:
+                    years = float(rng.exponential(param(p.crisis_years)))
+                    end = t + max(dt, years)
+                    ev = ctx.log.event(
+                        "succession_crisis",
+                        f"succession crisis in {pol} until {end:.1f} (cohesion {k:.2f})",
+                        magnitude=k,
+                        unit="cohesion",
+                        region=str(pol),
+                        causes=(
+                            Cause("cohesion", k),
+                            Cause("stress", s1),
+                            Cause("crisis hazard", h, "per year"),
+                            Cause("draw", draw, detail="keyed stream (succession, polity, year)"),
+                        ),
+                    )
+                    c = _Crisis(t, end, ev.id)
+                    self._crises[pol] = c
+                    started = True
+            if c is not None:
+                crises.append((pol, c))
+            if p.table:
+                ctx.record(
+                    "cohesion",
+                    polity=str(pol),
+                    cohesion=k,
+                    stress=s1,
+                    loss=loss,
+                    crisis=c is not None,
+                    crisis_started=started,
+                )
+        return self._secessions(ctx, state, crises, people)
+
+    def _secessions(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        crises: Sequence[tuple[FeatureId, _Crisis]],
+        people: Mapping[FeatureId, float],
+    ) -> BorderChange | None:
+        """Units of polities in crisis that secede this year (keyed draws), founded as new
+        polities by connected group, each at civil war with its parent until the crisis
+        ends (§13.3)."""
+        p = self.params
+        t = ctx.t
+        lam = param(p.lambda_logistics)
+        q0 = param(p.secession_rate)
+        places = self._places(ctx, state)
+        adj = state.units.adjacency()
+        strength = self._strengths(ctx)
+        ops: list[Any] = []
+        for pol, crisis in crises:
+            k = self.cohesion(pol)
+            own = [
+                u for u in state.units.ids if state.owner[u] == pol and state.controller[u] == pol
+            ]
+            if len(own) < 2 or not q0 > 0:
+                continue
+            far = self._capital_cost(ctx, state, pol)
+            leaving = []
+            for u in own:
+                c = float(far[places.node[u]])
+                q = q0 * (1.0 - k) * (1.0 - math.exp(-c / lam)) if math.isfinite(c) else 0.0
+                if (
+                    q > 0
+                    and float(ctx.substream("secession", str(pol), f"{t:g}", str(u)).random())
+                    < q * ctx.dt
+                ):
+                    leaving.append(u)
+            if not leaving or len(leaving) == len(own):
+                continue
+            total = sum(people.get(u, 0.0) for u in own)
+            for group in _components(leaving, adj):
+                first = min(group, key=str)
+                key = "".join(ch if ch.isalnum() or ch in "_.-" else "_" for ch in str(first))
+                rid = parse_id(f"polity:{str(pol).split(':', 1)[1]}-rebels-{t:g}-{key}")
+                props = {
+                    k_: v
+                    for k_, v in state.polities[pol].properties.items()
+                    if k_ != "external_strength"
+                }
+                rec = PolityRecord(rid, props, founded=t, parents=(pol,))
+                ops.append(FoundPolity(rec, tuple(group)))
+                share = sum(people.get(u, 0.0) for u in group) / total if total > 0 else 0.0
+                self._rebel_shift[rid] = (pol, strength.get(pol, 0.0) * share)
+                # the rebels' men and grain come from the same tired realm: they start with
+                # its weariness (else a fresh rebel "wins" by the exhaustion difference)
+                self._weariness[rid] = self._weariness.get(pol, 0.0)
+                war = War(f"civil war {rid}", t, max(crisis.end, t + ctx.dt), (pol, rid))
+                self._civil.append(war)
+                ctx.log.event(
+                    "secession",
+                    f"{len(group)} units of {pol} secede as {rid} (civil war until {war.end:.1f})",
+                    magnitude=float(len(group)),
+                    unit="units",
+                    region=str(rid),
+                    causes=(
+                        Cause("cohesion", k),
+                        Cause("secession_rate", q0, "per year"),
+                        Cause("population share", share),
+                    ),
+                    caused_by=[crisis.event],
+                )
+        if not ops:
+            return None
+        return BorderChange(
+            t,
+            tuple(ops),
+            self._source("units secede in a succession crisis"),
+            "secession",
+            detail=", ".join(str(op.record.id) for op in ops),
+        )
+
+    def _capital_cost(
+        self, ctx: SystemContext, state: PolityState, polity: FeatureId
+    ) -> NDArray[np.float64]:
+        """Route cost from the polity's capital (else its most populous unit) per node."""
+        places = self._places(ctx, state)
+        capital = state.polities[polity].capital
+        source: int | None = None
+        for u in state.units.ids:
+            for c, node in places.cities[u]:
+                if c == capital:
+                    source = node
+        if source is None:
+            people = self._unit_totals(ctx, state, POPULATION)
+            own = [u for u in state.units.ids if state.owner[u] == polity]
+            if not own:
+                raise ValueError(f"{polity} owns no unit")
+            best = max(own, key=lambda u: (people.get(u, 0.0), str(u)))
+            source = places.node[best]
+        return supply_costs(ctx.graph, [source], [0.0])
+
     def _totals(self, ctx: SystemContext, state: PolityState, name: str) -> dict[FeatureId, float]:
         """Last year's nodal ``name`` summed per polity (by controller; {} if absent)."""
         if name not in ctx.state:
@@ -655,7 +946,22 @@ class BorderModel(HistoricalBorders):
         return Source(SourceKind.MODEL, _SOURCE, detail)
 
     def _active_wars(self, t: float) -> list[War]:
-        return [w for w in self.params.wars if w.active(t) and w.name not in self._settled]
+        return [w for w in self._wars() if w.active(t) and w.name not in self._settled]
+
+    def _wars(self) -> tuple[War, ...]:
+        """The scenario's wars and the civil wars of secessions (§13.3)."""
+        return (*self.params.wars, *self._civil)
+
+    def cohesion(self, polity: FeatureId) -> float:
+        """``K_p = exp(-S_p)`` (1 without the cohesion mechanism)."""
+        if not self.params.cohesion:
+            return 1.0
+        return math.exp(-self._stress.get(polity, 0.0))
+
+    def in_crisis(self, polity: FeatureId, t: float) -> bool:
+        """Whether ``polity`` is in a succession crisis at ``t``."""
+        c = self._crises.get(polity)
+        return c is not None and c.start <= t < c.end
 
     def exhaustion(self, polity: FeatureId) -> float:
         """``X_p = 1 - exp(-W_p)`` (0 without the exhaustion mechanism)."""
@@ -667,14 +973,19 @@ class BorderModel(HistoricalBorders):
         """The share of a polity's strength it can still field: ``1 - min(X_p, x_collapse)``.
         The cap binds only where the date of peace is history's (the outcomes mode): a
         modelled war ends once a side reaches ``x_collapse``."""
-        return 1.0 - min(self.exhaustion(polity), param(self.params.collapse_exhaustion))
+        fit = 1.0 - min(self.exhaustion(polity), param(self.params.collapse_exhaustion))
+        if self._crisis_now is not None and self.in_crisis(polity, self._crisis_now):
+            fit *= 1.0 - param(self.params.crisis_penalty)
+        return fit
 
     def _early_peace(self, ctx: SystemContext, w: War, state: PolityState) -> Cause | None:
         """Whether the active war ``w`` ends this year before its hook's end (§13.1), as
         the cause of the peace; never in the outcomes mode with the war's outcome set."""
         p = self.params
         t = ctx.t
-        if not p.exhaustion or not w.active(t) or (p.outcomes and w.outcome is not None):
+        if not (p.exhaustion or p.cohesion) or not w.active(t):
+            return None
+        if p.outcomes and w.outcome is not None:
             return None
         if not set(w.sides) <= set(state.active):
             return None
@@ -683,13 +994,22 @@ class BorderModel(HistoricalBorders):
         if max(xa, xb) >= collapse:
             who = w.sides[0] if xa >= xb else w.sides[1]
             return Cause("collapse", max(xa, xb), detail=f"{who} exhausted beyond {collapse:g}")
-        ua, ub, score = xa, xb, ""
+        ua, ub, score, sc = xa, xb, "", 0.0
         if p.bargaining:  # a losing side is the more willing: u = 1 - (1 - X)(1 - max(0, -s))
             sc = self._war_score(ctx, state, w)[0]
             ua = 1.0 - (1.0 - xa) * (1.0 - max(0.0, -sc))
             ub = 1.0 - (1.0 - xb) * (1.0 - max(0.0, sc))
             score = f"; war score {sc:+.2f}"
-        h = param(p.peace_hazard) * ua * ub * ctx.dt
+        if p.cohesion:  # a polity in a succession crisis seeks peace (§13.3)
+            phi = param(p.crisis_penalty)
+            if self.in_crisis(w.sides[0], t):
+                ua = 1.0 - (1.0 - ua) * (1.0 - phi)
+                score += f"; crisis in {w.sides[0]}"
+            if self.in_crisis(w.sides[1], t):
+                ub = 1.0 - (1.0 - ub) * (1.0 - phi)
+                score += f"; crisis in {w.sides[1]}"
+        terms = PeaceTerms(xa, xb, ua, ub, sc, t - w.start, param(p.peace_hazard))
+        h = float(PEACE_HAZARDS[p.peace_hazard_form](terms)) * ctx.dt
         if not h > 0:
             return None
         draw = float(ctx.substream("peace", w.name, f"{t:g}").random())
@@ -823,6 +1143,15 @@ class BorderModel(HistoricalBorders):
                 if (collapsed and held) or got + 0.5 * vals[u] <= target:
                     ceded.setdefault(c if held else win, []).append(u)
                     got += vals[u]
+        civil = any(w is c for c in self._civil)
+        reunited = False
+        if civil and win != b:
+            # a secession stands only if the rebels (side b) win: otherwise all their
+            # units go back to the parent (§13.3)
+            theirs = [u for u in state.units.ids if state.owner[u] == b]
+            if theirs:
+                ceded = {a: sorted({*ceded.get(a, []), *theirs}, key=str)}
+                reunited = True
         given = {u for us in ceded.values() for u in us}
         back = []
         sa, sb = sides[a], sides[b]
@@ -835,6 +1164,11 @@ class BorderModel(HistoricalBorders):
         causes = (
             Cause("war score", score, detail=f"of {a} against {b}"),
             *((Cause("collapse of the loser", 1.0),) if collapsed else ()),
+            *(
+                (Cause("rebels reunited", 1.0, detail="a secession stands only if won"),)
+                if reunited
+                else ()
+            ),
             Cause("value target", target, detail="|war score| x the loser's front value"),
             Cause("value ceded", got),
         )
@@ -864,7 +1198,7 @@ class BorderModel(HistoricalBorders):
     def _treaties(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
         t = ctx.t
         out = []
-        for w in self.params.wars:
+        for w in self._wars():
             if w.name in self._settled:
                 continue
             early = None if t >= w.end - 1e-9 else self._early_peace(ctx, w, state)

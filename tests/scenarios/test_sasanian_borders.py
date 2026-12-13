@@ -17,7 +17,7 @@ import pytest
 from eranshahr.data import DataPaths
 from eranshahr.data.sources.cliopatria import Cliopatria
 from eranshahr.state.borders import EndPolity, replay
-from scenarios.sasanian import PERIOD, SASANIANS, build, places, simulate
+from scenarios.sasanian import PERIOD, ROME, SASANIANS, build, places, simulate
 from scenarios.sasanian_borders import (
     CURATED,
     NO_ARAB_CONQUEST,
@@ -179,18 +179,28 @@ def test_the_model_takes_over_at_the_branch_point(setup: dict[str, Any]) -> None
     first = [(e.t, e.region) for e in occupations if e.t <= 345.0]
     assert first == [(e.t, e.region) for e in again.log.events if e.kind == "occupation"]
 
+    def shapur(events: Any) -> list[Any]:  # the war's own peace (civil wars have theirs)
+        return [e for e in events if e.kind == "treaty" and "Shapur II's war" in e.summary]
+
     tired = go(Modelled, 366.0)
-    (treaty,) = [e for e in tired.log.events if e.kind == "treaty"]
+    (treaty,) = shapur(tired.log.events)
     assert 337.0 < treaty.t <= 364.0
-    assert not [e for e in tired.log.events if e.kind == "occupation" and e.t >= treaty.t]
+    assert not [
+        e
+        for e in tired.log.events
+        if e.kind == "occupation" and e.t >= treaty.t and "Shapur II's war" in e.summary
+    ]
     if treaty.t < 364.0:
         assert "before 364" in treaty.summary
         assert "Shapur II's war" in tired.state["wars_ended"].value
 
     out = go(ModelledOutcomes, 366.0)
-    (treaty,) = [e for e in out.log.events if e.kind == "treaty"]
+    (treaty,) = shapur(out.log.events)
     assert "historical outcome 'b'" in treaty.summary
     state = out.state["polity_state"].value
+    rome_persia = {str(ROME), str(SASANIANS)}
     assert not any(
-        state.controller[u] != state.owner[u] for u in state.units.ids
-    )  # every occupation settled
+        state.controller[u] != state.owner[u]
+        and {str(state.controller[u]), str(state.owner[u])} == rome_persia
+        for u in state.units.ids
+    )  # every occupation of the war settled (a civil war may be going on)

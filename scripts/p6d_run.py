@@ -56,9 +56,10 @@ from scenarios.sasanian_borders import (  # noqa: E402
     UMAYYADS,
     Historical,
     Modelled,
-    ModelledExhaustion,
+    ModelledBargaining,
     ModelledOutcomes,
     ModelledP6d,
+    ModelledSheroe,
     history_data,
 )
 from scenarios.sasanian_cities import CITIES  # noqa: E402
@@ -69,7 +70,14 @@ SAS, ROME, ARAB = "polity:sasanian", "polity:rome", "arab"
 MAIN = (SAS, ROME, ARAB, "polity:armenia", "polity:lakhmid")
 ARABS = {str(RASHIDUN), str(UMAYYADS)}
 COLOURS = {SAS: "#c0392b", ROME: "#8e44ad", ARAB: "#27ae60"}
-SCENARIOS = (Historical, ModelledP6d, ModelledExhaustion, Modelled, ModelledOutcomes)
+SCENARIOS = (
+    Historical,
+    ModelledP6d,
+    ModelledBargaining,
+    Modelled,
+    ModelledOutcomes,
+    ModelledSheroe,
+)
 MODELS = tuple(c.__name__ for c in SCENARIOS[1:])
 
 
@@ -347,6 +355,39 @@ def main(argv: list[str] | None = None) -> int:
             summary["exhaustion"][name][p] = med
             line += f" | {p[7:]} " + " ".join(f"{y:.0f}:{v:.2f}" for y, v in med.items())
         print(line)
+
+    # cohesion and succession crises (§13.3): crises and secessions, and the 628-632 check
+    print("\nsuccession crises and secessions (per member: median [5-95 %])")
+    summary["crises"] = {}
+    for name in MODELS:
+        e = ens[name]
+        per: dict[str, list[float]] = {"crises": [], "sas_crises": [], "secessions": []}
+        window: list[list[float]] = []
+        k_sas: dict[float, list[float]] = {}
+        for s in seeds:
+            evs = list(e.events(s))
+            crises = [ev for ev in evs if ev.kind == "succession_crisis"]
+            per["crises"].append(float(len(crises)))
+            sas = [ev for ev in crises if ev.region == SAS]
+            per["sas_crises"].append(float(len(sas)))
+            per["secessions"].append(float(sum(ev.kind == "secession" for ev in evs)))
+            window.append([ev.t for ev in sas if 626.0 <= ev.t <= 634.0])
+            for r in e.table(s, "cohesion").to_pylist():
+                if r["polity"] == SAS and r["t"] in (500.0, 540.0, 550.0, 600.0, 628.0, 632.0):
+                    k_sas.setdefault(r["t"], []).append(float(r["cohesion"]))
+        hits = sum(bool(w) for w in window)
+        summary["crises"][name] = {**per, "sasanian_crisis_626_634": window}
+        if not any(per["crises"]):
+            continue
+        print(
+            f"  {name:18s} crises {q(per['crises'])}  Sasanian {q(per['sas_crises'])}"
+            f"  secessions {q(per['secessions'])}  Sasanian crisis in 626-634: {hits}/{len(seeds)}"
+        )
+        if k_sas:
+            print(
+                "    Sasanian cohesion "
+                + "  ".join(f"{t:.0f}: {q(v)}" for t, v in sorted(k_sas.items()))
+            )
 
     # outcomes only: which units the treaties cede, against the history's (§8.2-3)
     print("\nunits ceded at the peace against the history's (Jaccard; median [5-95 %])")

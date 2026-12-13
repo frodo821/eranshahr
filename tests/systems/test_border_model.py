@@ -5,6 +5,7 @@ flight on cession."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -14,7 +15,7 @@ from systems_support import make_world, run
 
 from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.data.cities import CityPosition, CitySpec, city_layer
-from eranshahr.features.ids import feature_id
+from eranshahr.features.ids import feature_id, parse_id
 from eranshahr.features.partition import PartitionLayer
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import rectangle_mesh
@@ -45,7 +46,7 @@ from eranshahr.systems.border_model import capture_probability, supply_costs
 
 def P6d(**kw: Any) -> BorderModelParams:  # noqa: N802
     """The P6d model's parameters (without the P6d.2 mechanisms, §13), for its rules."""
-    return BorderModelParams(**{"exhaustion": False, "bargaining": False, **kw})
+    return BorderModelParams(**{"exhaustion": False, "bargaining": False, "cohesion": False, **kw})
 
 
 SIDE = 100_000.0
@@ -658,7 +659,7 @@ def test_the_peace_army_is_no_weariness_and_the_penalty_is_capped() -> None:
 
 def bargain(**kw: Any) -> BorderModelParams:
     """Bargaining without exhaustion (the war score is then the occupations alone)."""
-    return BorderModelParams(**{"exhaustion": False, **kw})
+    return BorderModelParams(**{"exhaustion": False, "cohesion": False, **kw})
 
 
 def causes_of(event: Any) -> dict[str, Any]:
@@ -747,3 +748,130 @@ def test_bargaining_ends_an_occupation_whose_owner_left_the_war() -> None:
     o = owners(sim)
     assert any(o[t][str(SW)] == (str(R), str(E)) for t in o if t < 6.0)  # occupied
     assert o[6.0][str(SW)] == (str(R), str(R))  # given back at the peace
+
+
+# -- cohesion and succession crises (P6d.2 (2), §13.3) -------------------------------
+
+
+def cohesion_rows(sim: Any) -> dict[tuple[float, str], dict[str, Any]]:
+    return {(r["t"], r["polity"]): r for r in sim.recorder.rows("cohesion")}
+
+
+def test_exhaustion_lowers_cohesion_and_the_stress_decays() -> None:
+    """Stress grows with exhaustion (exhaustion_stress x X a year) and decays with
+    cohesion_years; external polities have none; no crisis without draws."""
+    war = War("w-e", 1.0, 4.0, (W, E))
+    p = BorderModelParams(wars=(war,), crisis_rate=0.0, peace_hazard=0.0, max_occupations=0)
+    sim = go([BorderModel(p), PolitySystem()], state(east=50.0), years=8.0)
+    rows = cohesion_rows(sim)
+    xs = exhaustion_rows(sim)
+    assert rows[(0.0, str(W))]["cohesion"] == 1.0
+    assert all(k[1] != str(E) for k in rows)  # the east is external
+    for t in (5.0, 6.0):
+        s0, s1 = rows[(t - 1.0, str(W))]["stress"], rows[(t, str(W))]["stress"]
+        x = xs[(t, str(W))]["exhaustion"]
+        assert s1 == pytest.approx(s0 * np.exp(-0.1) + 0.1 * x, rel=1e-9)
+    r = rows[(3.0, str(W))]
+    assert r["stress"] > 0
+    assert r["cohesion"] == pytest.approx(np.exp(-r["stress"]))
+    assert not events(sim, "succession_crisis")
+
+
+def test_a_cession_is_a_loss_of_people() -> None:
+    """The west cedes one of its two (equal) units at the peace of 3: that year's loss is
+    a half, and the stress gains loss_stress x 1/2."""
+
+    class Tired(BorderModel):
+        def exhaustion(self, polity: Any) -> float:
+            return 0.8 if polity == W else 0.0
+
+    war = War("w-e", 1.0, 3.0, (W, E))
+    p = BorderModelParams(wars=(war,), max_occupations=0, peace_hazard=0.0, crisis_rate=0.0)
+    sim = go([Tired(p), PolitySystem()], state(east=1.0), years=4.0)
+    (treaty,) = events(sim, "treaty")
+    assert treaty.magnitude == 1.0
+    rows = cohesion_rows(sim)
+    r0, r1 = rows[(2.0, str(W))], rows[(3.0, str(W))]
+    assert r1["loss"] == pytest.approx(0.5)
+    assert r1["stress"] == pytest.approx(r0["stress"] * np.exp(-0.1) + 5.0 * 0.5 + 0.1 * 0.8)
+
+
+def test_a_crisis_weakens_and_brings_peace_and_its_draws_are_keyed() -> None:
+    war = War("w-e", 1.0, 30.0, (W, E))
+    p = BorderModelParams(
+        wars=(war,), exhaustion=False, bargaining=False, crisis_rate=1e3, secession_rate=0.0
+    )
+    model = BorderModel(p)
+    sim = go([model, PolitySystem()], state(), years=3.0)
+    starts = events(sim, "succession_crisis")
+    assert {e.region for e in starts if e.t == 0.0} == {str(W), str(E)}
+    names = {c.name for c in starts[0].causes}
+    assert {"cohesion", "stress", "crisis hazard", "draw"} <= names
+
+    # both sides in crisis: u = phi each, h = h_peace phi^2 = 0.25 a year; the war ends
+    # early in some years; with the same seed the same year
+    def peace(seed: int) -> float | None:
+        s = go(
+            [BorderModel(replace(p, crisis_years=100.0)), PolitySystem()],
+            state(),
+            years=30.0,
+            seed=seed,
+        )
+        tr = events(s, "treaty")
+        return tr[0].t if tr else None
+
+    assert peace(2) == peace(2)
+    assert any(peace(s) is not None and peace(s) < 30.0 for s in range(4))  # type: ignore[operator]
+
+
+def test_a_crisis_cuts_strength_by_crisis_penalty() -> None:
+    model = BorderModel(BorderModelParams(crisis_rate=1e3, secession_rate=0.0))
+    go([model, PolitySystem()], state(), years=1.0)
+    assert model.in_crisis(W, 0.0)
+    model._crisis_now = 0.0
+    assert model.fitness(W) == pytest.approx(0.5)
+
+
+def test_secession_founds_a_polity_at_civil_war_with_its_parent() -> None:
+    class Shaken(BorderModel):
+        def cohesion(self, polity: Any) -> float:
+            return 0.2
+
+    p = BorderModelParams(crisis_rate=1e3, secession_rate=1e3, crisis_years=2.0)
+    model = Shaken(p)
+    sim = go([model, PolitySystem()], state(), years=5.0)
+    sec = events(sim, "secession")
+    assert sec
+    first = sec[0]
+    rebel = first.region
+    assert rebel.startswith("polity:")
+    (crisis,) = [e for e in events(sim, "succession_crisis") if e.id in first.caused_by]
+    assert crisis.region in (str(W), str(E))
+    parent = crisis.region
+    o = owners(sim)
+    held = [u for u, (own, _) in o[first.t].items() if own == rebel]
+    assert held
+    assert len(held) == int(first.magnitude)
+    rec = sim.state["polity_state"].value.polities[parse_id(rebel)]
+    assert rec.parents == (parse_id(parent),)
+    assert "external_strength" not in rec.properties
+    # the civil war is fought and settled by the model's own peace
+    treaties = [e for e in events(sim, "treaty") if f"civil war {rebel}" in e.summary]
+    assert treaties
+    # a secession stands only if the rebels win; else they are reunited and end
+    c = causes_of(treaties[0])
+    if c["war score"] <= 0:  # the score of the parent (side a) at least even
+        assert "rebels reunited" in c
+        assert any(e.region == rebel for e in events(sim, "polity_ended"))
+    # the same seed makes the same secessions
+    again = go([Shaken(p), PolitySystem()], state(), years=5.0)
+    assert [(e.t, e.region) for e in events(again, "secession")] == [(e.t, e.region) for e in sec]
+
+
+def test_the_peace_hazard_form_is_pluggable() -> None:
+    from eranshahr.systems.border_model import PEACE_HAZARDS, PeaceTerms
+
+    terms = PeaceTerms(0.5, 0.4, 0.6, 0.5, -0.1, 3.0, 1.0)
+    assert PEACE_HAZARDS["product"](terms) == pytest.approx(0.3)
+    with pytest.raises(ValueError, match="peace_hazard_form"):
+        BorderModelParams(peace_hazard_form="weibull")
