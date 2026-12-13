@@ -49,6 +49,7 @@ from numpy.typing import NDArray
 
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.engine.events import Cause
+from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext
 from eranshahr.features.ids import FeatureId
 from eranshahr.state.polity import War, frontier_distance, polity_property
@@ -85,6 +86,8 @@ class WarParams:
 
 class PolitySystem(System):
     """Taxes, armies and war pressure (see the module docstring)."""
+
+    tables = MappingProxyType({"polity": TableSpec(("t", "polity"))})
 
     def __init__(self, params: PolityParams | None = None, *, name: str = "polity"):
         self.params = params or PolityParams()

@@ -10,7 +10,10 @@ and the mesh ``nodes`` affected) and *why*:
   ``historical:chelsa -> override:drought`` where a scenario assumption changed it);
 - ``caused_by``: earlier events it follows from (a migration caused by a famine).
 
-:meth:`EventLog.why` renders that as an explanation tree; :meth:`EventLog.because_of`
+:meth:`EventLog.explain` gives that as data (:class:`Explanation`: the event, its causes
+and the explanations of the events behind it) and :meth:`EventLog.why` renders it as a
+tree; the log round-trips through plain records (:meth:`EventLog.to_records`, written by
+``Simulation.write`` as ``events.json``); :meth:`EventLog.because_of`
 finds every event that an assumption (a source name such as ``"drought"``, or a
 :class:`~eranshahr.core.provenance.SourceKind` such as ``INTERVENTION``) contributed to,
 directly or through the events it caused; :meth:`EventLog.query` filters by kind,
@@ -30,7 +33,15 @@ from numpy.typing import ArrayLike, NDArray
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.core.time import label
 
-__all__ = ["Cause", "Event", "EventLog", "EventRecorder", "cause_of", "explain_mapping"]
+__all__ = [
+    "Cause",
+    "Event",
+    "EventLog",
+    "EventRecorder",
+    "Explanation",
+    "cause_of",
+    "explain_mapping",
+]
 
 
 @dataclass(frozen=True)
@@ -170,10 +181,21 @@ class EventLog:
         t1: float | None = None,
         region: str | None = None,
         node: int | None = None,
+        nodes: ArrayLike | None = None,
+        because: str | SourceKind | Source | None = None,
     ) -> tuple[Event, ...]:
-        """Events matching every given filter, in id order; ``t0 <= t < t1``."""
+        """Events matching every given filter, in id order: ``t0 <= t < t1``; ``node``
+        among the event's nodes; ``nodes`` sharing at least one node with the event's (a
+        region given as node indices, e.g. a lon/lat box's nodes); ``because``: caused by
+        that assumption, directly or through earlier events (:meth:`because_of`)."""
+        among = None if nodes is None else np.unique(np.asarray(nodes, dtype=np.intp))
+        cited = None if because is None else {e.id for e in self.because_of(because)}
         out = []
         for e in self._events:
+            if cited is not None and e.id not in cited:
+                continue
+            if among is not None and not np.isin(e.nodes, among, assume_unique=False).any():
+                continue
             if kind is not None and e.kind != kind:
                 continue
             if system is not None and e.system != system:
@@ -211,26 +233,98 @@ class EventLog:
                 out.append(e)
         return tuple(out)
 
-    def why(self, event: Event | int, *, depth: int = 8) -> str:
-        """A readable explanation: the event, its causes and, indented, the events it
-        was caused by with their own causes (up to ``depth`` levels)."""
-        lines: list[str] = []
-        self._explain(self._resolve(event), 0, depth, lines)
-        return "\n".join(lines)
+    def explain(self, event: Event | int, *, depth: int = 4) -> Explanation:
+        """The causal chain of ``event`` as data: its causes (values, units and the
+        provenance of their inputs) and, recursively, the events it was caused by, up to
+        ``depth`` generations back (0: the event alone)."""
+        return self._explain(self._resolve(event), depth)
 
-    def _explain(self, e: Event, level: int, depth: int, lines: list[str]) -> None:
-        pad = "  " * level
-        lines.append(f"{pad}{e}")
-        for c in e.causes:
-            lines.append(f"{pad}  because {c}")
-        if level >= depth:
-            return
-        for i in e.caused_by:
-            lines.append(f"{pad}  following:")
-            self._explain(self._events[i], level + 2, depth, lines)
+    def _explain(self, e: Event, depth: int) -> Explanation:
+        parents = (
+            tuple(self._explain(self._events[i], depth - 1) for i in e.caused_by)
+            if depth > 0
+            else ()
+        )
+        return Explanation(e, e.causes, parents)
+
+    def why(self, event: Event | int, *, depth: int = 4) -> str:
+        """A readable explanation: the event, its causes and, indented, the events it
+        was caused by with their own causes, up to ``depth`` generations back
+        (``str(explain(event, depth=depth))``; 0: the event alone). Before P5 ``depth``
+        counted indentation levels, two per generation, default 8: the same 4
+        generations as the default now."""
+        return str(self.explain(event, depth=depth))
 
     def _resolve(self, event: Event | int) -> Event:
         return self._events[event] if isinstance(event, int) else event
+
+    def to_records(self) -> list[dict[str, Any]]:
+        """Every event as plain data (JSON-ready; :meth:`from_records` reads it back
+        with the causes' provenance): ``id``, ``t``, ``system``, ``kind``, ``summary``,
+        ``magnitude`` (``None`` for NaN), ``unit``, ``region``, ``nodes``, ``causes``
+        (name, value, unit, detail and the provenance chains as ``[kind, name, detail]``
+        triples) and ``caused_by``."""
+        return [
+            {
+                "id": e.id,
+                "t": e.t,
+                "system": e.system,
+                "kind": e.kind,
+                "summary": e.summary,
+                "magnitude": None if math.isnan(e.magnitude) else e.magnitude,
+                "unit": e.unit,
+                "region": e.region,
+                "nodes": e.nodes.tolist(),
+                "causes": [
+                    {
+                        "name": c.name,
+                        "value": c.value,
+                        "unit": c.unit,
+                        "detail": c.detail,
+                        "provenance": [
+                            [[str(s.kind), s.name, s.detail] for s in p.chain] for p in c.provenance
+                        ],
+                    }
+                    for c in e.causes
+                ],
+                "caused_by": list(e.caused_by),
+            }
+            for e in self._events
+        ]
+
+    @classmethod
+    def from_records(cls, records: Iterable[Mapping[str, Any]]) -> EventLog:
+        """The log written by :meth:`to_records` (ids must be consecutive from 0)."""
+        log = cls()
+        for r in records:
+            causes = tuple(
+                Cause(
+                    str(c["name"]),
+                    None if c["value"] is None else float(c["value"]),
+                    str(c["unit"]),
+                    str(c["detail"]),
+                    tuple(
+                        Provenance(tuple(Source(SourceKind(k), n, d) for k, n, d in chain))
+                        for chain in c["provenance"]
+                    ),
+                )
+                for c in r["causes"]
+            )
+            e = log.add(
+                float(r["t"]),
+                str(r["system"]),
+                str(r["kind"]),
+                str(r["summary"]),
+                magnitude=math.nan if r["magnitude"] is None else float(r["magnitude"]),
+                unit=str(r["unit"]),
+                region=str(r["region"]),
+                nodes=np.asarray(r["nodes"], dtype=np.intp),
+                causes=causes,
+                caused_by=r["caused_by"],
+            )
+            if e.id != int(r["id"]):
+                raise ValueError(f"event ids must be consecutive from 0, got {r['id']}")
+        return log
 
     def rows(self) -> list[dict[str, Any]]:
         """One flat row per event (for a table): id, t, system, kind, region, summary,
@@ -251,6 +345,53 @@ class EventLog:
             }
             for e in self._events
         ]
+
+
+@dataclass(frozen=True, eq=False)
+class Explanation:
+    """Why an event happened (:meth:`EventLog.explain`): the ``event``, its ``causes``
+    and the explanations of the events it was caused by (``parents``)."""
+
+    event: Event
+    causes: tuple[Cause, ...]
+    parents: tuple[Explanation, ...] = ()
+
+    def chain(self) -> tuple[Event, ...]:
+        """The event and every event behind it, depth first."""
+        out = [self.event]
+        for p in self.parents:
+            out.extend(p.chain())
+        return tuple(out)
+
+    def assumptions(self) -> tuple[Source, ...]:
+        """The scenario assumptions and interventions (override and intervention
+        sources) behind any cause along the chain, in order of first appearance."""
+        out: dict[Source, None] = {}
+        for x in (self, *(p for p in self._all_parents())):
+            for c in x.causes:
+                for src in c.sources:
+                    if src.kind in (SourceKind.OVERRIDE, SourceKind.INTERVENTION):
+                        out.setdefault(src, None)
+        return tuple(out)
+
+    def _all_parents(self) -> list[Explanation]:
+        out: list[Explanation] = []
+        for p in self.parents:
+            out.append(p)
+            out.extend(p._all_parents())
+        return out
+
+    def lines(self, level: int = 0) -> list[str]:
+        pad = "  " * level
+        out = [f"{pad}{self.event}"]
+        out.extend(f"{pad}  because {c}" for c in self.causes)
+        for p in self.parents:
+            out.append(f"{pad}  following:")
+            out.extend(p.lines(level + 2))
+        return out
+
+    def __str__(self) -> str:
+        return "\n".join(self.lines())
 
 
 @dataclass(frozen=True, eq=False)

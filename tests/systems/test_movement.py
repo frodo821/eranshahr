@@ -2,8 +2,12 @@
 geography (barriers slow exchange, roads speed it, rivers make it directional);
 migration; the FEM diffusion option."""
 
+from typing import Any
+
 import numpy as np
 import pytest
+import scipy.sparse
+import scipy.sparse.linalg
 from hypothesis import given
 from hypothesis import strategies as st
 from systems_support import make_world, run
@@ -23,7 +27,7 @@ from eranshahr.systems import (
     Migration,
     MigrationParams,
 )
-from eranshahr.systems.movement import exchange_step, mesh_edge_costs
+from eranshahr.systems.movement import ExchangeSolve, exchange_step, mesh_edge_costs
 
 SIDE = 100_000.0
 N = 20
@@ -60,6 +64,53 @@ def test_exchange_conserves_mass_and_stays_non_negative(seed: int, dt: float, em
     out = exchange_step(p, cap, COSTS, 1e8, dt)
     assert out.sum() == pytest.approx(p.sum(), rel=1e-9, abs=1e-6)
     assert out.min() >= 0.0
+
+
+def exchange_reference(p: np.ndarray, k: np.ndarray, costs: Any, mobility: float, dt: float) -> Any:
+    """The step as assembled before the conjugate gradients: ``(I + dt L diag(1/K)) P_new =
+    P`` solved by a general sparse LU."""
+    n = len(p)
+    i, j = costs.edges[:, 0], costs.edges[:, 1]
+    ok = (k[i] >= 1.0) & (k[j] >= 1.0)
+    kh = np.where(ok, 2.0 * k[i] * k[j] / np.maximum(k[i] + k[j], 1e-300), 0.0)
+    safe = np.where(k >= 1.0, k, 1.0)
+    u = p / safe
+    c = np.where(u[i] >= u[j], costs.forward, costs.backward)
+    g = np.where(ok & np.isfinite(c), mobility * kh / np.maximum(c, 1e-300) ** 2, 0.0)
+    inv = 1.0 / safe
+    rows = np.concatenate([i, j, i, j])
+    cols = np.concatenate([i, j, j, i])
+    vals = np.concatenate([g * inv[i], g * inv[j], -g * inv[j], -g * inv[i]])
+    a = scipy.sparse.csc_matrix((vals * dt, (rows, cols)), shape=(n, n))
+    return scipy.sparse.linalg.spsolve(scipy.sparse.identity(n, format="csc") + a, p)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_exchange_solvers_match_the_direct_solve(seed: int) -> None:
+    """Conjugate gradients and the symmetric LU give the general LU's step (to the CG
+    tolerance), conserve the total to 1e-12, stay non-negative and are deterministic;
+    CG that cannot converge falls back to the LU."""
+    rng = np.random.default_rng(seed)
+    p = rng.lognormal(5.0, 3.0, PLAIN.n_nodes) * (rng.random(PLAIN.n_nodes) > 0.2)
+    cap = rng.lognormal(6.0, 2.0, PLAIN.n_nodes) * (rng.random(PLAIN.n_nodes) > 0.1)
+    ref = exchange_reference(p, cap, COSTS, 1e8, 1.0)
+    for solver in ("cg", "direct"):
+        info: list[ExchangeSolve] = []
+        out = exchange_step(p, cap, COSTS, 1e8, 1.0, solver=solver, info=info)
+        np.testing.assert_allclose(out, ref, rtol=0.0, atol=1e-8 * ref.max())
+        assert abs(out.sum() - p.sum()) <= 1e-12 * p.sum()
+        assert out.min() >= 0.0
+        np.testing.assert_array_equal(out, exchange_step(p, cap, COSTS, 1e8, 1.0, solver=solver))
+        assert info[0].method == solver
+        assert info[0].mass_correction < 1e-8
+    assert info[0].iterations == 0
+    info = []
+    out = exchange_step(p, cap, COSTS, 1e8, 1.0, max_iterations=1, info=info)
+    assert info[0].fallback
+    assert info[0].method == "direct"
+    np.testing.assert_allclose(out, ref, rtol=0.0, atol=1e-9 * ref.max())
+    with pytest.raises(ValueError, match="solver"):
+        exchange_step(p, cap, COSTS, 1e8, 1.0, solver="gmres")
 
 
 def test_exchange_moves_from_high_to_low_pressure_and_equalises() -> None:

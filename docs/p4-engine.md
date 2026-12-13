@@ -39,6 +39,7 @@ uv run pytest -m data tests/scenarios/test_sasanian_run.py   # 実データで�
 | `outputs` | 書く状態変数。宣言していない名前を返す・読むとエラー（`ValueError`／`KeyError`） |
 | `after` / `before` | 明示の順序（同じ変数を複数の系が書くときに要る） |
 | `step`・`offset` | `t0 + offset + k·step` に走る。1 回の実行は `[t, t+step)` を進める |
+| `tables` | 書く表（`ctx.record`）の仕様 `TableSpec`：鍵の列、値の列、行がないことが 0 を意味する列（P5。`docs/p5-analysis.md` §2.5） |
 
 `initialize(ctx)` は開始時に一度（初期の出力を返してよい）、`run(ctx)` は毎回呼ばれ、`{出力名: 値}` を返す。値を
 `Update(value, provenance)` で包むと出所が付く。`SystemContext` は `t`・`dt`・`t0`・`world`・`layers`（作用を適用済みの層）・
@@ -116,14 +117,20 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 `Event(id, t, system, kind, summary, magnitude, unit, region, nodes, causes, caused_by)`。`Cause(name, value, unit, detail,
 provenance)` は原因の値と、その値の出所（層の標本の出所。上書き・介入を含む）。`EventLog`：`query(kind, system, t0, t1,
 region, node)`、`ancestors(e)`、`because_of(what)`（原因の出所が `what`（名前・種類・`Source`）に触れる事象と、その子孫）、
-`why(e)`（事象、原因、`caused_by` をたどった先の事象を字下げして並べた文）、`rows()`（表）。
+`why(e, depth=4)`（事象、原因、`caused_by` をたどった先の事象を字下げして並べた文。`depth` は何世代さかのぼるか。P5 までは
+字下げの段の数（既定 8）だった）、`rows()`（表）。P5 で
+`explain(e)`（同じ連鎖をデータで返す `Explanation`）、`to_records`/`from_records`（出所ごと往復する記録。
+`Simulation.write` が `events.json` に書く）、`query` の `nodes`（節点の集合と重なる事象）と `because`（仮定による絞り込み）を
+足した（`docs/p5-analysis.md` §4）。
 
 ### 2.6 出力・分析（`engine.output`、`analysis`）
 
-`TableRecorder`（行を集め、`pyarrow.Table`・Parquet に）、`write_snapshots`/`read_snapshots`（`cache.write_arrays` と
+`TableRecorder`（行を集め、`pyarrow.Table`・Parquet に。系が `System.tables` で宣言した表の仕様 `TableSpec`（鍵・値・0 で
+埋める列）を Parquet のメタデータに書く。`docs/p5-analysis.md` §2.5）、`write_snapshots`/`read_snapshots`（`cache.write_arrays` と
 同じ決定的な npz。配列名は `<変数>@<repr(t)>` で時刻を正確に表す）。`analysis.seed_sweep(make, seeds, extract)` は同じシナリオをシードごとに走らせ、系列を `Sweep`
 （`quantiles`・`rows`）にまとめる（P5 のアンサンブルの最小限）。`analysis.snapshot_difference`・`series_difference` は 2 つの
-実行の差（`series_difference` の行は鍵の順。数値の列は数として並べる）。
+実行の差（`series_difference` の行は鍵の順。数値の列は数として並べる）。P5 のアンサンブル・対の比較・「なぜ」の集計は
+`docs/p5-analysis.md`。
 
 ### 2.7 シナリオからの組み立て（`engine.build`、`scenario.dsl`）
 
@@ -419,6 +426,14 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
     (I + dt A) P_new = P,   A = L diag(1/K)
 
 `A` の各列の和は 0 なので総人口は丸め誤差まで保存し、`I + dt A` は列対角優位の M 行列なので `P_new ≥ 0`（無条件安定）。
+**解き方**（P4.6）：圧力 `y = P_new / K` について `(diag(K) + dt L) y = P` を解く（`L` は対称なので対称正定値）。共役勾配
+（ヤコビの前処理、`y = P/K` から相対残差 `1e-10`、`LocalExchangeParams.tol`）、収束しなければ同じ行列の疎な LU（対称モード、
+`solver="direct"` でも選べる）。厳密解は総人口を保ち非負だが、反復の解は総数が残差ほどずれるので、負の丸めを 0 にしてから
+`P_new` に `Σ P / Σ P_new` を掛ける（ずれを人口に比例して配る：非負のまま、総数は丸め誤差まで同じ）。表 `local_exchange` に
+反復の数、LU に戻ったか、直した総数の相対量を記す。実データ（基準の 500 年）：反復は平均 111、最大 132、LU に戻ったのは 0 回、
+直した総数は最大 1.1e-11；系の時間 18.3 → 11.1 秒（SuperLU の一般の LU は 1 回 30 ms、共役勾配 16 ms）。人口は前と相対
+2e-11 以内。試して効かなかったもの：前の年の ILU を前処理に使い回す（辺の向きが平衡の近くで毎年入れ替わり、川の上り下りで
+コンダクタンスが桁で変わるので 100 回以上の反復）、去年の移動を足した初期値（反復は変わらない）、対称モードの LU（21 ms）。
 辺のコストは経路グラフごとにキャッシュする（`mesh_edge_costs`）。局所交換は最近傍の過程なので、長い弧（§3.9）は使わない
 （`to_csgraph(long_arcs=False)`。`rings=1` と `rings=2` のグラフで辺のコストは同一。テストで確認）。直接の弧がない辺（壁）は、辺の地形のコスト（長さ × 両端の
 コストの平均）以下の迂回があればそのコスト、なければ `inf`（交換しない）。迂回の探索は辺の端ごとの上限で打ち切るので、
@@ -769,6 +784,8 @@ Gkg/年、交易の税（貨幣）は 0.011–0.015 Gkg 相当。
 
 **P4.6：排水の段による経路づけ**（§3.1）。基準の 500 年で地下水と小川の経路づけ 3.21 → 0.25 秒（546 回）、土地の潜在
 生産 8.98 → 5.85 秒（計算 273 回、1 回 27 → 16 ms）、生産 42.4 → 40.0 秒。人口は 300–700 年で相対 1.2e-13 以内で同じ。
+
+**P4.6：局所交換の共役勾配**（§3.3）。基準の 500 年で局所交換 18.3 → 11.1 秒、全体 94 → 83 秒。人口は相対 2e-11 以内で同じ。
 
 ### 5.0.0 HYDE との既知の差（地域ごと。較正しない）
 
@@ -1132,7 +1149,7 @@ HYDE の耕地は 0.1–4% しかない）で、森林の減少は効いてい�
 | 介入（その時刻から、INTERVENTION の出所、適用した時刻に記録） | `test_layer_intervention_changes_values_from_its_time_with_provenance`、`test_an_intervention_between_instants_is_logged_when_applied`、`test_runtime_intervention_equals_one_given_at_the_start`、`test_state_intervention_marks_the_changed_nodes`、`tests/systems/test_movement.py::test_a_movement_cost_intervention_reaches_the_graph_from_its_time` |
 | スナップショットの鍵 | `test_snapshot_keys_are_exact` |
 | 宣言と出力 | `test_undeclared_reads_and_writes_are_errors`、`test_outputs_are_written` |
-| 移動の質量保存・非負 | `tests/systems/test_movement.py`：`test_exchange_conserves_mass_and_stays_non_negative`（hypothesis）、`test_local_exchange_system_conserves_population`、`test_migration_conserves_population_and_follows_room_and_cost`、`test_fem_diffusion_option_conserves_population`、`test_fem_diffusion_stays_non_negative_on_an_obtuse_mesh` |
+| 移動の質量保存・非負 | `tests/systems/test_movement.py`：`test_exchange_conserves_mass_and_stays_non_negative`（hypothesis）、`test_exchange_solvers_match_the_direct_solve`（共役勾配・対称 LU = 一般の LU、総数 1e-12、非負、決定的、LU に戻る）、`test_local_exchange_system_conserves_population`、`test_migration_conserves_population_and_follows_room_and_cost`、`test_fem_diffusion_option_conserves_population`、`test_fem_diffusion_stays_non_negative_on_an_obtuse_mesh` |
 | 経路グラフの長い弧 | `tests/space/test_long_arcs.py`：`test_long_arcs_bring_paths_close_to_the_straight_line`（格子・粗密のあるメッシュ）、`test_long_arcs_are_the_two_ring_and_priced_by_the_exact_cost_integral`（決定性も）、`test_a_long_arc_never_leaves_the_domain`、`test_a_long_arc_never_jumps_a_wall`、`test_a_long_arc_crossing_a_river_pays_the_crossing`、`test_long_arcs_along_a_river_or_road_are_no_shortcut`、`test_exchange_costs_ignore_long_arcs` |
 | 移動と地理 | `test_a_mountain_barrier_slows_exchange`、`test_no_exchange_with_nodes_that_support_nobody`、`test_a_road_speeds_exchange`、`test_rivers_make_exchange_directional`、`test_exchange_moves_from_high_to_low_pressure_and_equalises`、`test_wall_detours_do_not_depend_on_chunking_or_extra_nodes` |
 | 生産（生計ごと、解析解。P4.2） | `tests/systems/test_production.py`：`test_suitability_factors`（台形・傾斜・マイアミ）、`test_production_function`（基準で `Y = Λ`、一次同次、逓減、0）、`test_allocation_equalises_marginal_products`（総和、限界生産が等しい、ずらすと減る、単独の生計、固定の割合）、`test_subsistence_population`（地代が非農を養うときの閉じた形の `K*`、輸入、市域の町人と都市の農民、固定の割合、土地のないノード）、`test_rainfed_potential_labour_and_food`（`Λ`、`H°`、農の割合、地代が非農を養う、食料、国家の穀物、穀倉、`K*` で食料 = 必要量）、`test_summer_crops_and_dates_need_warmth_and_water`、`test_irrigation_supply_and_tech`、`test_groundwater_routing_down_a_chain`、`test_routing_by_levels_matches_node_by_node`（段ごとの経路づけ = ノードごと、1e-12）、`test_closed_basins_and_salt_flats`、`test_salt_flats_have_no_pasture_nor_qanats`、`test_downslope_receivers_on_a_tilted_plane`、`test_groundwater_irrigates_the_piedmont_from_the_mountain_rain`（水収支、干ばつ）、`test_streams_irrigate_the_valley_floor_from_the_mountain_snowmelt`（雪解け、水収支、天水と重ならない、干ばつ、大河が水を取る、夏に雨のある所は稲）、`test_transhumance_pairs_summer_and_winter_pastures`（解析解）、`test_transhumance_through_the_system`（`min(S, ω W)`、届かなければ 0）、`test_pastoral_potential`（乾燥・森林・雪に閉ざされる牧地・`L − C`）、`test_herders_live_better_than_farmers_on_poor_land`、`test_fish_are_landed_within_range`、`test_cities_are_fed_from_the_rent_of_their_hinterland`（都市の人は市域のノードにだけ住み、遠くの人を吸わない、2 割が農、地代はまず地元の非農を養い、輸出 = 輸入）、`test_seed_fodder_and_losses_come_off_the_gross_harvest`（純の潜在生産、平年の控除、控除が収穫を超えれば誤り）、`test_the_food_balance_closes`（生産と政体の系で毎年 粗収量 = 種籾 + 飼料 + 損失 + 食料 + 在庫の変化 + 傷み + 輸出 − 輸入 + 政体へ、政体へ = 兵の穀物 + 輸出、穀倉が飢饉を救う）、`test_a_dearer_route_starves_the_city`、`test_harvest_noise_has_mean_one_and_is_shared_by_cells` |

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, ClassVar, Final, Literal
 
 import numpy as np
@@ -106,6 +107,9 @@ from eranshahr.systems.production import FISH_PRODUCTIVITY
 from scenarios.sasanian_cities import CITIES
 
 __all__ = [
+    "ALBORZ",
+    "ALBORZ_N",
+    "ALBORZ_S",
     "CTESIPHON",
     "DESERT_FRONTIER",
     "KHORASAN_ROAD",
@@ -114,19 +118,24 @@ __all__ = [
     "PERSEPOLIS",
     "PLAGUE",
     "POLITY_PROPERTIES",
+    "REGIONS",
     "ROMAN_FRONTIER",
     "ROME",
     "SASANIAN",
     "SASANIANS",
+    "SAWAD",
     "UNCLAIMED",
     "WARS",
     "Baseline",
     "Drought",
+    "EnvelopeDrought",
+    "Members",
     "PopulationEnvelope",
     "build",
     "cities",
     "places",
     "polities",
+    "region_of_nodes",
     "roads",
     "simulate",
 ]
@@ -564,6 +573,11 @@ class Drought(Baseline):
         )
 
 
+class EnvelopeDrought(Drought, PopulationEnvelope):
+    """:class:`Drought` on :class:`PopulationEnvelope` (HYDE's population uncertainty
+    drawn per run as ``hyde_q``): the drought counterpart of an uncertain baseline."""
+
+
 def places(paths: DataPaths | None = None, *, download: bool = False) -> Any | None:
     """The Pleiades ``places`` extract for the study area (``None`` if the dump is
     neither cached nor downloadable)."""
@@ -609,3 +623,148 @@ def simulate(
         snapshot_times=snapshot_times,
         snapshot_variables=snapshot_variables,
     )
+
+
+# ----------------------------------------------------------------------------- regions
+
+ALBORZ: Final = "Alborz slopes*"
+"""The Alborz above 500 m between the Caspian lowland and the plateau, reported apart
+(split into the wet northern, Hyrcanian, face and the dry southern face): HYDE puts many
+people there on little cropland (valley irrigation, orchards, transhumance)."""
+ALBORZ_N: Final = "Alborz north*"
+ALBORZ_S: Final = "Alborz south*"
+
+REGIONS: tuple[tuple[str, Any], ...] = (
+    (
+        ALBORZ,
+        lambda lon, lat, z: (lat > 35.8) & (lat < 37.6) & (lon > 48.8) & (lon < 56.0) & (z >= 500),
+    ),
+    ("Caspian coast", lambda lon, lat, z: (lat > 36.0) & (lon > 48.5) & (lon < 56.5) & (z < 400)),
+    (
+        "Sawad (central)",
+        lambda lon, lat, z: (lon > 43.6) & (lon < 45.8) & (lat > 32.0) & (lat < 34.3) & (z < 120),
+    ),
+    (
+        "Mesopotamia (rest)",
+        lambda lon, lat, z: (lon > 43.0) & (lon < 48.2) & (lat > 29.8) & (lat < 34.3) & (z < 120),
+    ),
+    (
+        "Khuzestan",
+        lambda lon, lat, z: (lon >= 47.5) & (lon < 50.5) & (lat > 29.8) & (lat < 33.0) & (z < 300),
+    ),
+    (
+        "Jazira",
+        lambda lon, lat, z: (lon > 38.0) & (lon < 44.5) & (lat >= 34.3) & (lat < 37.5) & (z < 600),
+    ),
+    ("Armenia/Azerbaijan", lambda lon, lat, z: (lat >= 37.5) & (lon < 48.5)),
+    (
+        "Zagros",
+        lambda lon, lat, z: (
+            (lon >= 44.5) & (lon < 50.0) & (lat >= 30.0) & (lat < 37.5) & (z >= 600)
+        ),
+    ),
+    ("Fars/Kerman", lambda lon, lat, z: (lat < 31.5) & (lon >= 50.0) & (lon < 59.0) & (z >= 300)),
+    (
+        "Central plateau",
+        lambda lon, lat, z: (lon >= 50.0) & (lon < 56.5) & (lat >= 31.5) & (lat < 36.5),
+    ),
+    ("Khorasan", lambda lon, lat, z: (lon >= 56.5) & (lat >= 34.0)),
+    ("Sistan/Makran", lambda lon, lat, z: (lon >= 56.5) & (lat < 34.0)),
+    ("Gulf coast", lambda lon, lat, z: (lat < 30.0) & (z < 300)),
+    ("Syria/Arabia desert", lambda lon, lat, z: (lon < 44.5) & (lat < 34.3)),
+)
+"""Diagnostic regions (lon/lat/elevation tests, the first match wins; else "other")."""
+
+
+def region_of_nodes(area: StudyArea) -> np.ndarray:
+    """The :data:`REGIONS` label of every mesh node (object array; "other" if none
+    matches), the Alborz split into :data:`ALBORZ_N` and :data:`ALBORZ_S`."""
+    ll = area.projection.inverse(area.mesh.nodes)
+    z = area.layers["elevation"].values(0.0, area.mesh.nodes)
+    out = np.full(area.mesh.n_nodes, "other", dtype=object)
+    for name, test in REGIONS[::-1]:
+        out[test(ll[:, 0], ll[:, 1], z)] = name
+    # the faces by where the water goes: the Caspian (north) or the plateau (south)
+    from eranshahr.systems.production import closed_basins, downslope
+
+    rec = downslope(area.mesh, z)
+    term, _ = closed_basins(rec, np.ones(len(z)))
+    north = z[term] < -10.0
+    alborz = out == ALBORZ
+    out[alborz & north] = ALBORZ_N
+    out[alborz & ~north] = ALBORZ_S
+    return out
+
+
+SAWAD: Final = "Sawad (central)"
+"""The central alluvium around Ctesiphon (a :data:`REGIONS` label)."""
+
+
+# ----------------------------------------------------------------------------- ensembles
+
+_LOADED: dict[str | None, tuple[StudyArea, Any, DataPaths]] = {}
+
+
+def _loaded(data: str | None) -> tuple[StudyArea, Any, DataPaths]:
+    """The study area, gazetteer and data paths, built from the cache once per
+    process."""
+    if data not in _LOADED:
+        paths = DataPaths.default() if data is None else DataPaths.under(data)
+        _LOADED[data] = (build(paths), places(paths), paths)
+    return _LOADED[data]
+
+
+@dataclass(frozen=True)
+class Members:
+    """The member factory of an ensemble (:func:`eranshahr.analysis.run_ensemble`):
+    ``Members(Drought)(seed)`` is :func:`simulate` of the scenario on the study area
+    (built from the cache under ``data``, default ``DataPaths.default()``; once per
+    process) with the Pleiades gazetteer when cached. Picklable, for worker processes."""
+
+    scenario: type[Baseline] = Baseline
+    t0: float = PERIOD[0]
+    t1: float = PERIOD[1]
+    snapshot_times: tuple[float, ...] = ()
+    snapshot_variables: tuple[str, ...] = ("population",)
+    data: str | None = None
+
+    def area(self) -> StudyArea:
+        return _loaded(self.data)[0]
+
+    def __call__(self, seed: int) -> Any:
+        area, gazetteer, _ = _loaded(self.data)
+        return simulate(
+            area,
+            self.scenario,
+            seed=seed,
+            t0=self.t0,
+            t1=self.t1,
+            places=gazetteer,
+            snapshot_times=self.snapshot_times,
+            snapshot_variables=self.snapshot_variables,
+        )
+
+    def inputs(self) -> dict[str, Any]:
+        """The identity of the data the members read (checked when an ensemble is
+        resumed): the data directories, the cache keys of the study area's products, the
+        mesh file (its name carries its hash) and the gazetteer's cache key."""
+        area, gazetteer, paths = _loaded(self.data)
+        return {
+            "raw": str(paths.raw.resolve()),
+            "cache": str(paths.cache.resolve()),
+            "products": {k: list(v) for k, v in sorted(area.products.items())},
+            "mesh": area.mesh_path.name if area.mesh_path is not None else None,
+            "places": getattr(gazetteer, "key", None),
+        }
+
+    def describe(self) -> dict[str, Any]:
+        cls = self.scenario
+        module = "__main__" if cls.__module__ == "__mp_main__" else cls.__module__
+        return {
+            "scenario": f"{module}.{cls.__qualname__}",
+            "fingerprint": cls.fingerprint(),
+            "t0": self.t0,
+            "t1": self.t1,
+            "snapshot_times": list(self.snapshot_times),
+            "snapshot_variables": list(self.snapshot_variables),
+        }

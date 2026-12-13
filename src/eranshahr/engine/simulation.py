@@ -175,6 +175,9 @@ class Simulation:
         next instant the run visits)."""
         self.log = EventLog()
         self.recorder = TableRecorder()
+        for s in self.systems:
+            for table, spec in s.tables.items():
+                self.recorder.declare(table, spec, by=s.name)
         self.snapshot_variables = tuple(snapshot_variables)
         self._snapshot_times = sorted({float(t) for t in snapshot_times})
         self.snapshots: dict[tuple[str, float], Any] = {}
@@ -586,7 +589,8 @@ class Simulation:
 
     def write(self, directory: str | Path) -> dict[str, Path]:
         """Write the outputs under ``directory``: ``<table>.parquet`` per table,
-        ``events.parquet``, ``snapshots.npz`` and ``run.json`` (the run's identity,
+        ``events.parquet`` (flat), ``events.json`` (structured: ``EventLog.to_records``),
+        ``snapshots.npz`` and ``run.json`` (the run's identity,
         systems, order, interventions and timings)."""
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -601,6 +605,9 @@ class Simulation:
         else:
             pq.write_table(pa.table({"id": pa.array([], pa.int64())}), events)
         paths["events"] = events
+        structured = out / "events.json"
+        structured.write_text(json.dumps(self.log.to_records(), separators=(",", ":")))
+        paths["events_json"] = structured
         if self.snapshots:
             paths["snapshots"] = write_snapshots(out / "snapshots.npz", self.snapshots)
         meta = {

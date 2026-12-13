@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -49,6 +50,7 @@ from numpy.typing import NDArray
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.core.uncertain import Param
 from eranshahr.engine.events import Cause, cause_of
+from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, Update, param
 from eranshahr.features.base import Region
 from eranshahr.features.ids import FeatureId
@@ -143,6 +145,8 @@ def vital_rates(
 
 class DemographySystem(System):
     """Growth and mortality (see the module docstring)."""
+
+    tables = MappingProxyType({"demography": TableSpec(("t", "region"))})
 
     def __init__(self, params: DemographyParams | None = None, *, name: str = "demography"):
         self.params = params or DemographyParams()

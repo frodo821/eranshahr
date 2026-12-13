@@ -47,6 +47,7 @@ import shapely
 from numpy.typing import NDArray
 
 from eranshahr.core.uncertain import Param
+from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.features.ids import FeatureId
 from eranshahr.space.routing import RoutingGraph
@@ -204,6 +205,21 @@ def _prop(layer: Any, fid: FeatureId, name: str, default: float) -> float:
 
 class TradeSystem(System):
     """Gravity-model trade between cities (see the module docstring)."""
+
+    tables = MappingProxyType(
+        {
+            # written only for positive flows: a missing origin-destination pair (or route
+            # segment) is no flow; routes are keyed by their segment's geometry, as arc
+            # indices change when the routing graph is rebuilt
+            "trade": TableSpec(
+                ("t", "origin", "destination"), values=("flow", "cost"), zero=("flow",)
+            ),
+            "cities": TableSpec(("t", "city"), values=("mass", "volume")),
+            "routes": TableSpec(
+                ("t", "x0", "y0", "x1", "y1", "label"), values=("flow", "length"), zero=("flow",)
+            ),
+        }
+    )
 
     def __init__(
         self, params: TradeParams | None = None, *, name: str = "trade", step: float = 5.0

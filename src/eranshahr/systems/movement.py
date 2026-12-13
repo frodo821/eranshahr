@@ -27,7 +27,11 @@ conductance) of each edge frozen at the start of the step::
 with ``L`` the weighted graph Laplacian of ``g``. Every column of ``A`` sums to zero, so
 ``Σ P_new = Σ P`` (persons are moved, never created: mass is conserved to round-off),
 and ``I + dt A`` is a column diagonally dominant M-matrix, so ``P_new >= 0`` for any
-``dt`` (unconditionally stable and non-negative).
+``dt`` (unconditionally stable and non-negative). It is solved in the pressures ``y =
+P_new / K``: ``(diag(K) + dt L) y = P`` is symmetric positive definite, by conjugate
+gradients (Jacobi preconditioner, relative residual ``1e-10``; a sparse LU if they fail);
+the small error of the total is then spread over the nodes in proportion
+(:func:`exchange_step`), so mass is conserved to round-off and nothing is negative.
 
 **Long-range migration** (:class:`Migration`). Each node sends away ``M_i = P_i (1 -
 exp(-(m_f d_i + m_w w_i) dt))`` people, ``d`` the famine shortfall (as in demography)
@@ -54,6 +58,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Final
 
 import numpy as np
@@ -64,6 +69,7 @@ from numpy.typing import NDArray
 
 from eranshahr.core.uncertain import Param
 from eranshahr.engine.events import cause_of
+from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.mesh.spec import Mesh
 from eranshahr.space.routing import RoutingGraph
@@ -83,6 +89,7 @@ __all__ = [
     "Diffusion",
     "DiffusionParams",
     "EdgeCosts",
+    "ExchangeSolve",
     "LocalExchange",
     "LocalExchangeParams",
     "Migration",
@@ -186,6 +193,22 @@ def mesh_edge_costs(graph: RoutingGraph, mesh: Mesh) -> EdgeCosts:
     return cached(graph, ("mesh_edge_costs",), make, deps=(mesh,))  # type: ignore[no-any-return]
 
 
+EXCHANGE_SOLVERS: Final = ("cg", "direct")
+
+
+@dataclass(frozen=True)
+class ExchangeSolve:
+    """How :func:`exchange_step` solved its system: the method used (``"cg"``,
+    ``"direct"``, or ``"direct"`` after CG failed: ``fallback``), the CG iterations, and
+    the relative mass corrected after the solve (``|Σ P_new - Σ P| / Σ P`` before the
+    correction: the solver's error in the total)."""
+
+    method: str
+    iterations: int
+    fallback: bool
+    mass_correction: float
+
+
 def exchange_step(
     population: NDArray[np.float64],
     capacity: NDArray[np.float64],
@@ -194,8 +217,24 @@ def exchange_step(
     dt: float,
     *,
     min_capacity: float = 1.0,
+    solver: str = "cg",
+    tol: float = 1e-10,
+    max_iterations: int = 2_000,
+    info: list[ExchangeSolve] | None = None,
 ) -> NDArray[np.float64]:
-    """One backward-Euler step of local exchange (see the module docstring)."""
+    """One backward-Euler step of local exchange (see the module docstring).
+
+    ``(I + dt L diag(1/K)) P_new = P`` is solved for the pressures ``y = P_new / K``:
+    ``(diag(K) + dt L) y = P``, symmetric positive definite (``L`` is the symmetric
+    Laplacian of the conductances, ``K > 0``), by conjugate gradients with a Jacobi
+    preconditioner from ``y = P / K`` to the relative residual ``tol`` (``solver="cg"``)
+    or by a sparse LU in symmetric mode (``"direct"``; also when CG does not converge in
+    ``max_iterations``). The exact solution conserves ``Σ P`` and is non-negative (an
+    M-matrix); the computed one is made so: negative round-off is set to 0 and ``P_new``
+    is scaled by ``Σ P / Σ P_new`` (the error of the total spread in proportion, so
+    nothing turns negative). ``info`` (a list) receives an :class:`ExchangeSolve`."""
+    if solver not in EXCHANGE_SOLVERS:
+        raise ValueError(f"solver must be one of {EXCHANGE_SOLVERS}, got {solver!r}")
     p = np.asarray(population, dtype=np.float64)
     k = np.asarray(capacity, dtype=np.float64)
     n = len(p)
@@ -209,17 +248,56 @@ def exchange_step(
     g = np.where(ok & np.isfinite(c), mobility * kh / np.maximum(c, 1e-300) ** 2, 0.0)
     keep = g > 0
     if not keep.any():
+        if info is not None:
+            info.append(ExchangeSolve("none", 0, False, 0.0))
         return p.copy()
     i, j, g = i[keep], j[keep], g[keep]
-    inv_k = 1.0 / safe_k
-    # A = L diag(1/K): A[a, a] = Σ g / K_a, A[a, b] = -g / K_b
-    rows = np.concatenate([i, j, i, j])
-    cols = np.concatenate([i, j, j, i])
-    vals = np.concatenate([g * inv_k[i], g * inv_k[j], -g * inv_k[j], -g * inv_k[i]])
-    a = scipy.sparse.csc_matrix((vals * dt, (rows, cols)), shape=(n, n))
-    m = scipy.sparse.identity(n, format="csc") + a
-    out = np.asarray(scipy.sparse.linalg.spsolve(m, p), dtype=np.float64)
-    return np.maximum(out, 0.0)  # clips round-off only (the matrix is an M-matrix)
+    # diag(K) + dt L: L[a, a] = Σ g, L[a, b] = -g
+    diag = safe_k + dt * (
+        np.bincount(i, weights=g, minlength=n) + np.bincount(j, weights=g, minlength=n)
+    )
+    rows = np.concatenate([i, j, np.arange(n)])
+    cols = np.concatenate([j, i, np.arange(n)])
+    vals = np.concatenate([-dt * g, -dt * g, diag])
+    m = scipy.sparse.csr_matrix((vals, (rows, cols)), shape=(n, n))
+    y: NDArray[np.float64] | None = None
+    its = 0
+    if solver == "cg":
+        count = [0]
+
+        def tick(_: Any) -> None:
+            count[0] += 1
+
+        pre = scipy.sparse.linalg.LinearOperator((n, n), matvec=lambda v: v / diag, dtype=float)
+        sol, status = scipy.sparse.linalg.cg(
+            m, p, x0=u, rtol=tol, atol=0.0, M=pre, maxiter=max_iterations, callback=tick
+        )
+        its = count[0]
+        if status == 0 and np.all(np.isfinite(sol)):
+            y = np.asarray(sol, dtype=np.float64)
+    fallback = solver == "cg" and y is None
+    if y is None:
+        lu = scipy.sparse.linalg.splu(
+            m.tocsc(),
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=0.0,
+            options={"SymmetricMode": True},
+        )
+        y = np.asarray(lu.solve(p), dtype=np.float64)
+    out = np.maximum(safe_k * y, 0.0)
+    total, got = float(p.sum()), float(out.sum())
+    if got > 0:
+        out *= total / got
+    if info is not None:
+        info.append(
+            ExchangeSolve(
+                "direct" if fallback or solver == "direct" else "cg",
+                its,
+                fallback,
+                abs(got - total) / max(total, 1e-300),
+            )
+        )
+    return out
 
 
 @dataclass(frozen=True)
@@ -228,10 +306,17 @@ class LocalExchangeParams:
     """``D`` (m²/yr): 10 km²/yr."""
     min_capacity: float = 1.0
     """Nodes supporting fewer persons take no part (open sea)."""
+    solver: str = "cg"
+    """``"cg"`` (conjugate gradients, the direct solve if they fail) or ``"direct"``
+    (:func:`exchange_step`)."""
+    tol: float = 1e-10
+    """Relative residual of the conjugate gradients."""
 
 
 class LocalExchange(System):
     """Local exchange between neighbouring nodes (see the module docstring)."""
+
+    tables = MappingProxyType({"local_exchange": TableSpec(("t",))})
 
     def __init__(
         self,
@@ -251,6 +336,7 @@ class LocalExchange(System):
         costs = mesh_edge_costs(ctx.graph, ctx.mesh)
         pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
         k = np.asarray(ctx.state[FOOD_CAPACITY], dtype=np.float64)
+        solved: list[ExchangeSolve] = []
         new = exchange_step(
             pop,
             k,
@@ -258,9 +344,20 @@ class LocalExchange(System):
             param(self.params.mobility),
             ctx.dt,
             min_capacity=self.params.min_capacity,
+            solver=self.params.solver,
+            tol=self.params.tol,
+            info=solved,
         )
         moved = 0.5 * float(np.abs(new - pop).sum())
-        ctx.record("local_exchange", net_moved=moved, total=float(new.sum()))
+        how = solved[-1]
+        ctx.record(
+            "local_exchange",
+            net_moved=moved,
+            total=float(new.sum()),
+            iterations=float(how.iterations),
+            fallback=float(how.fallback),
+            mass_correction=how.mass_correction,
+        )
         return {POPULATION: new}
 
 
@@ -323,6 +420,8 @@ class MigrationParams:
 class Migration(System):
     """Long-range migration driven by famine, war and urban pull (see the module
     docstring)."""
+
+    tables = MappingProxyType({"migration": TableSpec(("t",))})
 
     def __init__(
         self,
@@ -419,6 +518,8 @@ class DiffusionParams:
 class Diffusion(System):
     """FEM diffusion of the population density (an alternative to local exchange that
     ignores routes; see the module docstring)."""
+
+    tables = MappingProxyType({"diffusion": TableSpec(("t",))})
 
     def __init__(
         self,

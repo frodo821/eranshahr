@@ -199,6 +199,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import inf
+from types import MappingProxyType
 from typing import Any, Final
 
 import numpy as np
@@ -209,6 +210,7 @@ from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
 from eranshahr.core.uncertain import Param
+from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, Update, param
 from eranshahr.layers.base import Sample
 from eranshahr.layers.names import (
@@ -1217,6 +1219,13 @@ def transhumance(
 class ProductionSystem(System):
     """Production by livelihood, food and the subsistence population (see the module
     docstring)."""
+
+    tables = MappingProxyType(
+        {
+            "production": TableSpec(("t",)),
+            "provisioning": TableSpec(("t", "city")),
+        }
+    )
 
     def __init__(self, params: ProductionParams | None = None, *, name: str = "production"):
         self.params = params or ProductionParams()

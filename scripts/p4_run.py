@@ -48,11 +48,13 @@ from eranshahr.layers.names import POPULATION_DENSITY  # noqa: E402
 from eranshahr.mesh.fields import MeshField  # noqa: E402
 from scenarios.sasanian import (  # noqa: E402
     MESOPOTAMIA,
+    SAWAD,
     SPIN_UP,
     Baseline,
     Drought,
     build,
     places,
+    region_of_nodes,
     simulate,
 )
 
@@ -132,73 +134,6 @@ def density_field(sim: Simulation, values: np.ndarray) -> MeshField:
     return MeshField(sim.world.mesh, values / sim.world.mass * 1e6)
 
 
-ALBORZ = "Alborz slopes*"
-"""The Alborz above 500 m between the Caspian lowland and the plateau, reported apart
-(split into the wet northern, Hyrcanian, face and the dry southern face): HYDE puts many
-people there on little cropland (valley irrigation, orchards, transhumance)."""
-ALBORZ_N, ALBORZ_S = "Alborz north*", "Alborz south*"
-
-REGIONS: tuple[tuple[str, Any], ...] = (
-    (
-        ALBORZ,
-        lambda lon, lat, z: (lat > 35.8) & (lat < 37.6) & (lon > 48.8) & (lon < 56.0) & (z >= 500),
-    ),
-    ("Caspian coast", lambda lon, lat, z: (lat > 36.0) & (lon > 48.5) & (lon < 56.5) & (z < 400)),
-    (
-        "Sawad (central)",
-        lambda lon, lat, z: (lon > 43.6) & (lon < 45.8) & (lat > 32.0) & (lat < 34.3) & (z < 120),
-    ),
-    (
-        "Mesopotamia (rest)",
-        lambda lon, lat, z: (lon > 43.0) & (lon < 48.2) & (lat > 29.8) & (lat < 34.3) & (z < 120),
-    ),
-    (
-        "Khuzestan",
-        lambda lon, lat, z: (lon >= 47.5) & (lon < 50.5) & (lat > 29.8) & (lat < 33.0) & (z < 300),
-    ),
-    (
-        "Jazira",
-        lambda lon, lat, z: (lon > 38.0) & (lon < 44.5) & (lat >= 34.3) & (lat < 37.5) & (z < 600),
-    ),
-    ("Armenia/Azerbaijan", lambda lon, lat, z: (lat >= 37.5) & (lon < 48.5)),
-    (
-        "Zagros",
-        lambda lon, lat, z: (
-            (lon >= 44.5) & (lon < 50.0) & (lat >= 30.0) & (lat < 37.5) & (z >= 600)
-        ),
-    ),
-    ("Fars/Kerman", lambda lon, lat, z: (lat < 31.5) & (lon >= 50.0) & (lon < 59.0) & (z >= 300)),
-    (
-        "Central plateau",
-        lambda lon, lat, z: (lon >= 50.0) & (lon < 56.5) & (lat >= 31.5) & (lat < 36.5),
-    ),
-    ("Khorasan", lambda lon, lat, z: (lon >= 56.5) & (lat >= 34.0)),
-    ("Sistan/Makran", lambda lon, lat, z: (lon >= 56.5) & (lat < 34.0)),
-    ("Gulf coast", lambda lon, lat, z: (lat < 30.0) & (z < 300)),
-    ("Syria/Arabia desert", lambda lon, lat, z: (lon < 44.5) & (lat < 34.3)),
-)
-"""Diagnostic regions (lon/lat/elevation tests, the first match wins; else "other")."""
-
-
-def region_of_nodes(area: Any) -> np.ndarray:
-    ll = area.projection.inverse(area.mesh.nodes)
-    z = area.layers["elevation"].values(0.0, area.mesh.nodes)
-    out = np.full(area.mesh.n_nodes, "other", dtype=object)
-    for name, test in REGIONS[::-1]:
-        out[test(ll[:, 0], ll[:, 1], z)] = name
-    # the faces by where the water goes: the Caspian (north) or the plateau (south)
-    from eranshahr.systems.production import closed_basins, downslope
-
-    rec = downslope(area.mesh, z)
-    term, _ = closed_basins(rec, np.ones(len(z)))
-    north = z[term] < -10.0
-    alborz = out == ALBORZ
-    out[alborz & north] = ALBORZ_N
-    out[alborz & ~north] = ALBORZ_S
-    return out
-
-
-SAWAD = "Sawad (central)"
 TRACK_YEARS = tuple(float(y) for y in range(490, 561))
 """Years whose labour by livelihood in the Sawad is tracked (the drought is 500-530)."""
 

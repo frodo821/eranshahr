@@ -15,7 +15,10 @@ new values of its outputs from a :class:`SystemContext`:
 - ``after`` / ``before``: explicit ordering against other systems, if present (needed
   when several systems write the same variable);
 - ``step`` (years) and ``offset``: the system runs at ``t0 + offset + k * step``; each
-  run advances its process over ``[t, t + step)``.
+  run advances its process over ``[t, t + step)``;
+- ``tables``: the output tables it writes (``ctx.record``) with their
+  :class:`~eranshahr.engine.output.TableSpec` (key columns, value columns, and those where
+  a missing row means 0), stored with the table so stored runs can be aggregated.
 
 The engine (:mod:`eranshahr.engine.scheduler`, :mod:`eranshahr.engine.simulation`) orders
 the systems once, runs those due at each instant in that order, and gives each system its
@@ -32,6 +35,7 @@ import dataclasses
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -42,6 +46,7 @@ from eranshahr.core.provenance import Provenance
 from eranshahr.core.rng import RngStreams
 from eranshahr.core.uncertain import Uncertain, realize
 from eranshahr.engine.events import EventRecorder
+from eranshahr.engine.output import TableSpec
 from eranshahr.layers.base import Sample
 from eranshahr.layers.layerset import LayerSet
 from eranshahr.state.variables import NodalProvenance, StateVar
@@ -190,6 +195,7 @@ class System:
     before: tuple[str, ...] = ()
     step: float = 1.0
     offset: float = 0.0
+    tables: Mapping[str, TableSpec] = MappingProxyType({})
 
     def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
         """Initial values of outputs other systems may read before this system first

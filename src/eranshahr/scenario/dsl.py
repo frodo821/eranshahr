@@ -100,7 +100,7 @@ class Scenario:
         for klass in cls.__mro__:
             if klass is Scenario or not issubclass(klass, Scenario):
                 continue
-            h.update(f"{klass.__module__}.{klass.__qualname__}\0".encode())
+            h.update(f"{_qualified(klass)}\0".encode())
             try:
                 h.update(inspect.getsource(klass).encode())
             except (OSError, TypeError):
@@ -125,7 +125,7 @@ class Scenario:
         )
         cls = type(self)
         return Realization(
-            scenario=f"{cls.__module__}.{cls.__qualname__}",
+            scenario=_qualified(cls),
             fingerprint=cls.fingerprint(),
             seed=seed,
             params=params,
@@ -133,6 +133,13 @@ class Scenario:
             features=MappingProxyType(dict(self.features(features or {}, params))),
             effects=tuple(self.effects(params)),
         )
+
+
+def _qualified(cls: type) -> str:
+    """``module.qualname``; a class of a script's ``__main__`` reads the same in the
+    script and in ``multiprocessing`` workers (which import it as ``__mp_main__``)."""
+    module = "__main__" if cls.__module__ == "__mp_main__" else cls.__module__
+    return f"{module}.{cls.__qualname__}"
 
 
 @dataclass(frozen=True, slots=True)
