@@ -190,7 +190,7 @@ def region_of_nodes(area: Any) -> np.ndarray:
     from eranshahr.systems.production import closed_basins, downslope
 
     rec = downslope(area.mesh, z)
-    term, _ = closed_basins(rec, np.argsort(-z, kind="stable"), np.ones(len(z)))
+    term, _ = closed_basins(rec, np.ones(len(z)))
     north = z[term] < -10.0
     alborz = out == ALBORZ
     out[alborz & north] = ALBORZ_N

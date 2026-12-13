@@ -251,6 +251,14 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
 `η = 0.3`、`w = 0.8 m/年`、勾配 `s_max = 0.05` 以下、灌漑する価値 `ψ > f_W`、塩の平原は除く）。`γ = E / (w C m)`。
 **塩の平原**、**閉じた盆地**も P4.1 のまま（`h_salt = 50 m`、`P_salt = 200 mm`、`A_salt = 2,000 km²`）。
 
+**経路づけの計算**（P4.6）：小川と地下水の流れ（`A_i = R_i + Σ_{j→i}(A_j − E_j)`）は取水 `E = min(ηA, D)` が `A` に線形
+でないので、三角行列の一度の解（`(I − R) x = s`）にはならない。そこで受け手の森を**排水の段**に分ける（`drainage_levels`：
+何も流れ込まないノードが段 0、ノードの段はそこへ流れるノードの段の最大 + 1。カーンの順で段ごとに numpy の一歩）。同じ段の
+ノードは互いに流れ込まないので、段ごとにまとめて取水し残りを受け手へ足す（`np.add.at`）。段は地形ごとにキャッシュし、
+受け手の一部を切った流れ（大河が小川を受ける）にもそのまま使える。研究領域（N = 17,886）は 46 段：段は 0.9 ms、経路づけ
+1 回は 0.34 ms（前のノードごとの Python の loop は約 5.9 ms）。ノードごとの和との差は丸めだけ（実データの 6 回の呼び出しで
+相対 6e-16、テストは乱れた地形で 1e-12）。閉じた盆地の終点はポインタの倍化（`t ← t[t]`）で求める。
+
 **労働の配分**：限界生産 `MP_k = (1 − a_k) Y_k / H_k = (1 − a_k) q_k (H°_k / H_k)^a_k` が等しくなる配分が平衡（生産を最大に
 する配分：世帯はより実入りのよい生計に移る）。共通の `w` について `H_k(w) = H°_k ((1 − a_k) q_k / w)^(1/a_k)`、`Σ_k H_k(w) = H` を
 `log w` の二分法で解く（`allocate`。括弧は各生計の単独解から）。P4.4 までは毎年この平衡に配り直した（`transition_years=None`
@@ -759,6 +767,9 @@ Gkg/年、交易の税（貨幣）は 0.011–0.015 Gkg 相当。
 と移牧の組の Dijkstra）、`K_f` 5 秒、都市への糧食 3 秒、年の本体 3 秒、出所の併合 2 秒。`K*` は 50 年ごとに 11 回だけ。
 20 秒を切るには、地下水・小川の経路づけ（Python の逐次の loop）の書き直しか、許容を広げることが要る（今回はしない）。
 
+**P4.6：排水の段による経路づけ**（§3.1）。基準の 500 年で地下水と小川の経路づけ 3.21 → 0.25 秒（546 回）、土地の潜在
+生産 8.98 → 5.85 秒（計算 273 回、1 回 27 → 16 ms）、生産 42.4 → 40.0 秒。人口は 300–700 年で相対 1.2e-13 以内で同じ。
+
 ### 5.0.0 HYDE との既知の差（地域ごと。較正しない）
 
 **方針**（所有者、P4.4）：地域ごとに HYDE へ合わせる較正はしない。モデルは全球に広げるので、ある地域へ合わせた項は別の地域で
@@ -1124,7 +1135,7 @@ HYDE の耕地は 0.1–4% しかない）で、森林の減少は効いてい�
 | 移動の質量保存・非負 | `tests/systems/test_movement.py`：`test_exchange_conserves_mass_and_stays_non_negative`（hypothesis）、`test_local_exchange_system_conserves_population`、`test_migration_conserves_population_and_follows_room_and_cost`、`test_fem_diffusion_option_conserves_population`、`test_fem_diffusion_stays_non_negative_on_an_obtuse_mesh` |
 | 経路グラフの長い弧 | `tests/space/test_long_arcs.py`：`test_long_arcs_bring_paths_close_to_the_straight_line`（格子・粗密のあるメッシュ）、`test_long_arcs_are_the_two_ring_and_priced_by_the_exact_cost_integral`（決定性も）、`test_a_long_arc_never_leaves_the_domain`、`test_a_long_arc_never_jumps_a_wall`、`test_a_long_arc_crossing_a_river_pays_the_crossing`、`test_long_arcs_along_a_river_or_road_are_no_shortcut`、`test_exchange_costs_ignore_long_arcs` |
 | 移動と地理 | `test_a_mountain_barrier_slows_exchange`、`test_no_exchange_with_nodes_that_support_nobody`、`test_a_road_speeds_exchange`、`test_rivers_make_exchange_directional`、`test_exchange_moves_from_high_to_low_pressure_and_equalises`、`test_wall_detours_do_not_depend_on_chunking_or_extra_nodes` |
-| 生産（生計ごと、解析解。P4.2） | `tests/systems/test_production.py`：`test_suitability_factors`（台形・傾斜・マイアミ）、`test_production_function`（基準で `Y = Λ`、一次同次、逓減、0）、`test_allocation_equalises_marginal_products`（総和、限界生産が等しい、ずらすと減る、単独の生計、固定の割合）、`test_subsistence_population`（地代が非農を養うときの閉じた形の `K*`、輸入、市域の町人と都市の農民、固定の割合、土地のないノード）、`test_rainfed_potential_labour_and_food`（`Λ`、`H°`、農の割合、地代が非農を養う、食料、国家の穀物、穀倉、`K*` で食料 = 必要量）、`test_summer_crops_and_dates_need_warmth_and_water`、`test_irrigation_supply_and_tech`、`test_groundwater_routing_down_a_chain`、`test_closed_basins_and_salt_flats`、`test_salt_flats_have_no_pasture_nor_qanats`、`test_downslope_receivers_on_a_tilted_plane`、`test_groundwater_irrigates_the_piedmont_from_the_mountain_rain`（水収支、干ばつ）、`test_streams_irrigate_the_valley_floor_from_the_mountain_snowmelt`（雪解け、水収支、天水と重ならない、干ばつ、大河が水を取る、夏に雨のある所は稲）、`test_transhumance_pairs_summer_and_winter_pastures`（解析解）、`test_transhumance_through_the_system`（`min(S, ω W)`、届かなければ 0）、`test_pastoral_potential`（乾燥・森林・雪に閉ざされる牧地・`L − C`）、`test_herders_live_better_than_farmers_on_poor_land`、`test_fish_are_landed_within_range`、`test_cities_are_fed_from_the_rent_of_their_hinterland`（都市の人は市域のノードにだけ住み、遠くの人を吸わない、2 割が農、地代はまず地元の非農を養い、輸出 = 輸入）、`test_seed_fodder_and_losses_come_off_the_gross_harvest`（純の潜在生産、平年の控除、控除が収穫を超えれば誤り）、`test_the_food_balance_closes`（生産と政体の系で毎年 粗収量 = 種籾 + 飼料 + 損失 + 食料 + 在庫の変化 + 傷み + 輸出 − 輸入 + 政体へ、政体へ = 兵の穀物 + 輸出、穀倉が飢饉を救う）、`test_a_dearer_route_starves_the_city`、`test_harvest_noise_has_mean_one_and_is_shared_by_cells` |
+| 生産（生計ごと、解析解。P4.2） | `tests/systems/test_production.py`：`test_suitability_factors`（台形・傾斜・マイアミ）、`test_production_function`（基準で `Y = Λ`、一次同次、逓減、0）、`test_allocation_equalises_marginal_products`（総和、限界生産が等しい、ずらすと減る、単独の生計、固定の割合）、`test_subsistence_population`（地代が非農を養うときの閉じた形の `K*`、輸入、市域の町人と都市の農民、固定の割合、土地のないノード）、`test_rainfed_potential_labour_and_food`（`Λ`、`H°`、農の割合、地代が非農を養う、食料、国家の穀物、穀倉、`K*` で食料 = 必要量）、`test_summer_crops_and_dates_need_warmth_and_water`、`test_irrigation_supply_and_tech`、`test_groundwater_routing_down_a_chain`、`test_routing_by_levels_matches_node_by_node`（段ごとの経路づけ = ノードごと、1e-12）、`test_closed_basins_and_salt_flats`、`test_salt_flats_have_no_pasture_nor_qanats`、`test_downslope_receivers_on_a_tilted_plane`、`test_groundwater_irrigates_the_piedmont_from_the_mountain_rain`（水収支、干ばつ）、`test_streams_irrigate_the_valley_floor_from_the_mountain_snowmelt`（雪解け、水収支、天水と重ならない、干ばつ、大河が水を取る、夏に雨のある所は稲）、`test_transhumance_pairs_summer_and_winter_pastures`（解析解）、`test_transhumance_through_the_system`（`min(S, ω W)`、届かなければ 0）、`test_pastoral_potential`（乾燥・森林・雪に閉ざされる牧地・`L − C`）、`test_herders_live_better_than_farmers_on_poor_land`、`test_fish_are_landed_within_range`、`test_cities_are_fed_from_the_rent_of_their_hinterland`（都市の人は市域のノードにだけ住み、遠くの人を吸わない、2 割が農、地代はまず地元の非農を養い、輸出 = 輸入）、`test_seed_fodder_and_losses_come_off_the_gross_harvest`（純の潜在生産、平年の控除、控除が収穫を超えれば誤り）、`test_the_food_balance_closes`（生産と政体の系で毎年 粗収量 = 種籾 + 飼料 + 損失 + 食料 + 在庫の変化 + 傷み + 輸出 − 輸入 + 政体へ、政体へ = 兵の穀物 + 輸出、穀倉が飢饉を救う）、`test_a_dearer_route_starves_the_city`、`test_harvest_noise_has_mean_one_and_is_shared_by_cells` |
 | キャッシュと物の同一性（P4.5） | `tests/systems/test_cache_identity.py`：`test_cached_recomputes_for_another_object_with_the_same_id`（`id` を同じに強いても別の物なら作り直す；弱参照できない物も `None` も）、`test_cached_after_a_freed_dependency_id_is_reused`（解放した物の `id` を新しい物が取るまで作り、別の値になる；死んだ項は消える）、`test_pin`、`test_terrain_cache_follows_the_elevation_layer`（同じメッシュで `id` の重なる 2 つの標高：川は新しいメッシュと同じ） |
 | 生計のあいだの移行（P4.5） | `tests/systems/test_labour_transition.py`：`test_shares_are_conserved_and_non_negative`（和 1、負にならない、ない生計は 0、長い刻み）、`test_shares_converge_to_the_equal_marginal_product_allocation`（どこから始めても `allocate` の解へ、一様と生計ごとの速さ、入り口があれば `ε/r` 程度のずれ）、`test_uniform_rates_give_the_replicator_equation`（`σ = s MP/w̄`、右辺 = `r s (MP − w̄)/w̄`）、`test_the_integration_matches_a_reference_solution`（Radau の参照解と 1e-4 以内）、`test_labour_follows_a_cut_in_canal_water_with_a_lag`（水路の水が 5 分の 1 に：天水の速さで離れ、水路の速さで戻る、毎年の配り直しは一度に）、`test_a_new_livelihood_enters_from_nothing`（入り口から育ち平衡へ）、`test_runs_are_deterministic_and_the_shares_are_state`（決定性、状態と出所、不確かな移行の年数を要素ごとに引く）、`test_food_capacity`（生計 1 つで閉じた形、人のいないノード、`P = K*` で `K*`、1 歩は下から、土地のないノード）、`test_the_subsistence_population_is_a_diagnostic_every_interval`、`test_the_land_potential_is_reused_within_the_tolerance`（降水が年 1 mm 動くとき計算は 40 年に 8–12 回、毎年計算との食料の差 2% 以内、灌漑の水が変われば必ず計算）。食料の収支（`test_the_food_balance_closes`）は移行のまま閉じる。干ばつの明けた年の飢饉も `because_of("great_drought")` で見つかる（`test_the_event_log_explains_a_famine`） |
 | 川の水理と船 | `tests/data/test_rivers.py`：`test_depth_and_velocity_by_continuity`、`test_rivers_grwl_does_not_see_are_capped`。`tests/features/test_river_effect.py`：`test_downstream_is_cheaper_than_upstream_on_an_embedded_stem`（時間の式）、`test_navigability_follows_depth_and_boats_follow_the_current`、`test_boat_arcs_cost_travel_time_whatever_the_banks`、`test_a_narrow_reach_has_no_boats_but_still_costs_to_cross`（水深が喫水に届く所から） |
@@ -1170,6 +1181,9 @@ HYDE の耕地は 0.1–4% しかない）で、森林の減少は効いてい�
 - **移動の圧力は食料から**（P4.5）：局所交換と移住は `K*` でなく `food_capacity`（いまの割合で一人あたり食料 = 必要量になる
   人口へのニュートン法 3 歩）を使う。`K*` は 50 年ごとの診断（等しい限界生産、長い目の収容力）。
 - **土地の潜在生産はキャッシュ**（P4.5）：降水・気温は許容 2%（`land_change`）、ほかの入力はちょうど同じとき前の計算を使う。
+- **JAX は試作だけ**（P4.6）：生産・食料・人口動態の 1 年を JAX に移して測った（`experiments/jax_production/README.md`、
+  任意の依存の組 `jax`）。jit で 1 年 65 → 26 ms、32 成員の vmap で成員あたり 17 ms、50 年の勾配は差分と 1e-6 で合う。
+  データで決まる刻み、乱数の列、形の変化、移動の部分が numpy のままであることから、本体には移さない。
 - **キャッシュは物そのものに結ぶ**（P4.5）：`systems.common.cached(owner, key, make, deps=(...))` は持ち主以外に読む物
   （標高の層、世界、メッシュ、都市や政体の地物）を `Pin`（弱参照、できなければ強参照）で持ち、どれかが同じ物（`is`）で
   なければ作り直す。前は鍵に `id(...)` を入れていたが、物が解放されると次の物が同じ `id` を取り、別の物の結果を返していた

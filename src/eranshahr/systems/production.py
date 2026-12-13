@@ -71,9 +71,10 @@ cropland. A drought lowers the runoff at once.
 ``R_i = ρ max(0, P_i - P_r) m_i L_i`` (m³/yr). Groundwater flows down the terrain: each
 node drains to its steepest-descent mesh neighbour (none at a pit or the domain edge),
 and the water arriving at a node is its recharge plus what its upslope neighbours
-passed on (``A_i = R_i + Σ_{j -> i} (A_j - E_j)``, computed in order of descending
-elevation). At a node with cropland, slope below ``s_max``, irrigation worth having
-(``ψ > f_W``) and not on a salt flat, the extraction is
+passed on (``A_i = R_i + Σ_{j -> i} (A_j - E_j)``, computed by drainage levels: all the
+nodes whose upslope nodes are done at once, :func:`drainage_levels`). At a node with
+cropland, slope below ``s_max``, irrigation worth having (``ψ > f_W``) and not on a salt
+flat, the extraction is
 ``E_i = min(η (1 - wet(P)) A_i, w (1 - ι - x_s) C_i m_i)``; ``g_w = E_i / (w C_i
 m_i)``. No aquifer storage is modelled: a drought lowers it at once.
 
@@ -243,6 +244,7 @@ from eranshahr.systems.common import (
 __all__ = [
     "FISH_PRODUCTIVITY",
     "LIVELIHOODS",
+    "DrainageLevels",
     "Harvest",
     "Livelihoods",
     "ProductionParams",
@@ -250,6 +252,7 @@ __all__ = [
     "allocate",
     "closed_basins",
     "downslope",
+    "drainage_levels",
     "factor_shares",
     "food_capacity",
     "groundwater_extraction",
@@ -1026,20 +1029,70 @@ def downslope(mesh: Any, z: NDArray[np.float64]) -> NDArray[np.intp]:
     return out
 
 
+@dataclass(frozen=True, eq=False)
+class DrainageLevels:
+    """The nodes of a receiver forest grouped by level: a node's level is one more than
+    the highest level of the nodes draining to it (0 where none do), so every node comes
+    after all of its upslope nodes and no node drains to another of its own level.
+    ``nodes[bounds[l]:bounds[l + 1]]`` are the nodes of level ``l`` (ascending ids).
+
+    The order is valid for any receivers that keep a subset of these drainage links
+    (e.g. some cut to ``-1``): routing along them level by level is exact."""
+
+    nodes: NDArray[np.intp]
+    bounds: NDArray[np.intp]
+
+    @property
+    def n_levels(self) -> int:
+        return len(self.bounds) - 1
+
+    def level(self, k: int) -> NDArray[np.intp]:
+        """The nodes of level ``k``."""
+        return self.nodes[self.bounds[k] : self.bounds[k + 1]]
+
+
+def drainage_levels(receiver: NDArray[np.intp]) -> DrainageLevels:
+    """:class:`DrainageLevels` of ``receiver`` (``-1`` = drains nowhere), found by
+    peeling the nodes nothing drains to (Kahn's order, one numpy step per level).
+    Raises ``ValueError`` if the receivers have a cycle."""
+    rec = np.asarray(receiver, dtype=np.intp)
+    n = len(rec)
+    links = rec >= 0
+    waiting = np.bincount(rec[links], minlength=n)
+    frontier = np.flatnonzero(waiting == 0)
+    parts: list[NDArray[np.intp]] = []
+    while len(frontier):
+        parts.append(frontier)
+        down = rec[frontier]
+        down = down[down >= 0]
+        if not len(down):
+            break
+        hit, count = np.unique(down, return_counts=True)
+        waiting[hit] -= count
+        frontier = hit[waiting[hit] == 0]
+    nodes = np.concatenate(parts) if parts else np.zeros(0, np.intp)
+    if len(nodes) != n:
+        raise ValueError("the receivers have a cycle")
+    bounds = np.cumsum([0] + [len(q) for q in parts]).astype(np.intp)
+    for a in (nodes, bounds):
+        a.setflags(write=False)
+    return DrainageLevels(nodes.astype(np.intp), bounds)
+
+
 def closed_basins(
-    receiver: NDArray[np.intp], order: NDArray[np.intp], area: NDArray[np.float64]
+    receiver: NDArray[np.intp], area: NDArray[np.float64]
 ) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
     """Per node: the terminal node its downslope path ends at (a pit or a node on the
-    domain edge) and, per terminal node, the area draining to it (``area`` summed;
-    ``order`` upslope first, as for :func:`groundwater_extraction`)."""
-    term = np.arange(len(receiver), dtype=np.intp)
-    rec = receiver.tolist()
-    t = term.tolist()
-    for i in order[::-1].tolist():  # downslope first
-        j = rec[i]
-        if j >= 0:
-            t[i] = t[j]
-    term = np.asarray(t, dtype=np.intp)
+    domain edge) and, per terminal node, the area draining to it (``area`` summed).
+    The terminal is found by pointer doubling (``t <- t[t]``, ``log2`` of the longest
+    path steps)."""
+    rec = np.asarray(receiver, dtype=np.intp)
+    term = np.where(rec >= 0, rec, np.arange(len(rec), dtype=np.intp))
+    while True:
+        nxt = term[term]
+        if np.array_equal(nxt, term):
+            break
+        term = nxt
     basin = np.bincount(term, weights=np.asarray(area, dtype=np.float64), minlength=len(term))
     return term, basin
 
@@ -1072,27 +1125,35 @@ def salt_flats(
 def groundwater_extraction(
     recharge: NDArray[np.float64],
     receiver: NDArray[np.intp],
-    order: NDArray[np.intp],
     efficiency: NDArray[np.float64],
     demand: NDArray[np.float64],
+    *,
+    levels: DrainageLevels | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Route ``recharge`` (m³/yr per node) down ``receiver`` in ``order`` (upslope
-    first); at each node extract ``min(efficiency * arriving, demand)``. Returns the
-    arriving water and the extraction per node."""
-    arriving = np.asarray(recharge, dtype=np.float64).copy()
-    rec = receiver.tolist()
-    eff = efficiency.tolist()
-    dem = demand.tolist()
-    arr = arriving.tolist()
-    tk = [0.0] * len(arr)
-    for i in order.tolist():
-        a = arr[i]
-        e = min(eff[i] * a, dem[i])
-        tk[i] = e
+    """Route ``recharge`` (m³/yr per node) down ``receiver``; at each node extract
+    ``min(efficiency * arriving, demand)`` and pass the rest on. Returns the arriving
+    water and the extraction per node.
+
+    The extraction is not linear in the water, so the routing goes by drainage levels
+    (:func:`drainage_levels` of ``receiver``, or ``levels`` of receivers it keeps a
+    subset of): all nodes of a level at once, each level after the ones draining to it
+    (the same sums as node by node in order of descending elevation, up to rounding)."""
+    rec = np.asarray(receiver, dtype=np.intp)
+    lv = drainage_levels(rec) if levels is None else levels
+    arriving = np.array(recharge, dtype=np.float64)
+    eff = np.asarray(efficiency, dtype=np.float64)
+    dem = np.asarray(demand, dtype=np.float64)
+    taken = np.zeros(len(arriving))
+    for k in range(lv.n_levels):
+        i = lv.level(k)
+        a = arriving[i]
+        e = np.minimum(eff[i] * a, dem[i])
+        taken[i] = e
         j = rec[i]
-        if j >= 0:
-            arr[j] += a - e
-    return np.array(arr), np.array(tk)
+        on = j >= 0
+        if on.any():
+            np.add.at(arriving, j[on], (a - e)[on])
+    return arriving, taken
 
 
 def summer_ranges(
@@ -1227,24 +1288,24 @@ class ProductionSystem(System):
         t = ctx.t0 if year is None else float(year)
         return ctx.sample(CROPLAND_FRACTION.name, t), ctx.sample(IRRIGATED_FRACTION.name, t)
 
-    def _terrain(self, ctx: SystemContext) -> tuple[NDArray[np.intp], NDArray[np.intp], Any]:
-        """Receivers, upslope-first order and node slopes of the elevation at ``t0``."""
+    def _terrain(self, ctx: SystemContext) -> tuple[NDArray[np.intp], DrainageLevels, Any]:
+        """Receivers, their drainage levels and node slopes of the elevation at ``t0``."""
         mesh = ctx.mesh
 
-        def make() -> tuple[NDArray[np.intp], NDArray[np.intp], Any]:
+        def make() -> tuple[NDArray[np.intp], DrainageLevels, Any]:
             from eranshahr.mesh.fields import MeshField
             from eranshahr.space.cost import node_slopes
 
             if not ctx.has_layer(ELEVATION.name):
                 n = mesh.n_nodes
-                return np.full(n, -1, np.intp), np.arange(n, dtype=np.intp), np.zeros(n)
+                rec = np.full(n, -1, np.intp)
+                return rec, drainage_levels(rec), np.zeros(n)
             z = np.asarray(ctx.values(ELEVATION.name, ctx.t0), dtype=np.float64)
             rec = downslope(mesh, z)
-            order = np.argsort(-z, kind="stable").astype(np.intp)
-            return rec, order, node_slopes(MeshField(mesh, z))
+            return rec, drainage_levels(rec), node_slopes(MeshField(mesh, z))
 
         elevation = ctx.world.layers.get(ELEVATION.name)
-        out: tuple[NDArray[np.intp], NDArray[np.intp], Any] = cached(
+        out: tuple[NDArray[np.intp], DrainageLevels, Any] = cached(
             mesh, ("terrain", ctx.t0), make, deps=(elevation,)
         )
         return out
@@ -1260,9 +1321,9 @@ class ProductionSystem(System):
             interior[np.asarray(mesh.boundary_nodes, dtype=np.intp)] = False
             if not ctx.has_layer(ELEVATION.name):
                 return np.zeros(n), np.arange(n, dtype=np.intp), np.zeros(n), interior
-            rec, order, _ = self._terrain(ctx)
+            rec, _, _ = self._terrain(ctx)
             z = np.asarray(ctx.values(ELEVATION.name, ctx.t0), dtype=np.float64)
-            term, basin = closed_basins(rec, order, np.asarray(ctx.mass, dtype=np.float64))
+            term, basin = closed_basins(rec, np.asarray(ctx.mass, dtype=np.float64))
             return z, term, basin, interior
 
         elevation = ctx.world.layers.get(ELEVATION.name)
@@ -1447,7 +1508,7 @@ class ProductionSystem(System):
         crops = tech * soil
 
         # salt flats: no pasture, saline groundwater
-        rec, order, slope = self._terrain(ctx)
+        rec, levels, slope = self._terrain(ctx)
         z, term, basin, interior = self._basins(ctx)
         salt = salt_flats(
             z,
@@ -1484,7 +1545,7 @@ class ProductionSystem(System):
             0.0,
         )
         _, diverted = groundwater_extraction(
-            runoff, stream_rec, order, eff_s, duty * (1.0 - iota) * c * mass
+            runoff, stream_rec, eff_s, duty * (1.0 - iota) * c * mass, levels=levels
         )
         chi = np.where(c * mass > 0, diverted / np.maximum(duty * c * mass, 1e-300), 0.0)
         chi = np.clip(chi, 0.0, 1.0 - iota)
@@ -1503,7 +1564,7 @@ class ProductionSystem(System):
             0.0,
         )
         demand = duty * (1.0 - iota - chi) * c * mass
-        _, taken = groundwater_extraction(recharge, rec, order, eff, demand)
+        _, taken = groundwater_extraction(recharge, rec, eff, demand, levels=levels)
         gamma = np.where(c * mass > 0, taken / np.maximum(duty * c * mass, 1e-300), 0.0)
         gamma = np.clip(gamma, 0.0, 1.0 - iota - chi)
 

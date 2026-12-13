@@ -1,0 +1,11 @@
+N = 17886, K = 9, C = 43; stiff nodes per year in the run to 450: max 158, mean 74.8 (block 256)
+1. equivalence (max relative difference per output): food 4.8e-16, ratio 6.1e-16, kf 7.1e-15, granary 1.7e-13, surplus 1.3e-13, shares 2.1e-14, labour 5.0e-16, exports 1.5e-15, population 4.0e-16
+   per year: numpy 64.9 ms, jit 26.5 ms (2.5x); compile 0.94 s
+2. 32 members, one year: 32 jit calls 922 ms, 32 numpy calls ~2075 ms
+   vmap (cond substeps): 1102 ms (34.4 ms/member; compile 0.90 s); member 5 vs numpy 4.3e-16; largest substeps 8, overflow False
+   vmap (while substeps): 549 ms (17.2 ms/member; compile 0.87 s); member 5 vs numpy 4.3e-16; largest substeps 8, overflow False
+3. 50-year rollout: numpy 3.38 s, jit 1.13 s (first 2.0 s); grad 11.04 s (first 14.8 s); total vs numpy 0.0e+00; overflow False
+   total population after 50 years: 9.3623 M
+   d total / d yield_max (0.02): jax.grad 2.711988e+08, FD(h=0.001) 2.711973e+08 (+5.5e-06), FD(h=1e-05) 2.711988e+08 (+7.7e-08)
+   d total / d offtake (0.011): jax.grad 1.154251e+08, FD(h=0.001) 1.154268e+08 (-1.5e-05), FD(h=1e-05) 1.154250e+08 (+6.7e-07)
+   d total / d theta (0.25): jax.grad -9.579631e+06, FD(h=0.001) -9.579464e+06 (-1.7e-05), FD(h=1e-05) -9.579626e+06 (-5.2e-07)

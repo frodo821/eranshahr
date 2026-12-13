@@ -16,12 +16,14 @@ from eranshahr.features.ids import feature_id
 from eranshahr.features.partition import PartitionLayer
 from eranshahr.features.river import RiverLayer
 from eranshahr.layers import FunctionLayer
+from eranshahr.mesh.spec import rectangle_mesh
 from eranshahr.systems import PolitySystem, ProductionParams, ProductionSystem
 from eranshahr.systems.production import (
     NAMES,
     allocate,
     closed_basins,
     downslope,
+    drainage_levels,
     groundwater_extraction,
     miami_npp,
     output,
@@ -227,16 +229,66 @@ def test_groundwater_routing_down_a_chain() -> None:
     """Three nodes in a row draining 0 -> 1 -> 2: half the passing water is taken at
     each, unless the demand is smaller; what is not taken flows on."""
     rec = np.array([1, 2, -1])
-    order = np.array([0, 1, 2])
     arriving, taken = groundwater_extraction(
-        np.array([10.0, 0.0, 0.0]), rec, order, np.full(3, 0.5), np.full(3, 1e9)
+        np.array([10.0, 0.0, 0.0]), rec, np.full(3, 0.5), np.full(3, 1e9)
     )
     np.testing.assert_allclose(taken, [5.0, 2.5, 1.25])
     np.testing.assert_allclose(arriving, [10.0, 5.0, 2.5])
     _, taken = groundwater_extraction(
-        np.array([10.0, 0.0, 0.0]), rec, order, np.array([0.0, 0.5, 0.5]), np.array([0, 1.0, 9])
+        np.array([10.0, 0.0, 0.0]), rec, np.array([0.0, 0.5, 0.5]), np.array([0, 1.0, 9])
     )
     np.testing.assert_allclose(taken, [0.0, 1.0, 4.5])  # the mountain only recharges
+
+
+def routed_node_by_node(
+    recharge: Any, receiver: Any, order: Any, efficiency: Any, demand: Any
+) -> tuple[Any, Any]:
+    """The reference: one node at a time in ``order`` (upslope first)."""
+    arr = np.array(recharge, dtype=float)
+    taken = np.zeros(len(arr))
+    for i in order:
+        taken[i] = min(efficiency[i] * arr[i], demand[i])
+        if receiver[i] >= 0:
+            arr[receiver[i]] += arr[i] - taken[i]
+    return arr, taken
+
+
+def test_routing_by_levels_matches_node_by_node() -> None:
+    """On a rough terrain (many pits, long paths) the level-by-level routing gives the
+    node-by-node sums to 1e-12, also with links cut (the rivers take the streams); each
+    level drains only to later ones; the basins are those of the node-by-node walk."""
+    rng = np.random.default_rng(3)
+    mesh = rectangle_mesh((0.0, 0.0, 100_000.0, 50_000.0), 60, 30)
+    x, y = mesh.nodes.T
+    z = 3000.0 - 0.02 * x + 300.0 * np.sin(y / 7e3) + rng.normal(0.0, 30.0, mesh.n_nodes)
+    rec = downslope(mesh, z)
+    order = np.argsort(-z, kind="stable")
+    levels = drainage_levels(rec)
+    assert levels.n_levels > 20
+    assert sorted(levels.nodes.tolist()) == list(range(mesh.n_nodes))
+    where = np.empty(mesh.n_nodes, dtype=int)
+    for k in range(levels.n_levels):
+        where[levels.level(k)] = k
+    assert np.all(where[rec[rec >= 0]] > where[rec >= 0])
+    n = mesh.n_nodes
+    recharge = rng.uniform(0.0, 5.0, n)
+    eff = np.where(rng.random(n) < 0.5, rng.uniform(0.0, 0.6, n), 0.0)
+    demand = rng.uniform(0.0, 3.0, n)
+    cut = np.where(rng.random(n) < 0.1, -1, rec)
+    for r, lv in ((rec, levels), (cut, levels), (cut, None)):
+        want = routed_node_by_node(recharge, r, order, eff, demand)
+        got = groundwater_extraction(recharge, r, eff, demand, levels=lv)
+        for g, w in zip(got, want, strict=True):
+            np.testing.assert_allclose(g, w, rtol=1e-12, atol=0.0)
+    term, basin = closed_basins(rec, np.ones(n))
+    walk = np.arange(n)
+    for i in order[::-1]:
+        if rec[i] >= 0:
+            walk[i] = walk[rec[i]]
+    np.testing.assert_array_equal(term, walk)
+    assert basin.sum() == n
+    with pytest.raises(ValueError, match="cycle"):
+        drainage_levels(np.array([1, 0, -1]))
 
 
 def test_closed_basins_and_salt_flats() -> None:
@@ -244,8 +296,7 @@ def test_closed_basins_and_salt_flats() -> None:
     is the area of 0, 1, 2; nodes within the relief above an arid interior sink on land
     are salt flats, and nothing is where the sink is wet, small, at sea or on the edge."""
     rec = np.array([1, 2, -1, -1])
-    order = np.array([0, 1, 2, 3])  # upslope first
-    term, basin = closed_basins(rec, order, np.array([1.0, 2.0, 4.0, 8.0]))
+    term, basin = closed_basins(rec, np.array([1.0, 2.0, 4.0, 8.0]))
     np.testing.assert_array_equal(term, [2, 2, 2, 3])
     np.testing.assert_allclose(basin, [0.0, 0.0, 7.0, 8.0])
     z = np.array([300.0, 240.0, 200.0, 100.0])
