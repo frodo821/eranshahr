@@ -88,7 +88,8 @@ def test_the_drought_acts_from_500_in_mesopotamia(runs: dict[str, object]) -> No
     assert np.sum(diff) == pytest.approx(total_at(drought, 530.0) - total_at(base, 530.0), rel=1e-6)
     cited = drought.log.because_of("mesopotamian_drought")
     assert cited
-    assert all(500.0 <= e.t < 531.0 for e in cited if e.kind == "famine")
+    # the drought's years and the year after (its labour shares were set in 530)
+    assert all(500.0 <= e.t < 532.0 for e in cited if e.kind == "famine")
 
 
 def test_no_boats_through_the_karakum(runs: dict[str, object]) -> None:

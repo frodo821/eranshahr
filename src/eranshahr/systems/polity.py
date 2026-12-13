@@ -102,8 +102,9 @@ class PolitySystem(System):
             return {}
         return cached(  # type: ignore[no-any-return]
             cities,
-            ("primary_face", id(layer)),
+            ("primary_face",),
             lambda: {f: cities.primary_face(f, layer) for f in cities.ids},  # type: ignore[attr-defined]
+            deps=(layer,),
         )
 
     def _slopes(self, ctx: SystemContext) -> NDArray[np.float64]:
@@ -117,11 +118,12 @@ class PolitySystem(System):
         layer = ctx.world.layers.get(ELEVATION.name)
         return cached(  # type: ignore[no-any-return]
             ctx.mesh,
-            ("slopes", id(layer), ctx.t0),
+            ("slopes", ctx.t0),
             lambda: np.asarray(
                 node_slopes(MeshField(ctx.mesh, ctx.values(ELEVATION.name, ctx.t0))),
                 dtype=np.float64,
             ),
+            deps=(layer,),
         )
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
@@ -211,7 +213,7 @@ class WarSystem(System):
             out.setflags(write=False)
             return out
 
-        return war.intensity * cached(layer, ("war", war.sides, war.width, id(ctx.mesh)), make)  # type: ignore[no-any-return]
+        return war.intensity * cached(layer, ("war", war.sides, war.width), make, deps=(ctx.mesh,))  # type: ignore[no-any-return]
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         active = [w for w in self.params.wars if w.active(ctx.t)]

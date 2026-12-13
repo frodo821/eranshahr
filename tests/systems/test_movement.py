@@ -135,7 +135,7 @@ def test_local_exchange_system_conserves_population() -> None:
     sim = run(
         w,
         [LocalExchange(LocalExchangeParams(mobility=1e8), after=())],
-        {"population": pop, "carrying_capacity": K},
+        {"population": pop, "food_capacity": K},
         years=5.0,
     )
     new = sim.state["population"].value
@@ -154,7 +154,7 @@ def test_migration_conserves_population_and_follows_room_and_cost() -> None:
     sim = run(
         w,
         [Migration(params, after=())],
-        {"population": pop, "carrying_capacity": k, "food_ratio": phi},
+        {"population": pop, "food_capacity": k, "food_ratio": phi},
     )
     new = sim.state["population"].value
     assert new.sum() == pytest.approx(pop.sum(), rel=1e-12)
@@ -198,7 +198,7 @@ def test_a_movement_cost_intervention_reaches_the_graph_from_its_time() -> None:
         return run(
             w,
             [GraphProbe(LocalExchangeParams(mobility=1e7), after=())],
-            {"population": west_half(), "carrying_capacity": K},
+            {"population": west_half(), "food_capacity": K},
             years=4.0,
             interventions=interventions,
         )

@@ -20,7 +20,8 @@ war system (same year: it runs first):
    with ``b0 = d0``: the population is stationary when food per person is the need
    (``φ = 1``), grows above it (faster up to ``φ_sat``) and shrinks below it. The
    population therefore tends to the subsistence population ``K*`` that production
-   reports (``carrying_capacity``), which is not an input here.
+   reports (``carrying_capacity``), which is not an input here (a famine event cites
+   ``population / food_capacity`` over the famine nodes).
 
 During the first ``spin_up`` years (a scenario option) there are no famine deaths and
 births equal deaths: exchange and migration relax the initial population map toward
@@ -54,13 +55,14 @@ from eranshahr.features.ids import FeatureId
 from eranshahr.layers.names import IRRIGATION_SUPPLY, LAND_FRACTION, PRECIPITATION, TEMPERATURE
 from eranshahr.state.variables import NodalProvenance, assumptions, with_assumptions_of
 from eranshahr.systems.common import (
-    CARRYING_CAPACITY,
     FAMINE_THRESHOLD,
+    FOOD_CAPACITY,
     FOOD_RATIO,
     HARVEST,
     POLITIES,
     POPULATION,
     WAR_PRESSURE,
+    cached,
     membership,
     regions,
 )
@@ -146,10 +148,9 @@ class DemographySystem(System):
         self.params = params or DemographyParams()
         self.name = name
         self.inputs = (FOOD_RATIO, HARVEST)
-        self.optional = (CARRYING_CAPACITY, WAR_PRESSURE)
+        self.optional = (FOOD_CAPACITY, WAR_PRESSURE)
         self.outputs = (POPULATION,)
         self.step = 1.0
-        self._masks: dict[tuple[str, int], NDArray[np.bool_]] = {}
 
     def _shock_mask(self, ctx: SystemContext, shock: MortalityShock) -> NDArray[np.bool_]:
         def make() -> NDArray[np.bool_]:
@@ -169,10 +170,11 @@ class DemographySystem(System):
                 mask &= sel
             return mask
 
-        key = (shock.name, id(ctx.mesh))
-        if key not in self._masks:
-            self._masks[key] = make()
-        return self._masks[key]
+        polities = ctx.world.features.get(self.params.polities) if shock.polities else None
+        out: NDArray[np.bool_] = cached(
+            self, ("shock_mask", shock.name), make, deps=(ctx.mesh, polities)
+        )
+        return out
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
@@ -180,8 +182,8 @@ class DemographySystem(System):
         pop_var = ctx.state.var(POPULATION)
         pop = np.asarray(pop_var.value, dtype=np.float64)
         k = (
-            np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
-            if CARRYING_CAPACITY in ctx.state
+            np.asarray(ctx.state[FOOD_CAPACITY], dtype=np.float64)
+            if FOOD_CAPACITY in ctx.state
             else np.zeros_like(pop)
         )
         phi = np.asarray(ctx.state[FOOD_RATIO], dtype=np.float64)
@@ -274,8 +276,22 @@ class DemographySystem(System):
         harvest: Harvest,
     ) -> None:
         w = pop[nodes]
+        # the assumptions behind the food (this year's inputs and the labour shares
+        # shaped in earlier years, e.g. fields abandoned in a drought that has ended)
+        fr = ctx.state.var(FOOD_RATIO).provenance
+        behind = (
+            tuple(h for h in fr.distinct(nodes) if assumptions(h))
+            if isinstance(fr, NodalProvenance)
+            else ()
+        )
         causes: list[Cause] = [
-            cause_of("food_ratio", phi[nodes], w, detail="food / need, population-weighted"),
+            cause_of(
+                "food_ratio",
+                phi[nodes],
+                w,
+                detail="food / need, population-weighted",
+                provenance=behind,
+            ),
             cause_of(
                 "harvest_factor", harvest.harvest_factor[nodes], w, detail="this year's weather"
             ),

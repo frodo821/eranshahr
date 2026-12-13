@@ -32,7 +32,7 @@ def fixed_inputs(n: int, k: float, phi: float, war: float | None = None) -> dict
 
     ones = np.ones(n)
     out: dict[str, object] = {
-        "carrying_capacity": np.full(n, k),
+        "food_capacity": np.full(n, k),
         "food_ratio": np.full(n, phi),
         "harvest": Harvest(ones, ones, 0 * ones, ones, {}),
     }
@@ -169,7 +169,9 @@ def test_the_event_log_explains_a_famine() -> None:
     )
     famines = sim.log.query(kind="famine")
     assert famines
-    assert all(5.0 <= e.t < 7.0 for e in famines)
+    # the drought (5-7) leaves the dry fields abandoned (no rain-fed potential below
+    # P_min): the year the rain returns they are being sown again, and still short
+    assert {e.t for e in famines} == {5.0, 6.0, 7.0}
     assert set(sim.log.because_of("great_drought")) == set(famines)
     text = sim.log.why(famines[0])
     assert "food_ratio" in text

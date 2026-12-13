@@ -228,14 +228,22 @@ def load_systems(systems: Iterable[System | str]) -> tuple[System, ...]:
 def realize_params[T](params: T, streams: RngStreams, prefix: str) -> T:
     """A copy of the dataclass ``params`` with every :class:`Uncertain` field drawn from
     its own stream ``("param", f"{prefix}.{field}")`` (so adding a parameter never shifts
-    another's draw). Other fields are kept."""
+    another's draw), and every uncertain element of a tuple field from the stream
+    ``f"{prefix}.{field}[{i}]"``. Other fields are kept."""
     if not dataclasses.is_dataclass(params) or isinstance(params, type):
         raise TypeError("realize_params needs a dataclass instance")
-    changes: dict[str, float] = {}
+    changes: dict[str, Any] = {}
     for f in dataclasses.fields(params):
         value = getattr(params, f.name)
         if isinstance(value, Uncertain):
             changes[f.name] = realize(value, streams.stream("param", f"{prefix}.{f.name}"))
+        elif isinstance(value, tuple) and any(isinstance(v, Uncertain) for v in value):
+            changes[f.name] = tuple(
+                realize(v, streams.stream("param", f"{prefix}.{f.name}[{i}]"))
+                if isinstance(v, Uncertain)
+                else v
+                for i, v in enumerate(value)
+            )
     return dataclasses.replace(params, **changes) if changes else params
 
 

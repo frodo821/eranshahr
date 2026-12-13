@@ -198,6 +198,29 @@ def region_of_nodes(area: Any) -> np.ndarray:
     return out
 
 
+SAWAD = "Sawad (central)"
+TRACK_YEARS = tuple(float(y) for y in range(490, 561))
+"""Years whose labour by livelihood in the Sawad is tracked (the drought is 500-530)."""
+
+
+def track_labour(sim: Simulation, nodes: np.ndarray, years: tuple[float, ...]) -> dict[float, Any]:
+    """Farm labour by livelihood (persons, ``NAMES`` order) over ``nodes`` in each of
+    ``years``, stepping the run to just after each (the run continues from there)."""
+    out: dict[float, Any] = {}
+    for t in years:
+        if t >= sim.t1:
+            break
+        sim.run(until=t + 0.5)
+        live = sim.state["livelihoods"].value
+        out[t] = np.asarray(live.labour, dtype=np.float64)[:, nodes].sum(axis=1)
+    return out
+
+
+def live_names(sim: Simulation) -> tuple[str, ...]:
+    """The livelihood names (from the state, as the public API exposes them)."""
+    return tuple(sim.state["livelihoods"].value.names)
+
+
 def _register(registry: Any, cmap: Any) -> str:
     if cmap.name not in registry:
         registry.register(cmap)
@@ -242,11 +265,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sims: dict[str, Simulation] = {}
     timing: dict[str, float] = {}
+    region = region_of_nodes(area)
+    sawad = np.flatnonzero(region == SAWAD)
+    tracked: dict[str, dict[float, np.ndarray]] = {}
     for name, cls in (("baseline", Baseline), ("drought", Drought)):
         t = time.perf_counter()
         sim = simulate(
             area, cls, seed=args.seed, t1=args.t1, places=gazetteer, snapshot_times=snaps
         )
+        tracked[name] = track_labour(sim, sawad, TRACK_YEARS)
         sim.run()
         timing[name] = time.perf_counter() - t
         sim.write(runs / name)
@@ -329,6 +356,66 @@ def main(argv: list[str] | None = None) -> int:
             f"  {name:<9} route usage 500-529 (t km/yr): "
             + ", ".join(f"{k} {v / 1e3:.0f}" for k, v in sorted(usage_by_label(u, sg).items()))
         )
+
+    # -- P4.5: gradual transitions between livelihoods ---------------------------------
+    print("\nlabour shares by livelihood in the Sawad (%; drought 500-530):")
+    names = list(live_names(base))
+    print(f"  {'year':>6} {'run':<9} " + " ".join(f"{n[:6]:>6}" for n in names))
+    for yr in (
+        490.0,
+        499.0,
+        500.0,
+        501.0,
+        503.0,
+        505.0,
+        510.0,
+        520.0,
+        529.0,
+        530.0,
+        531.0,
+        533.0,
+        535.0,
+        540.0,
+        550.0,
+        560.0,
+    ):
+        for name in ("baseline", "drought"):
+            lab_k = tracked[name].get(yr)
+            if lab_k is None:
+                continue
+            share_k = lab_k / max(float(lab_k.sum()), 1e-300)
+            print(f"  {label(yr):>6} {name:<9} " + " ".join(f"{100 * v:6.1f}" for v in share_k))
+    print("labour shares by livelihood, whole domain (%; baseline):")
+    print(f"  {'year':>6} " + " ".join(f"{n[:6]:>6}" for n in names))
+    for r in base.recorder.rows("production"):
+        if float(r["t"]) in CENTURIES:
+            lab_k = np.array([float(r[f"labour_{n}"]) for n in names])
+            share_k = lab_k / max(float(lab_k.sum()), 1e-300)
+            print(f"  {label(float(r['t'])):>6} " + " ".join(f"{100 * v:6.1f}" for v in share_k))
+    for name, sim in sims.items():
+        rows_p = sim.recorder.rows("production")
+        computed = [float(r["t"]) for r in rows_p if float(r["land_computed"]) > 0]
+        subs = [float(r["transition_substeps"]) for r in rows_p]
+        print(
+            f"  {name}: land potential computed {len(computed)} times in {len(rows_p)} years;"
+            f" transition substeps max {max(subs):.0f}, mean {np.mean(subs):.2f}"
+        )
+    print("movement (century means of local exchange net moved and migrants, k/yr):")
+    for name, sim in sims.items():
+        cells = []
+        for t0c in CENTURIES[:-1]:
+            ex = [
+                float(r["net_moved"])
+                for r in sim.recorder.rows("local_exchange")
+                if t0c <= float(r["t"]) < t0c + 100
+            ]
+            mi = [
+                float(r["migrants"])
+                for r in sim.recorder.rows("migration")
+                if t0c <= float(r["t"]) < t0c + 100
+            ]
+            cells.append(f"{label(t0c)} {np.mean(ex) / 1e3:.1f}/{np.mean(mi) / 1e3:.1f}")
+        print(f"  {name:<9} " + ", ".join(cells))
 
     # -- the food balance ----------------------------------------------------------------
     rows = base.recorder.rows("production")
@@ -594,6 +681,24 @@ def main(argv: list[str] | None = None) -> int:
     ax.set_title("Total population of the study area")
     fig.tight_layout()
     save(fig, "p4_population_trajectory")
+
+    # the Sawad's labour by livelihood through the drought (P4.5)
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    for name, style in (("baseline", ":"), ("drought", "-")):
+        years = sorted(tracked[name])
+        lab_k = np.array([tracked[name][y] for y in years])
+        share_k = lab_k / np.maximum(lab_k.sum(axis=1, keepdims=True), 1e-300)
+        for k, n in enumerate(names):
+            if share_k[:, k].max() < 0.02:
+                continue
+            ax.plot(years, 100 * share_k[:, k], style, color=f"C{k}", label=f"{n} ({name})")
+    ax.axvspan(500, 530, color="0.9")
+    ax.set_xlabel("year CE")
+    ax.set_ylabel("share of farm labour (%)")
+    ax.set_title("Sawad: labour by livelihood, drought 500-530 (shaded)")
+    ax.legend(fontsize=7, ncol=2)
+    fig.tight_layout()
+    save(fig, "p45_sawad_labour_shares")
 
     # -- P4.2: livelihoods and the subsistence population against HYDE ----------------
     t = time.perf_counter()

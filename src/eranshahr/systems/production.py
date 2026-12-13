@@ -108,12 +108,28 @@ land) yields fish landed there: ``y_fish`` on the shelf (depth up to ``d_shelf``
 ``deep_ratio`` of that beyond, times the layer ``fish_productivity``; rivers yield
 ``y_river`` per m² of channel.
 
-**Allocation of labour.** ``H`` is shared so that the marginal products
+**Allocation of labour.** The equilibrium shares ``H`` so that the marginal products
 ``MP_k = (1 - a_k) Y_k / H_k = (1 - a_k) q_k (H°_k / H_k)^a_k`` are equal (the
 output-maximising allocation, as households move to the better-paying livelihood): for a
 common ``w``, ``H_k(w) = H°_k ((1 - a_k) q_k / w)^(1/a_k)``, and ``Σ_k H_k(w) = H`` is
 solved by bisection on ``log w`` (:func:`allocate`). ``w`` is the marginal product of
 labour, a wage. A scenario may fix the shares instead (``labour_shares``).
+
+**Transitions between livelihoods** (P4.5). Labour does not jump to the equilibrium:
+the shares ``s_k`` of the farm labour (state ``labour_shares``, ``(N, K)``) move each
+year toward the livelihoods with higher marginal products (:func:`labour_transition`)::
+
+    ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j s_k) + ε (m_k - s_k)
+
+with labour's factor shares ``σ_k = s_k MP_k / w̄ = (1 - a_k) Y_k / Σ_j (1 - a_j) Y_j``
+(``w̄ = Σ s_k MP_k``), ``ρ_jk = 1 / T`` of the livelihood the flow goes to (its
+``transition_years``: canals, qanats and palms take years, rain-fed fields one or two),
+``ε`` the ``entry_rate`` and ``m_k = H°_k / Σ H°``. With one rate this is the replicator
+equation ``ds_k/dt = r s_k (MP_k - w̄) / w̄``; the flows are antisymmetric, so ``Σ s_k =
+1``, and without entry the stationary point is :func:`allocate`'s. A year's output uses
+the shares at its start (at the first run, the equilibrium); a livelihood the land no
+longer has releases its share at once. ``transition_years=None`` reallocates to the
+equilibrium every year (before P4.5).
 
 **Seed, fodder and losses.** ``Λ_k`` is the gross harvest potential. Of an average
 gross harvest a share ``1/r_k`` is seed (``r_k`` the yield/seed ratio), ``f_k`` feeds
@@ -144,16 +160,30 @@ lost: ``ε G = seed + fodder + losses + F + to the state + ΔS + spoiled + X - I
 I`` in total), and the polity splits what it gets into its soldiers' grain and exports.
 A broken or dearer route cuts a city's imports and starves it.
 
-**Subsistence population** (the carrying capacity, a diagnostic): the population ``K*``
-at which food per person is exactly ``need`` in an average year (``ε = 1``), with this
-year's town room and imports and the labour allocated as above (or the fixed labour
-shares, if given): ``(1 - θ) Y(H) + min(θ Y(H), need (P - H)) + I = need P`` with ``P``
-the people of labour ``H``. Townsfolk at a node count only up to its room, so land
+**Food capacity** (``food_capacity``, every year; the pressure ``P / K_f`` of local
+exchange and migration): the population whose food per person would be the need in an
+average year with the current labour shares, by three Newton steps in ``log P`` from the
+population (:func:`food_capacity`).
+
+**Subsistence population** (the carrying capacity, a diagnostic at ``t0`` and every
+``capacity_interval`` years): the population ``K*`` at which food per person is exactly
+``need`` in an average year (``ε = 1``), with this year's town room and imports and the
+labour at the equilibrium allocation (or the fixed labour shares, if given):
+``(1 - θ) Y(H) + min(θ Y(H), need (P - H)) + I = need P`` with ``P`` the people of
+labour ``H``. Townsfolk at a node count only up to its room, so land
 potential where extra people would not farm is not counted; a node with no land feeds
 only what it imports (``K* = I / need``). Bisection in the wage (equal marginal
 products) or in ``H`` (fixed shares).
 
-Outputs (state): ``carrying_capacity`` (``K*``), ``food``, ``food_ratio``, ``surplus``
+**The land potential** is recomputed only when its inputs have changed: the
+precipitation or temperature by more than ``land_change``
+(:meth:`ProductionSystem.land_drift`), any other input at all; otherwise the last
+computation is used with this year's samples.
+
+Outputs (state): ``carrying_capacity`` (``K*``, when computed), ``food_capacity``,
+``labour_shares`` (with the provenance of the year that set them, which the next
+year's food inherits), ``food``,
+``food_ratio``, ``surplus``
 (nodal, with the assumption sources of the layers behind them), ``livelihoods`` (a
 :class:`Livelihoods`) and ``harvest`` (a :class:`Harvest`, for explaining famines);
 ``granary`` (the stock, kg); tables ``production`` (totals: output and labour by
@@ -196,13 +226,16 @@ from eranshahr.systems.common import (
     CARRYING_CAPACITY,
     FAMINE_THRESHOLD,
     FOOD,
+    FOOD_CAPACITY,
     FOOD_RATIO,
     GRANARY,
     HARVEST,
+    LABOUR_SHARES,
     LIVELIHOODS,
     POLITIES,
     POPULATION,
     SURPLUS,
+    Pin,
     cached,
     membership,
 )
@@ -217,7 +250,10 @@ __all__ = [
     "allocate",
     "closed_basins",
     "downslope",
+    "factor_shares",
+    "food_capacity",
     "groundwater_extraction",
+    "labour_transition",
     "miami_npp",
     "output",
     "people_of_labour",
@@ -309,7 +345,26 @@ class ProductionParams:
     """``σ_nf``: share of the rural population not working the land or herds."""
     labour_shares: tuple[float, ...] | None = None
     """Fixed shares of farm labour per livelihood (``NAMES`` order, renormalised over
-    the livelihoods a node has); ``None``: equal marginal products."""
+    the livelihoods a node has); ``None``: the shares move toward equal marginal
+    products (``transition_years``)."""
+    transition_years: tuple[Param, ...] | None = (2.0, 10.0, 8.0, 15.0, 4.0, 8.0, 5.0, 5.0, 2.0)
+    """``T_k`` (years, ``NAMES`` order): how long it takes to take up livelihood ``k``
+    (break and sow dry fields; dig the distributaries and level the fields; build weirs
+    and terraces; dig a qanat; level paddies; wait for palms to bear; breed the herds;
+    get boats and nets); labour moves toward ``k`` at the rate ``1 / T_k``. ``None``:
+    labour is reallocated to equal marginal products every year (before P4.5)."""
+    entry_rate: Param = 0.001
+    """``ε`` (per year): labour trying livelihoods in proportion to their reference labour,
+    so that a livelihood with no labour (newly irrigated or uncovered land) can start."""
+    capacity_interval: float | None = 50.0
+    """Years between computations of the subsistence population ``K*`` (a diagnostic,
+    written to ``carrying_capacity``; at ``t0`` and every ``capacity_interval`` years
+    after); ``None``: only at ``t0``; 0: every year."""
+    land_change: float | None = 0.02
+    """Recompute the land potential when the precipitation or temperature has changed by
+    more than this share of the narrowest ramp they enter (``max |ΔP| / 150 mm``,
+    ``|ΔT| / 3 °C`` over the nodes), or any other input at all, since it was last
+    computed; ``None``: every year."""
     # groundwater
     recharge_coefficient: Param = 0.1
     """``ρ``: share of precipitation above ``P_r`` recharging aquifers."""
@@ -408,6 +463,12 @@ class ProductionParams:
     """Feature layer giving ``tech`` (ignored if absent)."""
 
 
+LAND_PRECIP_SCALE: Final = 150.0
+"""mm/yr: the precipitation scale of :meth:`ProductionSystem.land_drift`."""
+LAND_TEMP_SCALE: Final = 3.0
+"""°C: the temperature scale of :meth:`ProductionSystem.land_drift`."""
+
+
 @dataclass(frozen=True, eq=False)
 class Harvest:
     """The drivers of one year's harvest at every node: factor arrays (``(N,)``) and
@@ -427,10 +488,12 @@ class Livelihoods:
     """Livelihoods at every node (``(K, N)`` arrays, ``K = len(names)``): net land
     potential ``potential`` (``nu Λ``, kg/yr: net of seed, fodder and losses), reference
     labour ``reference`` (``H°``, persons), ``alpha`` (``(K,)``), ``labour`` (``H_k``,
-    persons) and average-year net ``output`` (``Y_k``, kg/yr); per node the marginal
-    product ``wage`` (kg per person a year), ``urban`` and rural ``nonfarm`` persons,
-    the subsistence population ``capacity`` (``K*``), ``exports`` and ``imports``
-    (kg/yr); ``city_imports`` (kg/yr) per city."""
+    persons) and average-year net ``output`` (``Y_k``, kg/yr); per node the
+    labour-weighted marginal product ``wage`` (kg per person a year; the common one at
+    equal marginal products), ``urban`` and rural ``nonfarm`` persons, the subsistence
+    population ``capacity`` (``K*``, as last computed: see ``capacity_interval``),
+    ``exports`` and ``imports`` (kg/yr); ``city_imports`` (kg/yr) per city and the
+    ``food_capacity`` (``K_f``, persons) per node."""
 
     names: tuple[str, ...]
     potential: NDArray[np.float64]
@@ -445,6 +508,7 @@ class Livelihoods:
     exports: NDArray[np.float64]
     imports: NDArray[np.float64]
     city_imports: Mapping[Any, float] = field(default_factory=dict)
+    food_capacity: NDArray[np.float64] | None = None
 
     def index(self, name: str) -> int:
         return self.names.index(name)
@@ -594,6 +658,244 @@ def allocate(
     tot = pairs.per_node(h)
     scale = np.where(run & (tot > 0), h_tot / np.where(tot > 0, tot, 1.0), 0.0)
     return pairs.unflatten(h * scale[pairs.node], shape), np.where(run, np.exp(mid), 0.0)
+
+
+def factor_shares(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    shares: NDArray[np.float64],
+    labour: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Labour's factor shares ``σ_k = (1 - a_k) Y_k / Σ_j (1 - a_j) Y_j = s_k MP_k / w̄``
+    (``(K, N)``) at the labour shares ``shares`` (``(K, N)``) of the farm labour
+    ``labour`` (``(N,)``); 0 at a node without output. ``σ = s`` where the marginal
+    products are equal."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    a = np.asarray(alpha, dtype=np.float64)[:, None]
+    s = np.asarray(shares, dtype=np.float64)
+    h = np.asarray(labour, dtype=np.float64)[None, :]
+    ok = (lam > 0) & (ref > 0) & (s > 0) & (h > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log_g = np.where(
+            ok,
+            np.log(np.where(ok, (1.0 - a) * lam, 1.0))
+            + (1.0 - a) * np.log(np.where(ok, s * h / np.where(ok, ref, 1.0), 1.0)),
+            -np.inf,
+        )
+    top = log_g.max(axis=0)
+    g = np.where(ok, np.exp(log_g - np.where(np.isfinite(top), top, 0.0)[None, :]), 0.0)
+    tot = g.sum(axis=0)
+    out: NDArray[np.float64] = np.where(tot > 0, g / np.where(tot > 0, tot, 1.0), 0.0)
+    return out
+
+
+TRANSITION_CFL: Final = 0.75
+"""Largest ``h λ`` of a substep of :func:`labour_transition` (``λ`` the node's stiffness;
+``h (r_max + ε) <= 1`` keeps the shares non-negative, three quarters of it for accuracy,
+see ``docs/p4-engine.md`` §3.1)."""
+TRANSITION_SHARE_TOL: Final = 1e-3
+"""Shares below this count as this in the stiffness of :func:`labour_transition`: a
+livelihood whose factor share is smaller than it does not force small substeps (its
+share is accurate to about this; the shares stay non-negative regardless)."""
+TRANSITION_MAX_SUBSTEPS: Final = 64
+"""Most substeps of a node in one call of :func:`labour_transition`."""
+
+
+def labour_transition(
+    shares: NDArray[np.float64],
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    labour: NDArray[np.float64],
+    rates: Any,
+    entry: float,
+    dt: float,
+    *,
+    min_labour: float = 1.0,
+) -> tuple[NDArray[np.float64], int]:
+    """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
+    higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
+    s_k) + ε (m_k - s_k)`` with ``σ`` the :func:`factor_shares`, ``ρ_jk`` the rate
+    ``rates`` (``(K,)``, per year) of the livelihood the flow goes to, ``m_k = H°_k /
+    Σ H°`` and ``ε = entry``. Livelihoods a node does not have (no land or reference
+    labour) get share 0 and the rest is renormalised; a node whose shares were all on
+    such livelihoods starts from ``m``. The labour is floored at ``min_labour`` so that
+    empty nodes have shares too.
+
+    Integrated by the three-stage strong-stability-preserving Runge-Kutta scheme (each
+    stage a convex combination of forward Euler steps, which keep the shares
+    non-negative and summing to 1 while ``h (r_max + ε) <= 1``). A node's substep ``h``
+    keeps ``h λ <=`` :data:`TRANSITION_CFL` with the stiffness ``λ = r_max max(1,
+    max_k σ_k / (s_k + δ))`` at the start (a livelihood far below its equilibrium share grows
+    fast; ``δ`` = :data:`TRANSITION_SHARE_TOL`) and ``h (r_max + ε) <= 1``, in a power
+    of two of substeps up to :data:`TRANSITION_MAX_SUBSTEPS` (the nodes needing more than
+    one all take the largest such count). Returns the new shares and
+    the largest number of substeps any node took (0 if ``dt`` or the rates are 0)."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    a_k = np.asarray(alpha, dtype=np.float64)
+    r = np.asarray(rates, dtype=np.float64)
+    k_n = lam.shape[0]
+    if r.shape != (k_n,) or np.any(r < 0) or entry < 0:
+        raise ValueError(f"need {k_n} non-negative rates and entry, got {r}, {entry}")
+    avail = (lam > 0) & (ref > 0)
+    w_ref = np.where(avail, ref, 0.0)
+    tot_ref = w_ref.sum(axis=0)
+    m = np.where(tot_ref > 0, w_ref / np.where(tot_ref > 0, tot_ref, 1.0), 0.0)
+    s = np.where(avail, np.clip(np.asarray(shares, dtype=np.float64), 0.0, None), 0.0)
+    tot = s.sum(axis=0)
+    s = np.where(tot > 0, s / np.where(tot > 0, tot, 1.0), m)
+    h = np.maximum(np.asarray(labour, dtype=np.float64), min_labour)
+    rate = (float(r.max()) if k_n else 0.0) + entry
+    if rate <= 0 or dt <= 0:
+        return s, 0
+    sig = factor_shares(lam, ref, a_k, s, h)
+    # stiffness: a livelihood grows faster the farther below its equilibrium share it
+    # is; the substep also keeps h (r_max + ε) <= 1 (positivity)
+    stiff = r.max(initial=0.0) * np.maximum(1.0, sig / (s + TRANSITION_SHARE_TOL)).max(
+        axis=0, initial=0.0
+    )
+    need = np.maximum(dt * stiff / TRANSITION_CFL, dt * rate)
+    n_sub = 2 ** np.ceil(np.log2(np.maximum(need, 1.0) - 1e-9)).clip(0, None).astype(np.int64)
+    n_sub = np.minimum(n_sub, TRANSITION_MAX_SUBSTEPS)
+    r_row = r[None, :]
+    b_row = (1.0 - a_k)[None, :]
+    out = s.copy()
+    # only nodes with two or more livelihoods move (one livelihood keeps share 1); two
+    # groups: the nodes needing one substep, and the rest at the largest count among
+    # them (few nodes: fewer, larger array operations). Rows are nodes (contiguous
+    # sorts and sums per node)
+    moving = avail.sum(axis=0) >= 2
+    groups = [(1, np.flatnonzero(moving & (n_sub == 1)))]
+    stiff_nodes = np.flatnonzero(moving & (n_sub > 1))
+    if len(stiff_nodes):
+        groups.append((int(n_sub[stiff_nodes].max()), stiff_nodes))
+    for n, sel in groups:
+        if not len(sel):
+            continue
+        m_s = np.ascontiguousarray(m[:, sel].T)
+        ok = np.ascontiguousarray(avail[:, sel].T)
+        # log((1 - a) Y_k) = c_k + (1 - a_k) log s_k (factor_shares with the constant
+        # part taken out of the substeps)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c = np.where(
+                ok,
+                np.log(np.where(ok, b_row * lam[:, sel].T, 1.0))
+                + b_row
+                * np.log(np.where(ok, h[sel][:, None] / np.where(ok, ref[:, sel].T, 1.0), 1.0)),
+                0.0,
+            )
+        rates_n = np.broadcast_to(r_row, ok.shape)
+
+        def rhs(x: NDArray[np.float64]) -> NDArray[np.float64]:
+            # Σ_j ρ_jk (σ_k s_j - σ_j s_k) in O(K) per node: with the livelihoods in
+            # order of MP / w̄ = σ / s, the flows into k come from the lower ones at
+            # k's rate, those out of k go to the higher ones at their rates
+            pos = ok & (x > 0)  # noqa: B023
+            lg = np.where(pos, c + b_row * np.log(np.where(pos, x, 1.0)), -np.inf)  # noqa: B023
+            top = lg.max(axis=1, keepdims=True)
+            g = np.where(pos, np.exp(lg - np.where(np.isfinite(top), top, 0.0)), 0.0)
+            tot_g = g.sum(axis=1, keepdims=True)
+            sg = np.where(tot_g > 0, g / np.where(tot_g > 0, tot_g, 1.0), 0.0)
+            key = np.where(x > 0, sg / np.where(x > 0, x, 1.0), 0.0)
+            order = np.argsort(key, axis=1, kind="stable")
+            xs = np.take_along_axis(x, order, axis=1)
+            ss = np.take_along_axis(sg, order, axis=1)
+            rs = np.take_along_axis(rates_n, order, axis=1)  # noqa: B023
+            below_s = np.cumsum(xs, axis=1) - xs
+            below_g = np.cumsum(ss, axis=1) - ss
+            rx, rg = rs * xs, rs * ss
+            above_rs = rx.sum(axis=1, keepdims=True) - np.cumsum(rx, axis=1)
+            above_rg = rg.sum(axis=1, keepdims=True) - np.cumsum(rg, axis=1)
+            ds = rs * (ss * below_s - xs * below_g) + ss * above_rs - xs * above_rg
+            d = np.empty_like(ds)
+            np.put_along_axis(d, order, ds, axis=1)
+            out_d: NDArray[np.float64] = d + entry * (m_s - x)  # noqa: B023
+            return out_d
+
+        x = np.ascontiguousarray(s[:, sel].T)
+        hs = dt / n
+        for _ in range(n):
+            x1 = x + hs * rhs(x)
+            x2 = 0.75 * x + 0.25 * (x1 + hs * rhs(x1))
+            x = x / 3.0 + 2.0 / 3.0 * (x2 + hs * rhs(x2))
+            x = np.where(ok, np.maximum(x, 0.0), 0.0)  # round-off only
+        out[:, sel] = x.T
+    tot = out.sum(axis=0)
+    out = np.where(tot > 0, out / np.where(tot > 0, tot, 1.0), 0.0)
+    return out, int(n_sub.max(initial=0))
+
+
+def food_capacity(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    shares: NDArray[np.float64],
+    population: NDArray[np.float64],
+    need: float,
+    imports: Any = 0.0,
+    *,
+    rent_share: float = 0.0,
+    nonfarm: float = 0.0,
+    town: Any = 0.0,
+    town_farmers: float = 1.0,
+    min_population: float = 1.0,
+    steps: int = 3,
+) -> NDArray[np.float64]:
+    """``K_f``: the persons the node's food would feed at the need in an average year
+    with the labour ``shares`` (``(K, N)``) held: the root of ``F̄(P) = need P`` (``F̄ =
+    (1 - θ) Y + min(θ Y, need (P - H)) + I``, as in :func:`subsistence_population`) by
+    ``steps`` Newton steps in ``x = log P`` from the population (floored at
+    ``min_population``, so empty land has a capacity): ``x += log φ̄ / (1 - β)`` with
+    ``φ̄ = F̄ / (need P)`` the food per person over the need and ``β = d log F̄ / d log P``
+    (exact derivative). ``log F̄`` is a log-sum of exponentials of ``x``, convex, so the
+    steps approach the root from below. ``u = P / K_f > 1`` where food per person falls
+    short of the need. A node without land feeds ``I / need``."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    a = np.asarray(alpha, dtype=np.float64)[:, None]
+    s = np.asarray(shares, dtype=np.float64)
+    n = lam.shape[1]
+    imp = np.broadcast_to(np.asarray(imports, dtype=np.float64), (n,))
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
+    ok = (lam > 0) & (ref > 0) & (s > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        base = np.where(
+            ok,
+            np.log(np.where(ok, lam, 1.0))
+            + (1.0 - a) * np.log(np.where(ok, s / np.where(ok, ref, 1.0), 1.0)),
+            -np.inf,
+        )
+
+    def food(pop: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``F̄`` and ``P dF̄/dP``."""
+        inside = pop < u
+        dwell = np.where(inside, pop, u)
+        h = town_farmers * dwell + (1.0 - nonfarm) * (pop - dwell)
+        dh = np.where(inside, town_farmers, 1.0 - nonfarm) * pop  # P dH/dP
+        log_h = np.log(np.maximum(h, 1e-300))[None, :]
+        y_k = np.where(ok, np.exp(np.minimum(base + (1.0 - a) * log_h, 700.0)), 0.0)
+        y = y_k.sum(axis=0)
+        dy = ((1.0 - a) * y_k).sum(axis=0) * dh / np.maximum(h, 1e-300)  # P dY/dP
+        nf = need * (pop - h)
+        covered = rent_share * y >= nf  # the rent feeds the non-farm people
+        f = (1.0 - rent_share) * y + np.where(covered, nf, rent_share * y) + imp
+        df = (1.0 - rent_share) * dy + np.where(covered, need * (pop - dh), rent_share * dy)
+        return f, df
+
+    x = np.log(np.maximum(np.asarray(population, dtype=np.float64), min_population))
+    for _ in range(steps):
+        p = np.exp(x)
+        f, df = food(p)
+        pos = f > 0
+        beta = np.where(pos, df / np.where(pos, f, 1.0), 0.0)
+        log_phi = np.where(pos, np.log(np.where(pos, f, 1.0) / (need * p)), 0.0)
+        x = x + np.clip(log_phi / np.maximum(1.0 - beta, 0.05), -20.0, 20.0)
+    f, _ = food(np.exp(x))
+    out: NDArray[np.float64] = np.where(f > 0, np.exp(x), 0.0)
+    return out
 
 
 def people_of_labour(
@@ -862,13 +1164,19 @@ class ProductionSystem(System):
         self.outputs = (
             CARRYING_CAPACITY,
             FOOD,
+            FOOD_CAPACITY,
             FOOD_RATIO,
             SURPLUS,
             GRANARY,
             HARVEST,
+            LABOUR_SHARES,
             LIVELIHOODS,
         )
         self.step = 1.0
+        self.land_computed: list[float] = []
+        """Times the land potential was computed (not taken from the last computation)."""
+        self._land_memo: _LandMemo | None = None
+        self._capacity: NDArray[np.float64] | None = None
 
     @property
     def deductions(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
@@ -893,6 +1201,18 @@ class ProductionSystem(System):
         """``nu_k = 1 - 1/r_k - f_k - l_k``: the net share of an average gross harvest."""
         seed, f, loss = self.deductions
         out: NDArray[np.float64] = 1.0 - seed - f - loss
+        return out
+
+    @property
+    def rates(self) -> NDArray[np.float64] | None:
+        """``r_k = 1 / T_k`` (per year, ``NAMES`` order), ``None`` without transitions."""
+        years = self.params.transition_years
+        if years is None:
+            return None
+        t = np.array([float(param(x)) for x in years], dtype=np.float64)
+        if t.shape != (len(NAMES),) or not np.all(t > 0):
+            raise ValueError(f"need {len(NAMES)} positive transition_years, got {t}")
+        out: NDArray[np.float64] = 1.0 / t
         return out
 
     @property
@@ -923,8 +1243,10 @@ class ProductionSystem(System):
             order = np.argsort(-z, kind="stable").astype(np.intp)
             return rec, order, node_slopes(MeshField(mesh, z))
 
-        key = ("terrain", id(ctx.world.layers.get(ELEVATION.name)), ctx.t0)
-        out: tuple[NDArray[np.intp], NDArray[np.intp], Any] = cached(mesh, key, make)
+        elevation = ctx.world.layers.get(ELEVATION.name)
+        out: tuple[NDArray[np.intp], NDArray[np.intp], Any] = cached(
+            mesh, ("terrain", ctx.t0), make, deps=(elevation,)
+        )
         return out
 
     def _basins(self, ctx: SystemContext) -> Any:
@@ -943,8 +1265,8 @@ class ProductionSystem(System):
             term, basin = closed_basins(rec, order, np.asarray(ctx.mass, dtype=np.float64))
             return z, term, basin, interior
 
-        key = ("basins", id(ctx.world.layers.get(ELEVATION.name)), ctx.t0)
-        return cached(mesh, key, make)
+        elevation = ctx.world.layers.get(ELEVATION.name)
+        return cached(mesh, ("basins", ctx.t0), make, deps=(elevation,))
 
     def _summer_ranges(self, ctx: SystemContext, summer: NDArray[np.bool_]) -> NDArray[np.intp]:
         """:func:`summer_ranges` on the routing graph, cached per graph and mask."""
@@ -1006,7 +1328,7 @@ class ProductionSystem(System):
                     np.add.at(river, k, w * ds)
             return shelf, deep, river
 
-        key = ("fish", id(ctx.world), ctx.t0)
+        key = ("fish", ctx.t0, param(p.fish_range), param(p.shelf_depth), p.rivers)
         out: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] = cached(
             ctx.world, key, make
         )
@@ -1016,41 +1338,108 @@ class ProductionSystem(System):
         self, ctx: SystemContext
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, NodalProvenance]:
         """Land potential ``Λ`` (kg/yr) and reference labour ``H°`` (persons), ``(K, N)``
-        in ``NAMES`` order, the harvest drivers (no noise yet) and the provenance."""
+        in ``NAMES`` order, the harvest drivers (no noise yet) and the provenance. The
+        potential is taken from its last computation while the precipitation and
+        temperature have changed by at most ``land_change`` (:meth:`land_drift`) and the
+        other inputs (land use, land fraction, irrigation supply, soil, tech, the world
+        and, with transhumance, the routing graph) not at all; the samples and their
+        provenance are this year's."""
         p = self.params
         n = ctx.mesh.n_nodes
-        mass = np.asarray(ctx.mass, dtype=np.float64)
-        temp = ctx.sample(TEMPERATURE.name)
-        prec = ctx.sample(PRECIPITATION.name)
         crop, irr = self._land_use(ctx)
-        land_s = ctx.sample(LAND_FRACTION.name) if ctx.has_layer(LAND_FRACTION.name) else None
         samples: dict[str, Sample] = {
-            TEMPERATURE.name: temp,
-            PRECIPITATION.name: prec,
+            TEMPERATURE.name: ctx.sample(TEMPERATURE.name),
+            PRECIPITATION.name: ctx.sample(PRECIPITATION.name),
             CROPLAND_FRACTION.name: crop,
             IRRIGATED_FRACTION.name: irr,
         }
-        supply = np.ones(n)
-        if ctx.has_layer(IRRIGATION_SUPPLY.name):
-            s = ctx.sample(IRRIGATION_SUPPLY.name)
-            samples[IRRIGATION_SUPPLY.name] = s
-            supply = np.clip(s.values, 0.0, None)
-        soil = np.ones(n)
-        if ctx.has_layer(SOIL_FERTILITY.name):
-            s = ctx.sample(SOIL_FERTILITY.name)
-            samples[SOIL_FERTILITY.name] = s
-            soil = np.clip(s.values, 0.0, None)
+        for name in (IRRIGATION_SUPPLY.name, SOIL_FERTILITY.name, LAND_FRACTION.name):
+            if ctx.has_layer(name):
+                samples[name] = ctx.sample(name)
         tech = np.ones(n)
         m = membership(ctx, p.polities)
         if m is not None:
-            tech = m.node_property("tech")
+            tech = np.asarray(m.node_property("tech"), dtype=np.float64)
+        digest = hashlib.sha1(repr((ctx.t0, sorted(samples))).encode())
+        for name in sorted(samples):
+            if name not in (TEMPERATURE.name, PRECIPITATION.name):
+                digest.update(np.ascontiguousarray(samples[name].values, dtype=np.float64))
+        digest.update(np.ascontiguousarray(tech))
+        key = digest.hexdigest()
+        prc = np.asarray(samples[PRECIPITATION.name].values, dtype=np.float64)
+        tmp = np.asarray(samples[TEMPERATURE.name].values, dtype=np.float64)
+        memo = self._land_memo
+        if (
+            p.land_change is None
+            or memo is None
+            or memo.key != key
+            or not memo.world.holds(ctx.world)
+            or not memo.mesh.holds(ctx.mesh)
+            or (memo.graph is not None and memo.graph is not ctx.graph)
+            or self.land_drift(memo.precipitation, memo.temperature, prc, tmp) > p.land_change
+        ):
+            lam, ref, harvest, uses_graph = self._potentials(ctx, samples, tech)
+            memo = _LandMemo(
+                key,
+                Pin(ctx.world),
+                Pin(ctx.mesh),
+                prc,
+                tmp,
+                lam,
+                ref,
+                harvest,
+                ctx.graph if uses_graph else None,
+            )
+            self._land_memo = memo
+            self.land_computed.append(ctx.t)
+        prov = NodalProvenance.uniform(n, _model_origin(self.name))
+        for smp in samples.values():
+            prov = with_assumptions_of(prov, NodalProvenance.of_sample(smp))
+        harvest = dataclasses.replace(memo.harvest, samples=samples)
+        return memo.potential, memo.reference, harvest, prov
+
+    def land_drift(
+        self,
+        precipitation0: NDArray[np.float64],
+        temperature0: NDArray[np.float64],
+        precipitation: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+    ) -> float:
+        """How far the climate has moved since the land potential was computed: the
+        largest ``|ΔP| / 150 mm`` and ``|ΔT| / 3 °C`` over the nodes, the changes over the
+        widths of the narrowest precipitation and temperature ramps of the potentials
+        (the usable share of the forage, 50-200 mm; the date climate, 21-24 °C): a
+        tolerance bounds the change of every ramp to that share of its range."""
+        dp = np.abs(np.asarray(precipitation, dtype=np.float64) - precipitation0)
+        dt = np.abs(np.asarray(temperature, dtype=np.float64) - temperature0)
+        return float(
+            max(dp.max(initial=0.0) / LAND_PRECIP_SCALE, dt.max(initial=0.0) / LAND_TEMP_SCALE)
+        )
+
+    def _potentials(
+        self, ctx: SystemContext, samples: Mapping[str, Sample], tech: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, bool]:
+        """:meth:`land` computed from the samples: ``Λ``, ``H°``, the harvest drivers
+        (without samples) and whether the routing graph was used (transhumance)."""
+        p = self.params
+        n = ctx.mesh.n_nodes
+        mass = np.asarray(ctx.mass, dtype=np.float64)
+        temp = samples[TEMPERATURE.name]
+        prec = samples[PRECIPITATION.name]
+        crop = samples[CROPLAND_FRACTION.name]
+        irr = samples[IRRIGATED_FRACTION.name]
+        land_s = samples.get(LAND_FRACTION.name)
+        supply = np.ones(n)
+        if IRRIGATION_SUPPLY.name in samples:
+            supply = np.clip(samples[IRRIGATION_SUPPLY.name].values, 0.0, None)
+        soil = np.ones(n)
+        if SOIL_FERTILITY.name in samples:
+            soil = np.clip(samples[SOIL_FERTILITY.name].values, 0.0, None)
         prc = np.asarray(prec.values, dtype=np.float64)
         tmp = np.asarray(temp.values, dtype=np.float64)
         f_t = trapezoid(tmp, *p.temp)
         f_w = water_factor(prc, param(p.precip_min), param(p.precip_opt))
         lf = np.clip(land_s.values, 0.0, 1.0) if land_s is not None else np.ones(n)
-        if land_s is not None:
-            samples[LAND_FRACTION.name] = land_s
         # cropland is a share of the node's whole area: never more than its land
         c = np.minimum(np.clip(crop.values, 0.0, 1.0), lf)
         iota = np.where(c > 0, np.clip(irr.values / np.maximum(c, 1e-300), 0.0, 1.0), 0.0)
@@ -1169,7 +1558,8 @@ class ProductionSystem(System):
         summer_only = 1.0 - ramp(tmp, *p.winter_temp)
         alpine = summer_only * forage
         lowland = forage - alpine
-        ranges = self._summer_ranges(ctx, (summer_only > 0) & (alpine > 0))
+        summer = (summer_only > 0) & (alpine > 0)
+        ranges = self._summer_ranges(ctx, summer)
         herders, displaced = transhumance(alpine, lowland, ranges, param(p.winter_share))
         ref[k["pastoral"]] = lowland - displaced
         lam[k["pastoral"]] = param(p.pastoral_output) * ref[k["pastoral"]]
@@ -1185,11 +1575,10 @@ class ProductionSystem(System):
         lam[k["fish"]] = param(p.fish_grain) * fish_kg
         ref[k["fish"]] = lam[k["fish"]] / param(p.fish_output)
 
-        prov = NodalProvenance.uniform(n, _model_origin(self.name))
-        for s in samples.values():
-            prov = with_assumptions_of(prov, NodalProvenance.of_sample(s))
-        harvest = Harvest(f_t, f_w, iota, np.ones(n), samples, gamma, chi)
-        return lam, ref, harvest, prov
+        for arr in (lam, ref):
+            arr.setflags(write=False)
+        harvest = Harvest(f_t, f_w, iota, np.ones(n), {}, gamma, chi)
+        return lam, ref, harvest, bool(summer.any())
 
     # -- people -----------------------------------------------------------------------
 
@@ -1220,7 +1609,7 @@ class ProductionSystem(System):
             out: NDArray[np.float64] = np.where(area > 0, w / np.maximum(area, 1e-300), 0.0)
             return out
 
-        share = cached(ctx.mesh, ("city_extents", id(cities)), make)
+        share = cached(ctx.mesh, ("city_extents",), make, deps=(cities,))
         return ids, u, u[:, None] * share
 
     def urban(
@@ -1257,8 +1646,9 @@ class ProductionSystem(System):
             dist = scipy.sparse.csgraph.dijkstra(back, directed=True, indices=nodes, limit=limit)
             return ids, nodes.astype(np.intp), np.asarray(dist)[:, : ctx.mesh.n_nodes]
 
-        key = ("supply", id(cities), limit)
-        out: tuple[Any, NDArray[np.intp], Any] = cached(graph, key, make)
+        out: tuple[Any, NDArray[np.intp], Any] = cached(
+            graph, ("supply", limit), make, deps=(cities,)
+        )
         return out
 
     def provision(
@@ -1272,8 +1662,15 @@ class ProductionSystem(System):
         if cities is None or not getattr(cities, "ids", ()) or not len(demand):
             return np.zeros(n), np.zeros(len(demand)), np.zeros((len(demand), n))
         _, _, cost = self._supply_costs(ctx, cities)
-        with np.errstate(over="ignore", invalid="ignore"):
-            a = np.where(np.isfinite(cost), np.exp(-cost / param(p.supply_scale)), 0.0)
+        lam_g = param(p.supply_scale)
+
+        def make() -> NDArray[np.float64]:
+            with np.errstate(over="ignore", invalid="ignore"):
+                out: NDArray[np.float64] = np.where(np.isfinite(cost), np.exp(-cost / lam_g), 0.0)
+            return out
+
+        # accessibility per routing graph (the costs are cached on it)
+        a: NDArray[np.float64] = cached(ctx.graph, ("supply_access", lam_g), make, deps=(cities,))
         pull = demand[:, None] * a
         tot = pull.sum(axis=0)
         split = np.where(tot > 0, pull / np.where(tot > 0, tot, 1.0), 0.0)
@@ -1292,19 +1689,68 @@ class ProductionSystem(System):
         if sd <= 0:
             return np.ones(n)
         cell = param(self.params.harvest_cell)
-        ij = np.floor(ctx.mesh.nodes / cell).astype(np.int64)
-        keys, inverse = np.unique(ij, axis=0, return_inverse=True)
-        z = ctx.rng.standard_normal(len(keys))
+
+        def make() -> tuple[int, NDArray[np.intp]]:
+            ij = np.floor(ctx.mesh.nodes / cell).astype(np.int64)
+            keys, inverse = np.unique(ij, axis=0, return_inverse=True)
+            return len(keys), np.asarray(inverse, dtype=np.intp).reshape(-1)
+
+        n_cells, inverse = cached(ctx.mesh, ("harvest_cells", cell), make)
+        z = ctx.rng.standard_normal(n_cells)
         eps = np.exp(sd * z - 0.5 * sd * sd)
-        out: NDArray[np.float64] = eps[np.asarray(inverse).reshape(-1)]
+        out: NDArray[np.float64] = eps[inverse]
         return out
 
     def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
+        self.land_computed = []
+        self._land_memo = None
+        self._capacity = None
         return {}
+
+    def _shares(
+        self,
+        ctx: SystemContext,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        alpha: NDArray[np.float64],
+        farm: NDArray[np.float64],
+    ) -> NDArray[np.float64]:
+        """This year's labour shares ``(K, N)``: the state's, or at the first run the
+        equal-marginal-product allocation (of at least one person's labour)."""
+        if LABOUR_SHARES in ctx.state:
+            s = np.asarray(ctx.state[LABOUR_SHARES], dtype=np.float64)
+            if s.shape != (len(farm), len(NAMES)):
+                raise ValueError(
+                    f"{LABOUR_SHARES} has shape {s.shape}, need {(len(farm), len(NAMES))}"
+                )
+            return s.T
+        h = np.maximum(farm, 1.0)
+        labour, _ = allocate(lam, ref, alpha, h)
+        out: NDArray[np.float64] = labour / h[None, :]
+        return out
+
+    def _capacity_due(self, ctx: SystemContext) -> bool:
+        every = self.params.capacity_interval
+        if self._capacity is None or abs(ctx.t - ctx.t0) < 1e-6:
+            return True
+        if every is None:
+            return False
+        if every <= 0:
+            return True
+        k = (ctx.t - ctx.t0) / every
+        return abs(k - round(k)) * every < 1e-6
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
         gross_lam, ref, harvest, prov = self.land(ctx)
+        land_prov = prov
+        if LABOUR_SHARES in ctx.state:
+            # this year's labour was set at the end of last year from last year's land:
+            # the food carries that year's assumptions too (the fields a drought made
+            # people leave are still short the year it ends), not older ones
+            held = ctx.state.var(LABOUR_SHARES).provenance
+            if isinstance(held, NodalProvenance) and len(held) == len(prov):
+                prov = with_assumptions_of(prov, held)
         alpha = self.alpha
         seed_s, fodder_s, loss_s = self.deductions
         nu = 1.0 - seed_s - fodder_s - loss_s
@@ -1327,8 +1773,27 @@ class ProductionSystem(System):
         rural = pop - dwellers
         nonfarm = townsfolk + sigma * rural
         farm = s_pu * dwellers + (1.0 - sigma) * rural
-        labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares)
+        rates = self.rates
+        substeps = 0
+        if p.labour_shares is not None or rates is None:
+            # fixed shares, or equal marginal products every year (before P4.5)
+            labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares)
+            shares = np.where(farm > 0, labour / np.maximum(farm, 1e-300), 0.0)
+            next_shares = shares
+        else:
+            shares, _ = labour_transition(
+                self._shares(ctx, lam, ref, alpha, farm), lam, ref, alpha, farm, rates, 0.0, 0.0
+            )
+            labour = shares * farm[None, :]
+            next_shares, substeps = labour_transition(
+                shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt
+            )
         y = output(lam, ref, alpha, labour)  # average-year net output
+        if p.labour_shares is None and rates is not None:
+            # the labour-weighted marginal product: Σ_k (1 - a_k) Y_k / H
+            wage = np.where(
+                farm > 0, ((1.0 - alpha)[:, None] * y).sum(axis=0) / np.maximum(farm, 1e-300), 0.0
+            )
         eps = self._harvest_factor(ctx)
         y_gross = y / nu[:, None]
         gross = eps[None, :] * y_gross
@@ -1377,18 +1842,35 @@ class ProductionSystem(System):
         food = eaten + drawn
         ratio = np.where(demand_food > 0, food / np.maximum(demand_food, 1e-300), 1e9)
         to_state = state_grain - stored
-        k_star = subsistence_population(
+        k_food = food_capacity(
             lam,
             ref,
             alpha,
+            shares,
+            pop,
             need,
             imports,
             rent_share=theta,
             nonfarm=sigma,
             town=room,
             town_farmers=s_pu,
-            shares=p.labour_shares,
         )
+        capacity_now = self._capacity_due(ctx)
+        if capacity_now:
+            self._capacity = subsistence_population(
+                lam,
+                ref,
+                alpha,
+                need,
+                imports,
+                rent_share=theta,
+                nonfarm=sigma,
+                town=room,
+                town_farmers=s_pu,
+                shares=p.labour_shares,
+            )
+        k_star = self._capacity
+        assert k_star is not None
         for c, f in enumerate(ids):
             fl = flow[c]
             ctx.record(
@@ -1413,11 +1895,15 @@ class ProductionSystem(System):
             exports,
             imports,
             dict(zip(ids, city_imports.tolist(), strict=True)),
+            k_food,
         )
         harvest = dataclasses.replace(harvest, harvest_factor=eps)
         total_pop = float(pop.sum())
         row: dict[str, float] = {
-            "capacity": float(k_star.sum()),
+            "capacity": float(k_star.sum()) if capacity_now else float("nan"),
+            "food_capacity": float(k_food.sum()),
+            "transition_substeps": float(substeps),
+            "land_computed": float(bool(self.land_computed) and self.land_computed[-1] == ctx.t),
             "population": total_pop,
             "urban": float(townsfolk.sum()),
             "city_dwellers": float(dwellers.sum()),
@@ -1448,15 +1934,37 @@ class ProductionSystem(System):
             row[f"gross_{name}"] = float(y_gross[k].sum())
             row[f"labour_{name}"] = float(labour[k].sum())
         ctx.record("production", **row)
-        return {
-            CARRYING_CAPACITY: Update(k_star, prov),
+        out: dict[str, Any] = {
             FOOD: Update(food, prov),
+            FOOD_CAPACITY: Update(k_food, prov),
             FOOD_RATIO: Update(ratio, prov),
             SURPLUS: Update(to_state, prov),
             GRANARY: stock,
             HARVEST: harvest,
+            LABOUR_SHARES: Update(np.ascontiguousarray(next_shares.T), land_prov),
             LIVELIHOODS: live,
         }
+        if capacity_now:
+            out[CARRYING_CAPACITY] = Update(k_star, prov)
+        return out
+
+
+@dataclass(frozen=True, eq=False)
+class _LandMemo:
+    """The last land computation: the key of its exact inputs (the samples other than
+    the climate, by value), the world and mesh it was made for (pinned: the same
+    objects, not just equal ids), the precipitation and temperature it used, its results
+    and the routing graph it used (or ``None``)."""
+
+    key: str
+    world: Pin
+    mesh: Pin
+    precipitation: NDArray[np.float64]
+    temperature: NDArray[np.float64]
+    potential: NDArray[np.float64]
+    reference: NDArray[np.float64]
+    harvest: Harvest
+    graph: Any
 
 
 def _model_origin(name: str) -> Any:

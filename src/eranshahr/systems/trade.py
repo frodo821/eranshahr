@@ -172,7 +172,7 @@ def city_network(graph: RoutingGraph, cities: Any, hinterland: float) -> CityNet
         )
         return CityNetwork(ids, nodes.astype(np.intp), costs, paths, hint)
 
-    return cached(graph, ("cities", id(cities), float(hinterland)), make)  # type: ignore[no-any-return]
+    return cached(graph, ("cities", float(hinterland)), make, deps=(cities,))  # type: ignore[no-any-return]
 
 
 def gravity_flows(

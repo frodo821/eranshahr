@@ -17,9 +17,11 @@ __all__ = [
     "CITY_REFERENCE",
     "FAMINE_THRESHOLD",
     "FOOD",
+    "FOOD_CAPACITY",
     "FOOD_RATIO",
     "GRANARY",
     "HARVEST",
+    "LABOUR_SHARES",
     "LIVELIHOODS",
     "MILITARY_STRENGTH",
     "POLITIES",
@@ -28,6 +30,7 @@ __all__ = [
     "TRADE_INCOME",
     "URBAN_PULL",
     "WAR_PRESSURE",
+    "Pin",
     "cached",
     "membership",
     "regions",
@@ -38,7 +41,16 @@ POPULATION: Final = "population"
 mass``)."""
 CARRYING_CAPACITY: Final = "carrying_capacity"
 """The subsistence population ``K*`` per node: the persons whose food per head is the
-need in an average year (a diagnostic of production), ``(N,)``."""
+need in an average year with labour at equal marginal products (a diagnostic of
+production, written every ``capacity_interval`` years), ``(N,)``."""
+FOOD_CAPACITY: Final = "food_capacity"
+"""The persons a node's food would feed at the need in an average year, estimated each
+year from its food per person (one Newton step toward the subsistence population with
+the current labour shares), ``(N,)``. ``population / food_capacity`` is the population
+pressure of local exchange and migration (above 1: food per person below the need)."""
+LABOUR_SHARES: Final = "labour_shares"
+"""Shares of each node's farm labour per livelihood, ``(N, K)`` (columns in the order of
+``systems.production.NAMES``; summing to 1 over the livelihoods a node has)."""
 LIVELIHOODS: Final = "livelihoods"
 """Production by livelihood (a ``Livelihoods``: land potential, labour, output, wage,
 urban and non-farm persons, the subsistence population, exports and imports)."""
@@ -70,16 +82,79 @@ CITY_REFERENCE: Final = "city_reference"
 POLITIES: Final = "polities"
 """Default name of the polity partition feature layer."""
 
-_caches: weakref.WeakKeyDictionary[Any, dict[Hashable, Any]] = weakref.WeakKeyDictionary()
+
+class _Store(dict[Hashable, "_Entry"]):
+    """An owner's entries (a ``dict`` subclass, so the entries' callbacks can refer to it
+    weakly and not keep the owner alive)."""
 
 
-def cached(owner: Any, key: Hashable, make: Callable[[], Any]) -> Any:
+_caches: weakref.WeakKeyDictionary[Any, _Store] = weakref.WeakKeyDictionary()
+
+
+class Pin:
+    """A reference to an object that is valid only while that very object lives: a weak
+    reference when the object allows one, else a strong one (which keeps it alive, so
+    its ``id`` cannot be reused). ``None`` pins ``None``."""
+
+    __slots__ = ("_ref", "_strong")
+
+    def __init__(self, obj: object, callback: Callable[[Any], None] | None = None) -> None:
+        self._strong: object = None
+        self._ref: weakref.ref[Any] | None = None
+        if obj is None:
+            return
+        try:
+            self._ref = weakref.ref(obj, callback)
+        except TypeError:
+            self._strong = obj
+
+    def get(self) -> Any:
+        """The pinned object, or ``None`` once it is dead (or if it was ``None``)."""
+        return self._ref() if self._ref is not None else self._strong
+
+    def holds(self, obj: object) -> bool:
+        """Whether ``obj`` is the pinned object itself (``is``), alive."""
+        return self.get() is obj
+
+
+class _Entry:
+    __slots__ = ("pins", "value")
+
+    def __init__(self, pins: tuple[Pin, ...], value: Any) -> None:
+        self.pins = pins
+        self.value = value
+
+
+def cached(
+    owner: Any, key: Hashable, make: Callable[[], Any], deps: tuple[object, ...] = ()
+) -> Any:
     """``make()`` cached on ``owner`` (an object kept alive by the run, e.g. a feature
-    layer or a routing graph) under ``key``."""
-    store = _caches.setdefault(owner, {})
-    if key not in store:
-        store[key] = make()
-    return store[key]
+    layer or a routing graph) under ``key``, valid only for the very objects ``deps``
+    (other layers, worlds, meshes, features ``make`` reads besides ``owner``).
+
+    The entry pins each dependency (:class:`Pin`) and is made again if any of them is no
+    longer the same object (``is``): an ``id`` alone is not enough, as a freed object's
+    ``id`` is reused by the next one (a later test's elevation layer, an ensemble
+    member's world on the same mesh) and the cache would hand out another object's
+    result. An entry is dropped when a weakly pinned dependency dies. Values equal by
+    ``key`` but made for different dependencies are kept side by side."""
+    store = _caches.setdefault(owner, _Store())
+    full = (key, tuple(id(d) for d in deps))
+    entry = store.get(full)
+    if entry is not None and all(pin.holds(d) for pin, d in zip(entry.pins, deps, strict=True)):
+        return entry.value
+    store_ref = weakref.ref(store)
+
+    def drop(_: Any) -> None:
+        live = store_ref()
+        if live is not None and live.get(full) is fresh:
+            del live[full]
+
+    fresh = _Entry((), None)
+    fresh.pins = tuple(Pin(d, drop) for d in deps)
+    fresh.value = make()
+    store[full] = fresh
+    return fresh.value
 
 
 def membership(ctx: SystemContext, layer: str = POLITIES) -> Membership | None:
@@ -88,7 +163,7 @@ def membership(ctx: SystemContext, layer: str = POLITIES) -> Membership | None:
     if feature is None:
         return None
     out: Membership = cached(
-        feature, ("membership", id(ctx.world.mesh)), lambda: Membership(feature, ctx.mesh)
+        feature, ("membership",), lambda: Membership(feature, ctx.mesh), deps=(ctx.mesh,)
     )
     return out
 

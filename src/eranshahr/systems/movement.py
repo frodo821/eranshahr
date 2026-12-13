@@ -2,7 +2,9 @@
 
 **Local exchange** (:class:`LocalExchange`, :func:`exchange_step`). Between the two ends
 of every mesh edge ``{i, j}``, people flow from higher to lower *population pressure*
-``u = P / K`` (persons over carrying capacity)::
+``u = P / K`` (persons over the food capacity ``K``, production's ``food_capacity``: the
+persons the node's food would feed at the need, so ``u > 1`` where food per person falls
+short of it)::
 
     F_{i->j} = g_ij (u_i - u_j),   g_ij = D * Kh_ij / c_ij^2
 
@@ -66,8 +68,8 @@ from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.mesh.spec import Mesh
 from eranshahr.space.routing import RoutingGraph
 from eranshahr.systems.common import (
-    CARRYING_CAPACITY,
     FAMINE_THRESHOLD,
+    FOOD_CAPACITY,
     FOOD_RATIO,
     POLITIES,
     POPULATION,
@@ -181,7 +183,7 @@ def mesh_edge_costs(graph: RoutingGraph, mesh: Mesh) -> EdgeCosts:
             arr.setflags(write=False)
         return EdgeCosts(e, fwd, bwd)
 
-    return cached(graph, ("mesh_edge_costs", id(mesh)), make)  # type: ignore[no-any-return]
+    return cached(graph, ("mesh_edge_costs",), make, deps=(mesh,))  # type: ignore[no-any-return]
 
 
 def exchange_step(
@@ -240,7 +242,7 @@ class LocalExchange(System):
     ):
         self.params = params or LocalExchangeParams()
         self.name = name
-        self.inputs = (POPULATION, CARRYING_CAPACITY)
+        self.inputs = (POPULATION, FOOD_CAPACITY)
         self.outputs = (POPULATION,)
         self.after = after
         self.step = 1.0
@@ -248,7 +250,7 @@ class LocalExchange(System):
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         costs = mesh_edge_costs(ctx.graph, ctx.mesh)
         pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
-        k = np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
+        k = np.asarray(ctx.state[FOOD_CAPACITY], dtype=np.float64)
         new = exchange_step(
             pop,
             k,
@@ -331,7 +333,7 @@ class Migration(System):
     ):
         self.params = params or MigrationParams()
         self.name = name
-        self.inputs = (POPULATION, CARRYING_CAPACITY, FOOD_RATIO)
+        self.inputs = (POPULATION, FOOD_CAPACITY, FOOD_RATIO)
         self.optional = (WAR_PRESSURE, URBAN_PULL)
         self.outputs = (POPULATION,)
         self.after = after
@@ -340,7 +342,7 @@ class Migration(System):
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
         pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
-        k = np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
+        k = np.asarray(ctx.state[FOOD_CAPACITY], dtype=np.float64)
         phi = np.asarray(ctx.state[FOOD_RATIO], dtype=np.float64)
         n = len(pop)
         war = (

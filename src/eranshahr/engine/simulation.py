@@ -113,8 +113,13 @@ def _realize_systems(
             q = realize_params(p, streams, system.name)
             if q is not p:
                 for f in dataclasses.fields(q):
-                    if getattr(q, f.name) != getattr(p, f.name):
-                        drawn[f"{system.name}.{f.name}"] = float(getattr(q, f.name))
+                    new, old = getattr(q, f.name), getattr(p, f.name)
+                    if isinstance(new, tuple):
+                        for i, (a, b) in enumerate(zip(new, old, strict=True)):
+                            if a is not b:
+                                drawn[f"{system.name}.{f.name}[{i}]"] = float(a)
+                    elif new != old:
+                        drawn[f"{system.name}.{f.name}"] = float(new)
                 system = copy.copy(system)
                 system.params = q  # type: ignore[attr-defined]
         out.append(system)
@@ -302,7 +307,7 @@ class Simulation:
         if prov is None and previous is not None:
             prov = previous.provenance
         if isinstance(prov, NodalProvenance) and not (
-            isinstance(raw, np.ndarray) and raw.ndim == 1 and len(raw) == len(prov)
+            isinstance(raw, np.ndarray) and raw.ndim >= 1 and len(raw) == len(prov)
         ):
             if given is not None:
                 raise ValueError(f"state {name!r}: nodal provenance does not match the value")
