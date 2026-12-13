@@ -1,5 +1,6 @@
-"""The built-in ``rivers`` effect: directed boat travel, width-dependent crossings (one
-crossing, never two or none) on embedded and feature-only reaches, bridges."""
+"""The built-in ``rivers`` effect: directed boat travel priced by speed and current,
+depth-gated navigability, width-dependent crossings (one crossing, never two or none)
+on embedded and feature-only reaches, bridges."""
 
 import numpy as np
 import pytest
@@ -16,10 +17,9 @@ from eranshahr.features.ids import feature_id
 from eranshahr.features.network import COST_FACTOR, NetworkLayer, RoadEffect
 from eranshahr.features.river import (
     BRIDGE_FACTOR,
-    DOWNSTREAM_FACTOR,
-    NAVIGABLE_WIDTH,
+    HYDRAULICS,
     RIVER_TAG,
-    UPSTREAM_FACTOR,
+    Boats,
     RiverEffect,
     RiverLayer,
     crossing_distance,
@@ -39,6 +39,21 @@ WEST, EAST = (20_000.0, 50_000.0), (80_000.0, 50_000.0)
 BANK = (20_000.0, 10_000.0), (20_000.0, 90_000.0)
 SRC, MOUTH = feature_id("node", "source"), feature_id("node", "mouth")
 RIVER = feature_id("river", "euphrates")
+BOATS = Boats()
+NAVIGABLE_WIDTH = HYDRAULICS.a * (BOATS.draft / HYDRAULICS.c) ** (
+    (HYDRAULICS.f + HYDRAULICS.m) / HYDRAULICS.f
+)
+"""The width whose hydraulic-geometry depth is the default draft (38.6 m)."""
+
+
+def per_metre(width: float) -> tuple[float, float]:
+    """Downstream and upstream boat cost per metre on a channel ``width`` metres wide
+    (velocity from the hydraulic geometry of its width)."""
+    down, up = BOATS.cost_per_metre(HYDRAULICS.from_width(width)[1])
+    return float(down), float(up)
+
+
+DOWN200, UP200 = per_metre(200.0)
 
 
 def embedded_mesh() -> Mesh:
@@ -128,12 +143,19 @@ def test_downstream_is_cheaper_than_upstream_on_an_embedded_stem() -> None:
     g = with_rivers(embedded_mesh(), rivers=south_flowing(STEM_X, 200.0))
     upper, lower = (STEM_X, 90_000.0), (STEM_X, 10_000.0)  # both river nodes
     down, up = cost(g, upper, lower), cost(g, lower, upper)
-    assert down == pytest.approx(DOWNSTREAM_FACTOR * 80_000.0, rel=1e-12)
-    assert up == pytest.approx(UPSTREAM_FACTOR * 80_000.0, rel=1e-12)
+    assert down == pytest.approx(DOWN200 * 80_000.0, rel=1e-12)
+    assert up == pytest.approx(UP200 * 80_000.0, rel=1e-12)
     boats = g.arcs_labelled("rivers")
     assert len(boats) == 2 * N  # two arcs per tagged mesh edge
     south = np.diff(g.coords[g.arcs[boats]][:, :, 1], axis=1).ravel() < 0
-    np.testing.assert_allclose(g.weights[boats][south] / g.weights[boats][~south], 0.25)
+    np.testing.assert_allclose(g.weights[boats][south] / g.weights[boats][~south], DOWN200 / UP200)
+    # travel time: freight * u_walk / (u_b + v) down, / max(u_b - v, u_tow) up
+    v = float(HYDRAULICS.from_width(200.0)[1])
+    assert pytest.approx(BOATS.freight * BOATS.walk_speed / (BOATS.boat_speed + v)) == DOWN200
+    assert (
+        pytest.approx(BOATS.freight * BOATS.walk_speed / max(BOATS.boat_speed - v, BOATS.tow_speed))
+        == UP200
+    )
 
 
 def test_downstream_is_cheaper_than_upstream_on_a_feature_only_reach() -> None:
@@ -144,8 +166,8 @@ def test_downstream_is_cheaper_than_upstream_on_a_feature_only_reach() -> None:
     # boarding and alighting cost one crossing in all; then 80 km by boat
     boat = float(crossing_distance(200.0))
     assert down < up < walk
-    assert down == pytest.approx(boat + DOWNSTREAM_FACTOR * 80_000.0 + 2 * H / 2, rel=0.05)
-    assert up - down == pytest.approx((UPSTREAM_FACTOR - DOWNSTREAM_FACTOR) * 80_000.0, rel=0.02)
+    assert down == pytest.approx(boat + DOWN200 * 80_000.0 + 2 * H / 2, rel=0.05)
+    assert up - down == pytest.approx((UP200 - DOWN200) * 80_000.0, rel=0.02)
     assert {g.label_of(int(k)) for k in range(g.n_arcs)} >= {"rivers", "rivers.access"}
 
 
@@ -160,12 +182,14 @@ def test_a_narrow_reach_has_no_boats_but_still_costs_to_cross(setup: tuple[Mesh,
     assert cost(g, upper, lower) == pytest.approx(cost(g, lower, upper))
     extra = cost(g, WEST, EAST) - cost(graph(mesh), WEST, EAST)
     assert extra == pytest.approx(float(crossing_distance(width)), rel=1e-9)
-    # 10 m at the source, 100 m at the mouth: navigable (50 m) from 44.4 km downstream
+    # 10 m at the source, 100 m at the mouth: deep enough (38.6 m wide) from 31.8 km
     widening = with_rivers(mesh, rivers=south_flowing(x, [10.0, 100.0]))
     boats = widening.arcs_labelled("rivers")
     assert 0 < len(boats) < 2 * N
     boat_y = widening.coords[widening.arcs[boats]][:, :, 1]
-    assert boat_y.max() == pytest.approx(55_000.0)  # the last 5 km step fully navigable
+    first = SIDE - (NAVIGABLE_WIDTH - 10.0) / 90.0 * SIDE  # y where the depth reaches the draft
+    assert boat_y.max() <= first + 1e-6
+    assert boat_y.max() > first - H - 1e-6  # the first step fully deep enough
 
 
 # ------------------------------------------------------------------------------ bridges
@@ -363,7 +387,11 @@ def test_a_confluence_node_has_the_widest_lines_width(tributary: float) -> None:
     on_stem = (boats < mesh.n_nodes).all(axis=1)  # the tributary's own boats aside
     assert on_stem.sum() == len(main.arcs_labelled("rivers")) == 2 * N
     up, low = (STEM_X, 90_000.0), (STEM_X, 10_000.0)
-    assert cost(joined, up, low) == pytest.approx(DOWNSTREAM_FACTOR * 80_000.0, rel=1e-12)
+    down300 = per_metre(300.0)[0] * 80_000.0
+    if tributary < 300.0:
+        assert cost(joined, up, low) == pytest.approx(down300, rel=1e-12)
+    else:  # the confluence node has the wider (faster) line's current: a little cheaper
+        assert down300 * 0.95 < cost(joined, up, low) < down300
     widest = float(crossing_distance(max(300.0, tributary)))
     node, g0 = (STEM_X, 50_000.0), graph(mesh)
     for p in ((STEM_X - H, 50_000.0), (STEM_X + H, 50_000.0)):  # arriving and leaving
@@ -469,7 +497,7 @@ def test_halves_use_their_own_ends_cost_and_interior_crossings_interpolate() -> 
         assert free.weights[i] - sloped(PLAIN).weights[i] == pytest.approx(expected, rel=1e-9)
 
 
-def test_boat_arcs_cost_the_mean_of_their_ends() -> None:
+def test_boat_arcs_cost_travel_time_whatever_the_banks() -> None:
     mesh = embedded_mesh()
     g0 = sloped(mesh)
     g = apply_routing_effects(
@@ -477,10 +505,34 @@ def test_boat_arcs_cost_the_mean_of_their_ends() -> None:
     )
     boats = g.arcs_labelled("rivers")
     ends = g.arcs[boats]
-    mean = g.node_costs[ends].mean(axis=1)
     south = g.coords[ends[:, 1], 1] < g.coords[ends[:, 0], 1]
-    factor = np.where(south, DOWNSTREAM_FACTOR, UPSTREAM_FACTOR)
-    np.testing.assert_allclose(g.weights[boats], H * factor * mean, rtol=1e-12)
+    factor = np.where(south, DOWN200, UP200)
+    np.testing.assert_allclose(g.weights[boats], H * factor, rtol=1e-12)
+
+
+def test_navigability_follows_depth_and_boats_follow_the_current() -> None:
+    """Depth and velocity profiles, not width: a wide shallow river has no boats; a
+    faster current makes the trip downstream cheaper and upstream dearer."""
+    mesh = embedded_mesh()
+
+    def river(depth: float, velocity: float) -> RiverLayer:
+        layer = RiverLayer({SRC: (STEM_X, SIDE), MOUTH: (STEM_X, 0.0)}, tol=1.0, widths={})
+        return layer.add_edge(RIVER, SRC, MOUTH, width=500.0, depth=depth, velocity=velocity)
+
+    shallow = with_rivers(mesh, rivers=river(0.6, 0.5))
+    assert shallow.arcs_labelled("rivers").size == 0
+    upper, lower = (STEM_X, 90_000.0), (STEM_X, 10_000.0)
+    slow = with_rivers(mesh, rivers=river(3.0, 0.3))
+    fast = with_rivers(mesh, rivers=river(3.0, 1.2))
+    assert cost(fast, upper, lower) < cost(slow, upper, lower)
+    assert cost(fast, lower, upper) > cost(slow, lower, upper)
+    d, u = BOATS.cost_per_metre(1.2)
+    assert cost(fast, upper, lower) == pytest.approx(float(d) * 80_000.0, rel=1e-12)
+    assert cost(fast, lower, upper) == pytest.approx(float(u) * 80_000.0, rel=1e-12)
+    # deeper boats: the draft is a parameter of the effect
+    ctx = EffectContext(T, mesh, {"rivers": river(3.0, 0.3)})
+    deep = apply_routing_effects([RiverEffect(boats=Boats(draft=4.0))], graph(mesh), ctx)
+    assert deep.arcs_labelled("rivers").size == 0
 
 
 def test_boarding_from_a_wet_mesh_node_pays_no_second_half() -> None:
@@ -491,7 +543,7 @@ def test_boarding_from_a_wet_mesh_node_pays_no_second_half() -> None:
     assert len(access) > 0
     trip = cost(g, (STEM_X - H, 90_000.0), (STEM_X - H, 10_000.0))
     walk_in_and_out = 2 * H
-    expected = float(crossing_distance(200.0)) + DOWNSTREAM_FACTOR * 80_000.0 + walk_in_and_out
+    expected = float(crossing_distance(200.0)) + DOWN200 * 80_000.0 + walk_in_and_out
     assert trip == pytest.approx(expected, rel=1e-6)
 
 

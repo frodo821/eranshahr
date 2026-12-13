@@ -8,7 +8,8 @@ downloaded with ``--download`` if absent)::
 
 Prints the total population per century against HYDE (base, lower, upper), taxes and
 military strength per polity, the busiest trade routes, the largest famine and why, and
-the drought's effect; writes run outputs (Parquet tables, events, snapshots, run.json)
+the drought's effect, the carrying capacity by source against HYDE per region (P4.1);
+writes run outputs (Parquet tables, events, snapshots, run.json)
 to ``<data>/cache/runs/p4/<scenario>/`` and figures to ``<data>/cache/figures/``.
 """
 
@@ -78,6 +79,57 @@ def at_year(sim: Simulation, t: float) -> float:
 
 def density_field(sim: Simulation, values: np.ndarray) -> MeshField:
     return MeshField(sim.world.mesh, values / sim.world.mass * 1e6)
+
+
+REGIONS: tuple[tuple[str, Any], ...] = (
+    ("Caspian coast", lambda lon, lat, z: (lat > 36.0) & (lon > 48.5) & (lon < 56.5) & (z < 400)),
+    (
+        "Mesopotamia",
+        lambda lon, lat, z: (lon > 43.0) & (lon < 48.2) & (lat > 29.8) & (lat < 34.3) & (z < 120),
+    ),
+    (
+        "Khuzestan",
+        lambda lon, lat, z: (lon >= 47.5) & (lon < 50.5) & (lat > 29.8) & (lat < 33.0) & (z < 300),
+    ),
+    (
+        "Jazira",
+        lambda lon, lat, z: (lon > 38.0) & (lon < 44.5) & (lat >= 34.3) & (lat < 37.5) & (z < 600),
+    ),
+    ("Armenia/Azerbaijan", lambda lon, lat, z: (lat >= 37.5) & (lon < 48.5)),
+    (
+        "Zagros",
+        lambda lon, lat, z: (
+            (lon >= 44.5) & (lon < 50.0) & (lat >= 30.0) & (lat < 37.5) & (z >= 600)
+        ),
+    ),
+    ("Fars/Kerman", lambda lon, lat, z: (lat < 31.5) & (lon >= 50.0) & (lon < 59.0) & (z >= 300)),
+    (
+        "Central plateau",
+        lambda lon, lat, z: (lon >= 50.0) & (lon < 56.5) & (lat >= 31.5) & (lat < 36.5),
+    ),
+    ("Khorasan", lambda lon, lat, z: (lon >= 56.5) & (lat >= 34.0)),
+    ("Sistan/Makran", lambda lon, lat, z: (lon >= 56.5) & (lat < 34.0)),
+    ("Gulf coast", lambda lon, lat, z: (lat < 30.0) & (z < 300)),
+    ("Syria/Arabia desert", lambda lon, lat, z: (lon < 44.5) & (lat < 34.3)),
+)
+"""Diagnostic regions (lon/lat/elevation tests, the first match wins; else "other")."""
+
+
+def region_of_nodes(area: Any) -> np.ndarray:
+    ll = area.projection.inverse(area.mesh.nodes)
+    z = area.layers["elevation"].values(0.0, area.mesh.nodes)
+    out = np.full(area.mesh.n_nodes, "other", dtype=object)
+    for name, test in REGIONS[::-1]:
+        out[test(ll[:, 0], ll[:, 1], z)] = name
+    return out
+
+
+def capacity_at(area: Any, gazetteer: Any, t: float) -> tuple[Any, np.ndarray]:
+    """The capacity by source and HYDE's population at year ``t`` (one-step run)."""
+    sim = simulate(area, Baseline, seed=0, t0=t, t1=t, places=gazetteer)
+    pop0 = np.array(sim.state["population"].value, dtype=np.float64)
+    sim.run(until=t + 0.5)
+    return sim.state["capacity_sources"].value, pop0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -315,6 +367,118 @@ def main(argv: list[str] | None = None) -> int:
     ax.set_title("Total population of the study area")
     fig.tight_layout()
     save(fig, "p4_population_trajectory")
+
+    # -- P4.1: capacity by source against HYDE ------------------------------------------
+    t = time.perf_counter()
+    region = region_of_nodes(area)
+    src200, p200 = capacity_at(area, gazetteer, 200.0)
+    src300, _ = capacity_at(area, gazetteer, 300.0)
+    stamp(f"capacity by source at 200 and 300 CE: {time.perf_counter() - t:.1f} s")
+    occupancy = 0.9
+    target = p200 / occupancy
+    k200 = src200.total
+    names = ("rainfed", "irrigated", "groundwater", "pastoral", "fish")
+    print(f"\ncarrying capacity at 200 CE by source (millions) against HYDE / {occupancy}:")
+    print(
+        f"  {'region':<20} {'HYDE':>5} {'K':>5} {'K/tgt':>6} {'short':>5} | "
+        + " ".join(f"{n[:6]:>6}" for n in names)
+        + f" {'urban':>6}"
+    )
+    order = sorted(set(region), key=lambda r: -p200[region == r].sum())
+    for name in [*order, "total"]:
+        m = np.ones(len(region), bool) if name == "total" else region == name
+        short = np.maximum(0.0, target[m] - k200[m]).sum()
+        print(
+            f"  {name:<20} {p200[m].sum() / 1e6:5.2f} {k200[m].sum() / 1e6:5.2f}"
+            f" {k200[m].sum() / target[m].sum():6.2f} {short / 1e6:5.2f} | "
+            + " ".join(f"{getattr(src200, n)[m].sum() / 1e6:6.2f}" for n in names)
+            + f" {(src200.imports - src200.exports)[m].sum() / 1e6:+6.2f}"
+        )
+    print(f"  node mismatch sum |K - HYDE/{occupancy}|: {np.abs(k200 - target).sum() / 1e6:.2f} M")
+
+    mesh = area.mesh
+    mass = base.world.mass
+    # river depth and navigability
+    from matplotlib.collections import LineCollection
+
+    ax = viz.plot_field(MeshField(mesh, np.clip(land, 0.0, 1.0)), cmap="Greys", vmin=-0.2, vmax=4.0)
+    viz.plot_lines(coast, ax, color="0.5")
+    segs: list[Any] = []
+    depth: list[float] = []
+    nav: list[bool] = []
+    for fid in rivers.ids:
+        pts, sta = rivers.centreline(fid)
+        mid = 0.5 * (sta[1:] + sta[:-1])
+        segs.extend(np.stack([pts[:-1], pts[1:]], axis=1) * KM)
+        dd = rivers.depth(fid, mid)
+        depth.extend(dd.tolist())
+        nav.extend((dd >= 1.0).tolist())
+    dep = np.array(depth)
+    navig = np.array(nav)
+    coll = LineCollection(
+        segs,
+        array=np.log10(np.maximum(dep, 0.1)),
+        cmap="viridis",
+        linewidths=np.where(navig, 2.0, 0.5),
+    )
+    coll.set_clim(-0.5, 1.0)
+    ax.add_collection(coll)
+    ax.figure.colorbar(coll, ax=ax, label="log10 mean depth (m)", shrink=0.8)
+    ax.set_title("River depth (hydraulic geometry); thick: navigable (>= 1 m draft)")
+    save(ax.figure, "p41_river_depth")
+    # water depth (sea, Caspian, lakes)
+    wd = area.layers["water_depth"].values(300.0, mesh.nodes)
+    lf300 = area.layers["land_fraction"].values(300.0, mesh.nodes)
+    ax = viz.plot_field(
+        MeshField(mesh, np.where(lf300 < 1.0 - 1e-9, np.maximum(wd, 0.5), 0.5)),
+        cmap="Blues",
+        norm=LogNorm(vmin=0.5, vmax=1000.0),
+        colorbar="mean water depth (m)",
+    )
+    viz.plot_lines(coast, ax, color="0.6", linewidth=0.4)
+    ax.set_title("Water depth at 300 CE (sea 0 m, Caspian -32 m; grey: modern NE coast)")
+    save(ax.figure, "p41_water_depth")
+    # capacity by source at 300 CE
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8.5))
+    parts = [(n, getattr(src300, n)) for n in names]
+    parts.append(("urban imports - exports", src300.imports - src300.exports))
+    for a, (n, v) in zip(axes.ravel(), parts, strict=True):
+        dens = v / mass * 1e6
+        if n.startswith("urban"):
+            viz.plot_field(
+                MeshField(mesh, dens),
+                a,
+                cmap="RdBu",
+                norm=SymLogNorm(0.1, vmin=-100, vmax=100),
+                colorbar="persons/km2",
+            )
+        else:
+            viz.plot_field(
+                MeshField(mesh, dens + 1e-3),
+                a,
+                cmap="YlGn",
+                norm=LogNorm(vmin=0.1, vmax=100),
+                colorbar="persons/km2",
+            )
+        viz.plot_lines(coast, a, linewidth=0.3)
+        a.set_title(f"{n}: {v.sum() / 1e6:.2f} M")
+        a.set_xticks([])
+        a.set_yticks([])
+    fig.suptitle("Carrying capacity by source, 300 CE")
+    fig.tight_layout()
+    save(fig, "p41_capacity_sources_300")
+    # residual mismatch
+    ratio = np.log10(np.maximum(k200, 1.0) / np.maximum(target, 1.0))
+    ax = viz.plot_field(
+        MeshField(mesh, np.where(target + k200 > 10.0, ratio, 0.0)),
+        cmap="RdBu",
+        vmin=-1.0,
+        vmax=1.0,
+        colorbar="log10 K / (HYDE / 0.9)",
+    )
+    viz.plot_lines(coast, ax)
+    ax.set_title("Capacity against HYDE 200 CE (red: K short of HYDE; no residual term)")
+    save(ax.figure, "p41_capacity_mismatch_200")
 
     print("\ntimings (s):")
     for name, sim in sims.items():

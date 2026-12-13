@@ -9,7 +9,7 @@ from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.features.base import RIVER, FeatureHistory, FeatureLayer, feature_kind
 from eranshahr.features.ids import FeatureId, derived_id, feature_id
 from eranshahr.features.network import NetworkEdge, NetworkLayer
-from eranshahr.features.river import RiverLayer, RiverProfile
+from eranshahr.features.river import HYDRAULICS, RiverLayer, RiverProfile
 from eranshahr.features.spline import Polyline
 from eranshahr.features.topology import TopologyError
 
@@ -281,3 +281,21 @@ def test_river_is_a_builtin_feature_kind() -> None:
     kind = feature_kind("river")
     assert kind.layer_type is RiverLayer
     assert kind.kind == RIVER
+
+
+def test_depth_without_a_profile_uses_the_discharge() -> None:
+    """Regression (P4.1 review): an edge with width and discharge but no depth profile
+    gets its depth and velocity by the continuity split of both, not from the width
+    alone (w = 400 m carrying Q = 100 m³/s is 0.43 m deep, not navigable)."""
+    layer = RiverLayer({A: (0.0, 0.0), B: (1000.0, 0.0)}, tol=0.01, widths={})
+    layer = layer.add_edge(EUPHRATES, A, B, width=400.0, discharge=100.0)
+    edited = layer.with_profile(EUPHRATES, 400.0, discharge=100.0)
+    for lay in (layer, edited):
+        s = np.array([0.0, 500.0])
+        d, v = lay.depth(EUPHRATES, s), lay.velocity(EUPHRATES, s)
+        np.testing.assert_allclose(d, HYDRAULICS.split(400.0, 100.0)[0])
+        np.testing.assert_allclose(d, 0.43, atol=0.01)
+        np.testing.assert_allclose(400.0 * d * v, 100.0, rtol=1e-12)
+    # with the width alone the hydraulic geometry supplies the discharge too
+    bare = layer.with_profile(EUPHRATES, 400.0)
+    np.testing.assert_allclose(bare.depth(EUPHRATES, [0.0]), HYDRAULICS.from_width(400.0)[0])

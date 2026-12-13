@@ -108,8 +108,9 @@ def test_the_event_log_explains_a_famine() -> None:
     drought = Override.scale("great_drought", 0.3, when=Interval(5.0, 7.0))
     w = make_world(precipitation=400.0)
     w = type(w)(w.mesh, w.layers.override("precipitation", drought))
-    production = ProductionSystem(ProductionParams(harvest_sd=0.0, pastoral_density=0.0))
-    k0 = 0.02 * 0.625 * 0.5 * np.asarray(w.mass) / 250.0  # f_W(400) = 0.625
+    params = ProductionParams(harvest_sd=0.0, pastoral_offtake=0.0, extraction_efficiency=0.0)
+    production = ProductionSystem(params)
+    k0 = 0.015 * 0.625 * 0.5 * np.asarray(w.mass) / 250.0  # default y_max; f_W(400) = 0.625
     sim = run(
         w,
         [production, DemographySystem(DemographyParams(famine_event_min=1.0))],

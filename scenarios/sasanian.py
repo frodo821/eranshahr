@@ -53,11 +53,13 @@ from typing import Any, ClassVar, Final, Literal
 import numpy as np
 import shapely
 
+from eranshahr.core.provenance import SourceKind
 from eranshahr.core.time import Interval, ce
 from eranshahr.core.uncertain import Param, Uniform
 from eranshahr.data import DataPaths, StudyArea, StudyAreaConfig, blend_layers, build_study_area
 from eranshahr.data.cities import CityPosition, city_layer, locate
 from eranshahr.data.study_area import POPULATION_LOWER, POPULATION_UPPER, Progress
+from eranshahr.data.water import WaterBody, lake_level
 from eranshahr.engine.build import initial_population
 from eranshahr.engine.system import System
 from eranshahr.features.base import Effect, FeatureLayer, PolygonRegion
@@ -68,7 +70,13 @@ from eranshahr.features.partition import PartitionLayer
 from eranshahr.features.river import RiverEffect
 from eranshahr.features.spline import Polyline
 from eranshahr.layers import ConstantLayer, LayerSet, Override
-from eranshahr.layers.names import IRRIGATION_SUPPLY, POPULATION_DENSITY, PRECIPITATION
+from eranshahr.layers.base import FunctionLayer
+from eranshahr.layers.names import (
+    IRRIGATION_SUPPLY,
+    POPULATION_DENSITY,
+    PRECIPITATION,
+    SEA_LEVEL,
+)
 from eranshahr.mesh.fields import MeshFieldLayer
 from eranshahr.mesh.spec import Mesh
 from eranshahr.scenario.dsl import Params, Scenario
@@ -92,6 +100,7 @@ from eranshahr.systems import (
     WarParams,
     WarSystem,
 )
+from eranshahr.systems.production import FISH_PRODUCTIVITY
 from scenarios.sasanian_cities import CITIES
 
 __all__ = [
@@ -128,6 +137,96 @@ CTESIPHON: Final = (44.58, 33.09)
 PERSEPOLIS: Final = (52.89, 29.93)
 """(lon, lat) of Persepolis (Istakhr nearby), in Pars."""
 
+# -------------------------------------------------------------------------- water levels
+
+CASPIAN_LEVEL_KNOTS: Final = ((ce(180), -32.0), (ce(550), -32.0), (ce(650), -29.0))
+"""Caspian surface (m, modern-MSL datum), linear between knots, constant outside.
+Leroy et al. 2022 (Geomorphology 403, 108136, §3.1): about -32 m at AD 180 (cores Gha,
+C2); no data AD 180-450, "with caution, falling levels"; the mid-Sasanian lowstand at
+-31.5 to -32 m (the Tammisheh Wall terminus, 5th c., ca. -31.5 m; the 6th-c. Derbent
+Wall running into the sea to -33.8 m; Gorgan Bay cores), possibly lower (Kura delta
+hiatus at -42 to -37 m, cal AD 436-651, Hoogendoorn et al. 2005, with caveats); then
+the late Sasanian / early post-Sasanian moderate highstand at -28.5 to -29 m (6th-8th
+c.). The 2014 level was -27.4 m. Uncertainty: -42 to -28 m before 550."""
+
+URMIA_LEVEL: Final = 1274.0
+"""Lake Urmia's surface (m): its 20th-century level before the decline after 1995
+(about 1274 +- 3 m; the ETOPO surface, 1268 m, is the shrunken lake of the 2010s). No
+level is known for late antiquity; an assumption to override."""
+URMIA_DEPTH_BELOW_DEM: Final = 1.0
+"""Mean depth (m) under Urmia's DEM surface for the synthetic bed: with the 6 m between
+DEM and :data:`URMIA_LEVEL` it gives a mean depth of ~6 m at that level, the
+pre-decline value (Kelts & Shahrabi 1986)."""
+VAN_LEVEL: Final = 1647.5
+"""Lake Van's surface (m), the ETOPO surface; the lake varies by a few metres
+(Holocene levels within about +-10 m of today's late in the Holocene, Kempe & Degens)."""
+VAN_MEAN_DEPTH: Final = 171.0
+"""Lake Van's mean depth (m; max 451 m: Degens et al. 1984)."""
+HAMUN_LEVEL: Final = 474.0
+"""The Hamun-e Helmand (Sistan) surface (m): ETOPO shows the dry bed (470.5 m, flat);
+a full Hamun is a lake of 1-3 m. 474 m floods ~1,100 km2 of it inside the study area
+with a mean depth of ~2 m. Assumption (+-2 m); 476 m floods ~7,000 km2."""
+
+WATER_BODIES: Final = (
+    WaterBody("sea", (52.0, 26.5), SEA_LEVEL.name),
+    WaterBody("caspian", (51.0, 39.5), lake_level("caspian")),
+    WaterBody(
+        "urmia", (45.46, 37.51), lake_level("urmia"), surface=1268.0,
+        mean_depth=URMIA_DEPTH_BELOW_DEM,
+    ),
+    WaterBody(
+        "van", (42.93, 38.63), lake_level("van"), surface=1647.5, mean_depth=VAN_MEAN_DEPTH
+    ),
+    WaterBody("hamun", (61.26, 31.5), lake_level("hamun")),
+)  # fmt: skip
+"""The seas and lakes of the study area: the sea (the Gulf and the Gulf of Oman, one
+body), the Caspian, Urmia, Van and the Hamun. Smaller lakes (Bakhtegan, Maharlu,
+Sevan beyond 40 N) and modern reservoirs (Tharthar, Assad, Mosul, Karun dams: in ETOPO
+their flat surfaces replace the valley floors) are land."""
+
+
+FISH_WATERS: Final = {
+    "urmia_hypersaline": ((44.9, 37.0, 46.0, 38.4), 0.0),
+    "van_soda_lake": ((42.2, 38.2, 43.8, 39.0), 0.2),
+}
+"""``fish_productivity`` overrides (lon/lat box, factor; 1 elsewhere): Lake Urmia is
+hypersaline (brine shrimp, no fish); Lake Van is a soda lake with one fish, the pearl
+mullet (Alburnus tarichi), caught on its spawning runs."""
+
+
+def _caspian_level(t: float, points: Any) -> Any:
+    times = [k[0] for k in CASPIAN_LEVEL_KNOTS]
+    levels = [k[1] for k in CASPIAN_LEVEL_KNOTS]
+    return float(np.interp(t, times, levels))
+
+
+WATER_LEVELS: Final = (
+    ConstantLayer(SEA_LEVEL.name, 0.0, source="assumption: modern mean sea level"),
+    FunctionLayer(
+        lake_level("caspian"),
+        _caspian_level,
+        kind=SourceKind.HISTORICAL,
+        source="Leroy et al. 2022",
+        detail="Caspian level knots " + str(CASPIAN_LEVEL_KNOTS),
+    ),
+    # the unattested levels are scenario assumptions (kind OVERRIDE): they appear among
+    # the causes of what they affect (famines, capacity) like any other assumption
+    ConstantLayer(
+        lake_level("urmia"),
+        URMIA_LEVEL,
+        source="assumption: 20th-c. level",
+        kind=SourceKind.OVERRIDE,
+    ),
+    ConstantLayer(lake_level("van"), VAN_LEVEL, source="ETOPO 2022 surface"),
+    ConstantLayer(
+        lake_level("hamun"),
+        HAMUN_LEVEL,
+        source="assumption: a full Hamun",
+        kind=SourceKind.OVERRIDE,
+    ),
+)
+"""The level layers of :data:`WATER_BODIES` (override them to move the coasts)."""
+
 SASANIAN: Final = StudyAreaConfig(
     name="sasanian",
     bbox=SASANIAN_LONLAT_BOUNDS,
@@ -135,6 +234,8 @@ SASANIAN: Final = StudyAreaConfig(
     period=PERIOD,
     fine_size=5_000.0,
     coarse_size=25_000.0,
+    water_bodies=WATER_BODIES,
+    water_levels=WATER_LEVELS,
 )
 """The study area configuration (see :class:`~eranshahr.data.StudyAreaConfig` for the
 size and data parameters)."""
@@ -367,11 +468,25 @@ class Baseline(Scenario):
             return super().effects(p)
         return (*super().effects(p), RoadEffect(), RiverEffect(), IrrigationEffect())
 
+    def layers(self, base: LayerSet, p: Params) -> LayerSet:
+        """The study area's layers plus ``fish_productivity`` (:data:`FISH_WATERS`)."""
+        layers = super().layers(base, p)
+        if self.area is None or FISH_PRODUCTIVITY in layers:
+            return layers
+        fish = ConstantLayer(FISH_PRODUCTIVITY, 1.0, source="assumption: fish productivity")
+        layers = layers.with_layer(fish)
+        from eranshahr.features.base import region_mask
+
+        for name, (bounds, factor) in FISH_WATERS.items():
+            where = region_mask(_lonlat_region(self.projection, bounds))
+            layers = layers.override(FISH_PRODUCTIVITY, Override.set(name, factor, where=where))
+        return layers
+
     def system_params(self, p: Params) -> dict[str, Any]:
         """The parameter dataclasses of the systems (a variant changes one with
         ``dataclasses.replace`` on ``super().system_params(p)[name]``)."""
         return {
-            "production": ProductionParams(calibrate=True),
+            "production": ProductionParams(),
             "demography": DemographyParams(shocks=(PLAGUE,)),
             "local_exchange": LocalExchangeParams(),
             "migration": MigrationParams(),
@@ -393,8 +508,7 @@ class Baseline(Scenario):
         )
 
     def initial(self, layers: LayerSet, world: World, p: Params, t0: float) -> Mapping[str, Any]:
-        """HYDE's population at the run's start ``t0`` (production calibrates its
-        residual capacity against it)."""
+        """HYDE's population at the run's start ``t0``."""
         return {"population": initial_population(layers, world, t0)}
 
 

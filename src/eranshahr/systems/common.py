@@ -13,7 +13,7 @@ from eranshahr.engine.system import SystemContext
 from eranshahr.state.polity import Membership
 
 __all__ = [
-    "CAPACITY_RESIDUAL",
+    "CAPACITY_SOURCES",
     "CARRYING_CAPACITY",
     "CITY_REFERENCE",
     "FOOD",
@@ -36,8 +36,9 @@ POPULATION: Final = "population"
 mass``)."""
 CARRYING_CAPACITY: Final = "carrying_capacity"
 """Persons per node the land supports in an average year, ``(N,)``."""
-CAPACITY_RESIDUAL: Final = "capacity_residual"
-"""Persons per node supported by what production does not model (calibration), ``(N,)``."""
+CAPACITY_SOURCES: Final = "capacity_sources"
+"""The carrying capacity by source (a ``CapacitySources``: rain-fed, irrigated,
+groundwater, pastoral, fish, urban exports and imports, persons per node)."""
 FOOD: Final = "food"
 """Grain equivalent produced this year per node, kg/yr, ``(N,)``."""
 FOOD_RATIO: Final = "food_ratio"

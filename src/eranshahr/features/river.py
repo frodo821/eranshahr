@@ -19,9 +19,13 @@ polygonisation and snapping. Split pieces keep the downstream direction.
 Per edge, a **profile** gives values at the curve's control points, interpolated
 linearly in arc length between them (:class:`RiverProfile`):
 
-- ``width`` (metres, > 0): the channel's width at bankfull, the quantity crossing costs
-  and navigability depend on;
-- ``discharge`` (m³/s, >= 0), optional: carried for models (irrigation, floods).
+- ``width`` (metres, > 0): the channel's width, the quantity crossing costs depend on;
+- ``discharge`` (m³/s, >= 0), optional: mean flow, carried for models (irrigation,
+  floods);
+- ``depth`` (metres, > 0) and ``velocity`` (mean velocity, m/s, >= 0), optional: the
+  hydraulics boats depend on (navigability, speed). Where a profile has none they are
+  derived from the width by the hydraulic geometry :data:`HYDRAULICS`
+  (:class:`HydraulicGeometry`), so a layer built from widths alone still navigates.
 
 When an edit splits an edge, each piece's profile is the parent's restricted to the
 piece (values at the cut points interpolated in arc length), so widths are continuous
@@ -77,16 +81,21 @@ crossing costs the distinction does not matter: one rule prices every arc
 
   So a crossing costs exactly one ``crossing_distance`` whatever the path, and walking
   along the bank over dry nodes costs nothing extra.
-- **Boats.** Between consecutive river points, directed arcs labelled ``"rivers"``:
-  downstream ``length * DOWNSTREAM_FACTOR * c``, upstream (towing)
-  ``length * UPSTREAM_FACTOR * c`` with ``c`` the mean terrain cost of the two ends. On
+- **Boats.** Between consecutive river points, directed arcs labelled ``"rivers"``
+  priced by travel time (:class:`Boats`): with ``u_b`` the boat's speed in still water,
+  ``v`` the mean current velocity of the two ends, ``u_tow`` the towing speed and
+  ``u_walk`` the walking speed the land cost unit stands for, downstream costs
+  ``length * φ * u_walk / (u_b + v)`` and upstream ``length * φ * u_walk / max(u_b - v,
+  u_tow)``; ``φ`` (``freight``) is the effort of moving a load by boat relative to a pack
+  animal at the same speed (Diocletian's Price Edict: river freight several times
+  cheaper than land). The terrain cost of the banks plays no part. On
   embedded stems the points are the river nodes along tagged edges (a node's width: the
   widest line within ``eps``); on feature-only reaches they are the centreline resampled
   at ``access_spacing`` (default: the mesh's median edge length), joined to their
   nearest mesh node by access arcs labelled ``"rivers.access"`` that carry half a
   crossing (getting into the water; nothing when that mesh node is itself in the water,
   water to water). A boat trip thus costs one crossing for boarding and alighting plus
-  the travel. Where the width at either end of a step is below :data:`NAVIGABLE_WIDTH`
+  the travel. Where the depth at either end of a step is below the boats' ``draft``
   there is no boat arc (the reach still costs to cross).
 - **Bridges.** Arcs labelled with the roads effect's name (``"roads"``; not its
   ``"roads.access"`` arcs) pay ``BRIDGE_FACTOR`` times their crossing costs. The
@@ -131,11 +140,11 @@ __all__ = [
     "BRIDGE_FACTOR",
     "CROSSING_BASE_DISTANCE",
     "CROSSING_DISTANCE_PER_WIDTH",
-    "DOWNSTREAM_FACTOR",
     "EMBED_DISTANCE_REL",
-    "NAVIGABLE_WIDTH",
+    "HYDRAULICS",
     "RIVER_TAG",
-    "UPSTREAM_FACTOR",
+    "Boats",
+    "HydraulicGeometry",
     "RiverEffect",
     "RiverLayer",
     "RiverPositions",
@@ -153,12 +162,6 @@ CROSSING_DISTANCE_PER_WIDTH: Final = 20.0
 all, a 1 km Tigris: 21 km)."""
 BRIDGE_FACTOR: Final = 0.1
 """Fraction of the crossing cost paid on a bridge."""
-DOWNSTREAM_FACTOR: Final = 0.1
-"""Boat travel downstream, cost per metre relative to the terrain cost per metre."""
-UPSTREAM_FACTOR: Final = 0.4
-"""Boat travel upstream (towing, poling), cost per metre relative to the terrain's."""
-NAVIGABLE_WIDTH: Final = 50.0
-"""Narrowest channel (metres) with boat arcs."""
 EMBED_DISTANCE_REL: Final = 0.01
 """``eps = EMBED_DISTANCE_REL * median mesh edge length + layer tol`` is the river
 effect's one distance: points within ``eps`` of a centreline are in the water; a river
@@ -169,6 +172,115 @@ tagged mesh node must lie that close to a centreline."""
 _JOIN_POINTS: Final = 9
 """Points on each round-join arc of :meth:`RiverLayer.band`."""
 _EMBEDDED_SHARE: Final = 1e-3
+
+
+@dataclass(frozen=True)
+class HydraulicGeometry:
+    """Downstream hydraulic geometry (Leopold & Maddock 1953): with the mean discharge
+    ``Q`` (m³/s), width ``w = a Q^b`` (m), depth ``d = c Q^f`` (m) and mean velocity
+    ``v = k Q^m`` (m/s), where continuity ``w d v = Q`` fixes ``k = 1 / (a c)`` and
+    ``m = 1 - b - f``. Defaults: the global fit of Moody & Troutman (2002),
+    ``w = 7.2 Q^0.50``, ``d = 0.27 Q^0.39`` (so ``v = 0.514 Q^0.11``).
+
+    Given a measured width (GRWL), :meth:`split` keeps continuity and divides ``Q / w``
+    between depth and velocity in the ratio of their exponents ``f : m`` (exactly the
+    relations above when ``w = a Q^b``)."""
+
+    a: float = 7.2
+    b: float = 0.5
+    c: float = 0.27
+    f: float = 0.39
+
+    def __post_init__(self) -> None:
+        for name in ("a", "b", "c", "f"):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and v > 0):
+                raise ValueError(f"{name} must be positive and finite, got {v}")
+        if not self.b + self.f < 1:
+            raise ValueError("need b + f < 1 (the velocity exponent m = 1 - b - f > 0)")
+
+    @property
+    def k(self) -> float:
+        return 1.0 / (self.a * self.c)
+
+    @property
+    def m(self) -> float:
+        return 1.0 - self.b - self.f
+
+    def width(self, discharge: ArrayLike) -> NDArray[np.float64]:
+        q = np.clip(np.asarray(discharge, dtype=np.float64), 0.0, None)
+        out: NDArray[np.float64] = self.a * q**self.b
+        return out
+
+    def discharge(self, width: ArrayLike) -> NDArray[np.float64]:
+        """The discharge of a channel ``width`` metres wide (inverse of :meth:`width`)."""
+        w = np.clip(np.asarray(width, dtype=np.float64), 0.0, None)
+        out: NDArray[np.float64] = (w / self.a) ** (1.0 / self.b)
+        return out
+
+    def split(
+        self, width: ArrayLike, discharge: ArrayLike
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Depth and velocity of a channel of measured ``width`` carrying ``discharge``:
+        ``d v = Q / w`` divided by the exponents, ``d = c (a Q / w)^(f / (f + m))``,
+        ``v = Q / (w d)``. Zero discharge: depth 0, velocity 0."""
+        w = np.asarray(width, dtype=np.float64)
+        q = np.clip(np.asarray(discharge, dtype=np.float64), 0.0, None)
+        unit = np.where(w > 0, q / np.where(w > 0, w, 1.0), 0.0)
+        d = self.c * (self.a * unit) ** (self.f / (self.f + self.m))
+        v = np.where(d > 0, unit / np.where(d > 0, d, 1.0), 0.0)
+        return d, v
+
+    def from_width(self, width: ArrayLike) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Depth and velocity of a channel of ``width`` carrying the discharge that width
+        implies (when nothing but the width is known)."""
+        return self.split(width, self.discharge(width))
+
+
+HYDRAULICS: Final = HydraulicGeometry()
+"""The default hydraulic geometry (Moody & Troutman 2002)."""
+
+
+@dataclass(frozen=True)
+class Boats:
+    """River boats in the routing graph (see the module docstring), all in SI units.
+
+    - ``draft`` (m): shallowest depth with boat arcs (a loaded river boat or raft of
+      antiquity draws 0.5-1 m);
+    - ``boat_speed`` ``u_b`` (m/s): speed through still water (rowed, poled or sailed
+      river craft, ~1 m/s, 30-40 km a day);
+    - ``tow_speed`` ``u_tow`` (m/s): the slowest upstream progress (towing from the bank,
+      15-20 km a day), used where the current beats the boat;
+    - ``walk_speed`` ``u_walk`` (m/s): the speed of a loaded traveller on flat dry land,
+      the speed the land cost unit (1 per metre) stands for (a caravan's 25-30 km a day);
+    - ``freight`` ``φ``: the effort of moving a load by boat relative to a pack animal at
+      the same speed. Diocletian's Price Edict (301 CE) prices freight by land, river and
+      sea at roughly 30 : 5 : 1 per ton-mile; at the default speeds ``φ = 0.2`` gives a
+      downstream:upstream mean of about 1/4 of the land cost, of that order.
+    """
+
+    draft: float = 1.0
+    boat_speed: float = 1.0
+    tow_speed: float = 0.4
+    walk_speed: float = 1.1
+    freight: float = 0.2
+
+    def __post_init__(self) -> None:
+        for name in ("draft", "boat_speed", "tow_speed", "walk_speed", "freight"):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and v > 0):
+                raise ValueError(f"{name} must be positive and finite, got {v}")
+
+    def cost_per_metre(
+        self, velocity: ArrayLike
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(downstream, upstream)`` cost per metre of channel for currents ``velocity``
+        (m/s), in the land cost unit."""
+        v = np.clip(np.asarray(velocity, dtype=np.float64), 0.0, None)
+        scale = self.freight * self.walk_speed
+        down: NDArray[np.float64] = scale / (self.boat_speed + v)
+        up: NDArray[np.float64] = scale / np.maximum(self.boat_speed - v, self.tow_speed)
+        return down, up
 
 
 def crossing_distance(width: ArrayLike) -> NDArray[np.float64]:
@@ -187,45 +299,66 @@ def _readonly(arr: NDArray[Any]) -> NDArray[Any]:
 @dataclass(frozen=True, eq=False)
 class RiverProfile:
     """Values at an edge's control points, linear in arc length between them: ``width``
-    (metres, > 0) and optionally ``discharge`` (m³/s, >= 0). Arrays are read-only."""
+    (metres, > 0) and optionally ``discharge`` (m³/s, >= 0), ``depth`` (metres, >= 0)
+    and ``velocity`` (m/s, >= 0). Arrays are read-only."""
 
     width: NDArray[np.float64]
     discharge: NDArray[np.float64] | None = None
+    depth: NDArray[np.float64] | None = None
+    velocity: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         w = np.array(self.width, dtype=np.float64).reshape(-1)
         if len(w) < 2 or not np.all(np.isfinite(w) & (w > 0)):
             raise ValueError("a width profile needs >= 2 positive finite values")
         object.__setattr__(self, "width", _readonly(w))
-        if self.discharge is not None:
-            q = np.array(self.discharge, dtype=np.float64).reshape(-1)
-            if q.shape != w.shape or not np.all(np.isfinite(q) & (q >= 0)):
-                raise ValueError("a discharge profile needs one finite value >= 0 per width")
-            object.__setattr__(self, "discharge", _readonly(q))
+        for name in ("discharge", "depth", "velocity"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            arr = np.array(value, dtype=np.float64).reshape(-1)
+            if arr.shape != w.shape or not np.all(np.isfinite(arr) & (arr >= 0)):
+                raise ValueError(f"a {name} profile needs one finite value >= 0 per width")
+            object.__setattr__(self, name, _readonly(arr))
 
     @classmethod
     def at_points(
-        cls, n: int, width: ArrayLike, discharge: ArrayLike | None = None
+        cls,
+        n: int,
+        width: ArrayLike,
+        discharge: ArrayLike | None = None,
+        depth: ArrayLike | None = None,
+        velocity: ArrayLike | None = None,
     ) -> RiverProfile:
         """A profile over ``n`` control points; scalars are broadcast. ``ValueError`` if
         an array has another length."""
-        w = np.asarray(width, dtype=np.float64)
-        if w.ndim == 0:
-            w = np.full(n, float(w))
-        if w.shape != (n,):
-            raise ValueError(f"expected {n} widths (one per control point), got {w.shape}")
-        q = None
-        if discharge is not None:
-            q = np.asarray(discharge, dtype=np.float64)
-            if q.ndim == 0:
-                q = np.full(n, float(q))
-            if q.shape != (n,):
-                raise ValueError(f"expected {n} discharges, got {q.shape}")
-        return cls(w, q)
 
-    def signature(self) -> tuple[tuple[float, ...], tuple[float, ...] | None]:
-        q = None if self.discharge is None else tuple(self.discharge.tolist())
-        return tuple(self.width.tolist()), q
+        def per_point(name: str, value: ArrayLike | None) -> NDArray[np.float64] | None:
+            if value is None:
+                return None
+            arr = np.asarray(value, dtype=np.float64)
+            if arr.ndim == 0:
+                arr = np.full(n, float(arr))
+            if arr.shape != (n,):
+                raise ValueError(
+                    f"expected {n} {name} values (one per control point), got {arr.shape}"
+                )
+            return arr
+
+        w = per_point("width", width)
+        assert w is not None
+        return cls(
+            w,
+            per_point("discharge", discharge),
+            per_point("depth", depth),
+            per_point("velocity", velocity),
+        )
+
+    def signature(self) -> tuple[tuple[float, ...] | None, ...]:
+        return tuple(
+            None if a is None else tuple(a.tolist())
+            for a in (self.width, self.discharge, self.depth, self.velocity)
+        )
 
 
 @dataclass(frozen=True, eq=False)
@@ -272,13 +405,16 @@ class RiverLayer:
         discharges: Mapping[FeatureId, ArrayLike] | None = None,
         properties: Mapping[FeatureId, Properties] | None = None,
         origins: Mapping[FeatureId, FeatureId] | None = None,
+        depths: Mapping[FeatureId, ArrayLike] | None = None,
+        velocities: Mapping[FeatureId, ArrayLike] | None = None,
     ) -> None:
         """Nodes and edges as for ``NetworkLayer`` (edge curves run downstream);
-        ``widths`` per edge (a scalar or one value per control point), ``discharges``
-        optional likewise. ``KeyError`` for a profile of an unknown edge, ``ValueError``
-        for an edge without width or a bad profile; ``TopologyError`` for a cycle."""
+        ``widths`` per edge (a scalar or one value per control point); ``discharges``,
+        ``depths`` and ``velocities`` optional likewise. ``KeyError`` for a profile of an
+        unknown edge, ``ValueError`` for an edge without width or a bad profile;
+        ``TopologyError`` for a cycle."""
         network = NetworkLayer(nodes, edges, tol=tol, properties=properties, origins=origins)
-        self._setup(network, _profiles(network, widths, discharges))
+        self._setup(network, _profiles(network, widths, discharges, depths, velocities))
 
     @classmethod
     def of(
@@ -286,10 +422,12 @@ class RiverLayer:
         network: NetworkLayer,
         widths: Mapping[FeatureId, ArrayLike],
         discharges: Mapping[FeatureId, ArrayLike] | None = None,
+        depths: Mapping[FeatureId, ArrayLike] | None = None,
+        velocities: Mapping[FeatureId, ArrayLike] | None = None,
     ) -> RiverLayer:
         """A river layer over an existing network (edges oriented downstream)."""
         layer = cls.__new__(cls)
-        layer._setup(network, _profiles(network, widths, discharges))
+        layer._setup(network, _profiles(network, widths, discharges, depths, velocities))
         return layer
 
     def _setup(self, network: NetworkLayer, profiles: Mapping[FeatureId, RiverProfile]) -> None:
@@ -386,6 +524,32 @@ class RiverLayer:
             raise ValueError(f"river edge {fid} has no discharge profile")
         return self._interp(fid, s, q)
 
+    def depth(self, fid: FeatureId, s: ArrayLike) -> NDArray[np.float64]:
+        """Mean depth (metres) at arc lengths ``s`` along ``fid``: the depth profile; where
+        the edge has none, the continuity split of its width and discharge
+        (:meth:`HydraulicGeometry.split` of :data:`HYDRAULICS`), or with no discharge
+        profile either the hydraulic geometry of the width alone (``from_width``)."""
+        prof = self.profile(fid)
+        if prof.depth is not None:
+            return self._interp(fid, s, prof.depth)
+        return self._hydraulic(fid, s)[0]
+
+    def _hydraulic(
+        self, fid: FeatureId, s: ArrayLike
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        width = self.width(fid, s)
+        if self.profile(fid).discharge is not None:
+            return HYDRAULICS.split(width, self.discharge(fid, s))
+        return HYDRAULICS.from_width(width)
+
+    def velocity(self, fid: FeatureId, s: ArrayLike) -> NDArray[np.float64]:
+        """Mean velocity (m/s) at arc lengths ``s`` along ``fid``: the velocity profile,
+        or the hydraulic geometry of the width and discharge (as :meth:`depth`)."""
+        prof = self.profile(fid)
+        if prof.velocity is not None:
+            return self._interp(fid, s, prof.velocity)
+        return self._hydraulic(fid, s)[1]
+
     def centreline(self, fid: FeatureId) -> tuple[Points, NDArray[np.float64]]:
         """The polyline of ``fid`` at the layer's ``tol`` (upstream first) and the arc
         length of each vertex along the curve."""
@@ -434,16 +598,32 @@ class RiverLayer:
         """Per shapely geometry, the largest width of the centreline segments within
         ``distance`` of it (each evaluated at its point nearest the geometry); ``0``
         where there is none."""
+        out: NDArray[np.float64] = self._near(geoms, distance, self.width)
+        return out
+
+    def _depths_near(
+        self, geoms: Any, distance: float
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Per geometry, the largest depth of the centreline segments within ``distance``
+        and the velocity of that deepest segment (0, 0 where there is none)."""
+        d, v = self._near(geoms, distance, self.depth, self.velocity)
+        return d, v
+
+    def _near(self, geoms: Any, distance: float, quantity: Any, companion: Any = None) -> Any:
+        """``_widths_near`` for any profile quantity (``quantity(fid, s)``); with
+        ``companion``, also that quantity at the segment where ``quantity`` is largest."""
         geoms = np.asarray(geoms, dtype=object)
         out = np.zeros(len(geoms))
+        other = np.zeros(len(geoms))
+        result = out if companion is None else (out, other)
         if not len(geoms) or not self.ids:
-            return out
+            return result
         tree, seg_edge, a, b, sa, sb = self._segments
         qi, ti = tree.query(geoms, predicate="dwithin", distance=distance)
         qi = np.asarray(qi, dtype=np.intp)
         ti = np.asarray(ti, dtype=np.intp)
         if not len(qi):
-            return out
+            return result
         near = shapely.get_coordinates(shapely.shortest_line(tree.geometries[ti], geoms[qi]))
         p = near[0::2]
         d = b[ti] - a[ti]
@@ -451,11 +631,20 @@ class RiverLayer:
         t = np.clip(np.einsum("ij,ij->i", p - a[ti], d) / np.where(den > 0, den, 1.0), 0, 1)
         s = sa[ti] + t * (sb[ti] - sa[ti])
         w = np.empty(len(ti))
+        c = np.empty(len(ti))
         for k in np.unique(seg_edge[ti]):
             mask = seg_edge[ti] == k
-            w[mask] = self.width(self.ids[int(k)], s[mask])
+            w[mask] = quantity(self.ids[int(k)], s[mask])
+            if companion is not None:
+                c[mask] = companion(self.ids[int(k)], s[mask])
         np.maximum.at(out, qi, w)
-        return out
+        if companion is None:
+            return out
+        order = np.lexsort((-c, -w, qi))  # per geometry: largest quantity first
+        first = np.ones(len(order), dtype=bool)
+        first[1:] = qi[order][1:] != qi[order][:-1]
+        other[qi[order][first]] = c[order][first]
+        return out, other
 
     def band(self, fid: FeatureId | None = None) -> Any:
         """The channel as a surface: the centreline of ``fid`` (or of every edge, unioned)
@@ -501,16 +690,18 @@ class RiverLayer:
         width: ArrayLike,
         discharge: ArrayLike | None = None,
         properties: Properties | None = None,
+        depth: ArrayLike | None = None,
+        velocity: ArrayLike | None = None,
     ) -> RiverLayer:
         """Add a reach flowing from node ``start`` (upstream) to node ``end`` through
-        control points ``via``; ``width``/``discharge`` are scalars or one value per
-        control point (``start``, ``*via``, ``end``). Crossings split both rivers as in
-        ``NetworkLayer.add_edge``. ``TopologyError`` if the reach closes a cycle (or for
-        any network invariant), ``KeyError`` for unknown nodes."""
+        control points ``via``; ``width``/``discharge``/``depth``/``velocity`` are scalars
+        or one value per control point (``start``, ``*via``, ``end``). Crossings split
+        both rivers as in ``NetworkLayer.add_edge``. ``TopologyError`` if the reach
+        closes a cycle (or for any network invariant), ``KeyError`` for unknown nodes."""
         eid = parse_id(eid)
         via_pts = np.asarray(via, dtype=np.float64).reshape(-1, 2)
         n = len(via_pts) + 2
-        prof = RiverProfile.at_points(n, width, discharge)
+        prof = RiverProfile.at_points(n, width, discharge, depth, velocity)
         net = self._network.add_edge(eid, start, end, via_pts, properties)
         curve = CatmullRom(
             np.vstack([np.asarray(self.nodes[start]), via_pts, np.asarray(self.nodes[end])])
@@ -537,14 +728,19 @@ class RiverLayer:
         return self._derived(self._network.with_properties(fid, properties), {})
 
     def with_profile(
-        self, fid: FeatureId, width: ArrayLike, discharge: ArrayLike | None = None
+        self,
+        fid: FeatureId,
+        width: ArrayLike,
+        discharge: ArrayLike | None = None,
+        depth: ArrayLike | None = None,
+        velocity: ArrayLike | None = None,
     ) -> RiverLayer:
         """The layer with the profile of ``fid`` replaced (scalars broadcast)."""
         n = len(self.edges[self._known(fid)].curve.control_points)
         layer = RiverLayer.__new__(RiverLayer)
         layer._setup(
             self._network,
-            {**self._profiles, fid: RiverProfile.at_points(n, width, discharge)},
+            {**self._profiles, fid: RiverProfile.at_points(n, width, discharge, depth, velocity)},
         )
         return layer
 
@@ -645,8 +841,15 @@ def _profiles(
     network: NetworkLayer,
     widths: Mapping[FeatureId, ArrayLike],
     discharges: Mapping[FeatureId, ArrayLike] | None,
+    depths: Mapping[FeatureId, ArrayLike] | None = None,
+    velocities: Mapping[FeatureId, ArrayLike] | None = None,
 ) -> dict[FeatureId, RiverProfile]:
-    for what, table in (("width", widths), ("discharge", discharges or {})):
+    for what, table in (
+        ("width", widths),
+        ("discharge", discharges or {}),
+        ("depth", depths or {}),
+        ("velocity", velocities or {}),
+    ):
         unknown = sorted(set(table) - set(network.edges))
         if unknown:
             raise KeyError(f"{what} given for unknown river edges {unknown}")
@@ -655,7 +858,13 @@ def _profiles(
         if e not in widths:
             raise ValueError(f"river edge {e} has no width")
         n = len(network.edges[e].curve.control_points)
-        out[e] = RiverProfile.at_points(n, widths[e], (discharges or {}).get(e))
+        out[e] = RiverProfile.at_points(
+            n,
+            widths[e],
+            (discharges or {}).get(e),
+            (depths or {}).get(e),
+            (velocities or {}).get(e),
+        )
     return out
 
 
@@ -730,8 +939,15 @@ def _split_profile(
         local = _curve_stations(piece)
         at = np.clip(offset + local, 0.0, stations[-1])
         w = np.interp(at, stations, profile.width)
-        q = None if profile.discharge is None else np.interp(at, stations, profile.discharge)
-        out.append(RiverProfile(w, q))
+
+        def cut(
+            values: NDArray[np.float64] | None, at: NDArray[np.float64] = at
+        ) -> NDArray[np.float64] | None:
+            return None if values is None else np.interp(at, stations, values)
+
+        out.append(
+            RiverProfile(w, cut(profile.discharge), cut(profile.depth), cut(profile.velocity))
+        )
         offset += float(local[-1])
     return out
 
@@ -777,8 +993,10 @@ class RiverEffect(Effect):
     are bridges where they cross a river (the roads effect's name; the effect is ordered
     ``after`` it, a soft constraint, so it also works without roads). ``access_spacing``
     (metres) spaces boat stops on feature-only reaches (default: the mesh's median edge
-    length). Registered as the built-in effect ``"rivers"`` (zero-argument construction:
-    layer ``"rivers"``, roads ``"roads"``).
+    length). ``boats``: draft, speeds and freight factor of the river boats
+    (:class:`Boats`, scenario parameters). Registered as the built-in effect
+    ``"rivers"`` (zero-argument construction: layer ``"rivers"``, roads ``"roads"``,
+    default boats).
     """
 
     name = "rivers"
@@ -789,6 +1007,7 @@ class RiverEffect(Effect):
         *,
         roads: str = "roads",
         access_spacing: float | None = None,
+        boats: Boats | None = None,
     ) -> None:
         if access_spacing is not None and not (
             math.isfinite(access_spacing) and access_spacing > 0
@@ -799,6 +1018,7 @@ class RiverEffect(Effect):
         self.layer = layer
         self.roads = roads
         self.access_spacing = access_spacing
+        self.boats = boats or Boats()
         self.after = (roads,)
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
@@ -860,13 +1080,14 @@ class RiverEffect(Effect):
         eps: float,
     ) -> RoutingGraph:
         """Boat arcs along the tagged mesh edges whose two ends are navigable (a node's
-        width: the widest river within ``eps`` of it)."""
+        depth and velocity: those of the deepest river within ``eps`` of it)."""
         if not len(tagged):
             return graph
         used = np.unique(tagged)
-        width = np.zeros(len(nodes))
-        width[used] = rivers._widths_near(shapely.points(nodes[used]), eps)
-        ok = np.minimum(width[tagged[:, 0]], width[tagged[:, 1]]) >= NAVIGABLE_WIDTH
+        depth = np.zeros(len(nodes))
+        vel = np.zeros(len(nodes))
+        depth[used], vel[used] = rivers._depths_near(shapely.points(nodes[used]), eps)
+        ok = np.minimum(depth[tagged[:, 0]], depth[tagged[:, 1]]) >= self.boats.draft
         pairs = tagged[ok]
         if not len(pairs):
             return graph
@@ -875,7 +1096,8 @@ class RiverEffect(Effect):
         down = np.where(
             (np.einsum("ij,ij->i", d, pos.tangent) >= 0)[:, None], pairs, pairs[:, ::-1]
         )
-        return _boat_arcs(graph, down, self.name)
+        v = 0.5 * (vel[pairs[:, 0]] + vel[pairs[:, 1]])
+        return _boat_arcs(graph, down, self.name, v, self.boats)
 
     def _reach_boats(
         self,
@@ -894,12 +1116,16 @@ class RiverEffect(Effect):
         widths: list[NDArray[np.float64]] = [np.zeros(len(node_ids))]
         n_new = len(node_ids)
         steps: list[NDArray[np.intp]] = []
+        step_v: list[NDArray[np.float64]] = []
         for e in free:
             pts, s = rivers.centreline(e)
             dense = densify(pts, spacing)
             chord = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
             dchord = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(dense, axis=0).T))])
-            w = rivers.width(e, np.clip(np.interp(dchord, chord, s), 0.0, s[-1]))
+            at = np.clip(np.interp(dchord, chord, s), 0.0, s[-1])
+            w = rivers.width(e, at)
+            depth = rivers.depth(e, at)
+            vel = rivers.velocity(e, at)
             local = np.empty(len(dense), dtype=np.intp)
             local[0] = index[rivers.edges[e].start]
             local[-1] = index[rivers.edges[e].end]
@@ -909,9 +1135,11 @@ class RiverEffect(Effect):
             widths[0][local[0]] = max(widths[0][local[0]], w[0])
             widths[0][local[-1]] = max(widths[0][local[-1]], w[-1])
             widths.append(w[1:-1])
-            nav = np.minimum(w[:-1], w[1:]) >= NAVIGABLE_WIDTH
+            nav = np.minimum(depth[:-1], depth[1:]) >= self.boats.draft
             steps.append(np.column_stack([local[:-1], local[1:]])[nav])
+            step_v.append((0.5 * (vel[:-1] + vel[1:]))[nav])
         step = np.concatenate(steps).reshape(-1, 2) if steps else np.zeros((0, 2), np.intp)
+        step_vel = np.concatenate(step_v) if step_v else np.zeros(0)
         if not len(step):
             return graph
         used = np.unique(step)
@@ -920,7 +1148,7 @@ class RiverEffect(Effect):
         renum = np.full(n_new, -1, dtype=np.intp)
         renum[used] = np.arange(len(used), dtype=np.intp)
         graph, idx = graph.with_nodes(xy)
-        graph = _boat_arcs(graph, idx[renum[step]], self.name)
+        graph = _boat_arcs(graph, idx[renum[step]], self.name, step_vel, self.boats)
         mesh_node = graph.nearest_nodes(xy)
         surcharge = np.where(
             wet[mesh_node],
@@ -1085,15 +1313,20 @@ def _crossing_costs(
     return added
 
 
-def _boat_arcs(graph: RoutingGraph, down: NDArray[np.intp], label: str) -> RoutingGraph:
-    """For each ``(upstream, downstream)`` node pair, the downstream and upstream arcs."""
+def _boat_arcs(
+    graph: RoutingGraph,
+    down: NDArray[np.intp],
+    label: str,
+    velocity: NDArray[np.float64],
+    boats: Boats,
+) -> RoutingGraph:
+    """For each ``(upstream, downstream)`` node pair with mean current ``velocity``, the
+    downstream and upstream arcs (:meth:`Boats.cost_per_metre`)."""
     length = np.hypot(*(graph.coords[down[:, 1]] - graph.coords[down[:, 0]]).T)
-    cost = graph.node_costs[down].mean(axis=1)
-    floor = 1e-9 * max(float(np.median(length)), 1.0)
-    base = np.maximum(length, floor) * cost
-    return graph.with_edges(
-        down, DOWNSTREAM_FACTOR * base, label=label, reverse_weights=UPSTREAM_FACTOR * base
-    )
+    floor = 1e-9 * max(float(np.median(length)), 1.0) if len(length) else 1.0
+    base = np.maximum(length, floor)
+    per_down, per_up = boats.cost_per_metre(velocity)
+    return graph.with_edges(down, per_down * base, label=label, reverse_weights=per_up * base)
 
 
 def _relabelled(

@@ -13,7 +13,7 @@ from eranshahr.data import (
     build_river_network,
     check_export,
 )
-from eranshahr.data.rivers import hydraulic_width
+from eranshahr.data.rivers import RiverData, hydraulic_width
 from eranshahr.data.sources import HydroRivers
 from eranshahr.data.sources.base import load_vector
 from eranshahr.data.sources.grwl import GRWL_LICENCE
@@ -176,3 +176,89 @@ def test_large_rivers_can_be_straight_polylines(tmp_path: Path) -> None:
     cps = layer.edges[rid(4)].curve.control_points
     for p in cps:
         assert np.min(np.hypot(*(pts - p).T)) < 1e-6
+
+
+def test_depth_and_velocity_by_continuity(tmp_path: Path) -> None:
+    """Profiles carry depth and velocity with ``w d v = Q``: the hydraulic geometry
+    where the width is the hydraulic one, the measured width split by ``f : m``."""
+    from eranshahr.features.river import HYDRAULICS
+
+    data = build_river_network(
+        _reaches(tmp_path),
+        PROJ,
+        bbox=BBOX,
+        options=RiverOptions(simplify_tol=200, grwl_radius=5_000),
+        widths=_grwl(),
+    )
+    layer = data.layer
+    for e in layer.ids:
+        p = layer.profile(e)
+        assert p.depth is not None
+        assert p.velocity is not None
+        assert p.discharge is not None
+        np.testing.assert_allclose(p.width * p.depth * p.velocity, p.discharge, rtol=1e-12)
+    trib = layer.profile(feature_id("river", "1"))  # Q = 100, hydraulic width upstream
+    assert trib.depth is not None
+    assert trib.velocity is not None
+    np.testing.assert_allclose(trib.depth[0], 0.27 * 100.0**0.39, rtol=1e-12)
+    np.testing.assert_allclose(trib.velocity[0], 100.0**0.11 / (7.2 * 0.27), rtol=1e-12)
+    main = layer.profile(feature_id("river", "4"))  # GRWL: 480 m, Q 160-170
+    assert main.depth is not None
+    assert main.discharge is not None
+    q = main.discharge
+    expected, _ = HYDRAULICS.split(480.0, q)
+    np.testing.assert_allclose(main.depth, expected, rtol=1e-12)
+    assert np.all(main.depth < 0.27 * q**0.39)  # wider than the hydraulic width: shallower
+
+
+def test_rivers_grwl_does_not_see_are_capped(tmp_path: Path) -> None:
+    """Tributaries whose hydraulic widths (72 m, 51 m) exceed GRWL's 30 m limit, yet GRWL
+    sees nothing along them: their discharge is capped at that of a 30 m channel, too
+    shallow for boats; the observed main stem keeps its own. With a looser rule (twice
+    the limit) the 51 m one keeps its discharge."""
+    grwl = _grwl()
+    keep = grwl["lon"] >= 46.0  # GRWL only along reach 4
+    widths = VectorTable(
+        [None] * int(keep.sum()), {k: np.asarray(grwl[k])[keep] for k in grwl.columns}
+    )
+
+    def build(**options: float) -> RiverData:
+        return build_river_network(
+            _reaches(tmp_path),
+            PROJ,
+            bbox=BBOX,
+            options=RiverOptions(simplify_tol=200, grwl_radius=5_000, **options),
+            widths=widths,
+        )
+
+    data = build()
+    layer = data.layer
+    trib, small = feature_id("river", "1"), feature_id("river", "2")
+    assert data.capped == (trib, small)
+    assert feature_id("river", "4") not in data.capped
+    data = build(unobserved_factor=2.0)
+    layer = data.layer
+    assert data.capped == (trib,)
+    assert layer.properties(trib)["discharge_capped"] == 1.0
+    cap = (30.0 / 7.2) ** 2
+    q = layer.profile(trib).discharge
+    d = layer.profile(trib).depth
+    assert q is not None
+    assert d is not None
+    np.testing.assert_allclose(q, cap)
+    assert np.all(d < 1.0)
+    # the channel keeps the width of its natural discharge (100 m³/s: 72 m), so irrigation
+    # and crossings are unchanged; only the flow in it (depth, velocity) is capped
+    w, v = layer.profile(trib).width, layer.profile(trib).velocity
+    assert v is not None
+    np.testing.assert_allclose(w, 7.2 * 100.0**0.5)
+    np.testing.assert_allclose(w * d * v, q, rtol=1e-12)
+    assert layer.properties(small)["discharge_capped"] == 0.0
+    q2 = layer.profile(small).discharge
+    assert q2 is not None
+    np.testing.assert_allclose(q2, 50.0)
+    # without GRWL nothing can be judged unobserved
+    plain = build_river_network(
+        _reaches(tmp_path), PROJ, bbox=BBOX, options=RiverOptions(simplify_tol=200)
+    )
+    assert plain.capped == ()

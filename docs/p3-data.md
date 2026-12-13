@@ -93,7 +93,7 @@ uv run pytest -m data                             # 実データの検査（既�
 
 `build_river_network(reaches, projection, bbox=..., options=RiverOptions(...), widths=GRWL の表, licences=...)` → `RiverData`
 （`layer: RiverLayer`、`licences`、`provenance`、`reaches`（辺ごとの HYRIV_ID の列）、`width_from_grwl`（制御点ごと）、
-`outlets`、`control_points`）。
+`outlets`、`control_points`、`capped`（流量を抑えた辺、P4.1））。
 
 1. 上流面積 `UPLAND_SKM >= min_upland_km2`（既定 10,000 km²）の区間を残し、bbox で切り、最長の部分を残す。
 2. `NEXT_DOWN` と端点の一致から下流向きの DAG を作る。上流が 1 本だけの区間は前の区間に続け、合流から合流（または源流・出口）
@@ -102,6 +102,13 @@ uv run pytest -m data                             # 実データの検査（既�
 4. 流量は各制御点が乗る区間の `DIS_AV_CMS`。川幅は GRWL の点（`lakeFlag` が 0 か 2）のうち半径 `grwl_radius`（既定 1 km）以内の
    中央値、なければ水理幾何 `w = a·Q^b`（`a = 7.2`、`b = 0.5`、最小 5 m。Moody & Troutman 2002、Andreadis et al. 2013）。
    どちらを使ったかを `width_from_grwl`、属性 `grwl_fraction`、出所の文に残す。
+   **水深と流速**（P4.1）：連続式 `w d v = Q` を保ち、水理幾何の指数の比で `Q/w` を分ける（`d = c (a Q/w)^{f/(f+m)}`、
+   `c = 0.27`、`f = 0.39`、`m = 0.11`、Moody & Troutman 2002。幅が水理幾何のものなら `d = 0.27 Q^0.39`、`v = 0.514 Q^0.11`）。
+   **観測されない河道**（P4.1）：GRWL が制御点の `min_observed_fraction`（20%）未満でしか川を見ない辺で、水理幾何の幅の中央値が
+   `unobserved_factor × grwl_min_width`（30 m、GRWL の検出の下限）を超えるものは、流量を幅 30 m の流量（17 m³/s）に抑える
+   （属性 `discharge_capped`）。幅は自然流量（または GRWL）の幅のまま（灌漑と渡河が使う河道）で、抑えた流量から水深と流速だけを求める。HydroRIVERS（WaterGAP の自然流量）が乾燥した内陸流域で砂漠へ流す数百 m³/s（テジェン–ムルガーブ、
+   ヘルマンドの末端、アラビアのワジ）を、航行できない浅い河道にするため。実データで 49 辺。GRWL は現代の観測なので、ダムや取水で
+   細った川も抑えてしまいうる（`docs/p4-engine.md` §3.10）。GRWL がなければ何も抑えない。
 5. **流路は現代のもの**（HydroRIVERS は 2000 年代の DEM から作られている）。古代の流路（ティグリス・ユーフラテス下流、カールーン
    など）が違う所は、シナリオが `RiverLayer` の履歴や上書きで直す。
 
@@ -129,12 +136,23 @@ uv run pytest -m data                             # 実データの検査（既�
 - 層：`elevation`（ETOPO、15″ を 4×4 で平均）、`temperature`・`precipitation`（CHELSA、30″ を 2×2 で平均）、
   `population_density` と `population_density_lower`・`_upper`、`cropland_fraction`、`irrigated_fraction`（HYDE、密度として
   保存的に射影、データなしは 0）、`land_fraction`（Natural Earth）。射影した層は `cache/fields/` に保存する。
+- **水域と水位**（P4.1、`eranshahr.data.water`）：`StudyAreaConfig.water_bodies`（`WaterBody`：名前、種の lon/lat、水位の層の名前、
+  平らな湖面なら `surface` と `mean_depth`）と `water_levels`（水位の層）を与えると、`land_fraction` は Natural Earth ではなく
+  水位と ETOPO の底から作る派生層になり、`water_depth`（水の部分の平均水深）と水位の層が層の集合に加わる。水位の層を上書きすれば
+  海岸が動く。水域の状態（節点の水の割合、水深、水域の番号）は水位の組ごとに `cache/fields/water-<key>.npz`（鍵はメッシュ、
+  ETOPO の製品、水域、水位）。**ETOPO 2022 の水域の表し方**（1′ に平均した値で確認）：海とカスピ海は水深（カスピ海の南の箱で
+  −1046〜−32 m、海面基準。湖面 −28 m・最大水深 1025 m と整合）、ペルシア湾は −97 m まで。ウルミア湖（1268 m、北部は 1266 m）・
+  ヴァン湖（1647.5 m）・バフテガーン（1558 m）は**平らな湖面**で底を持たない。ハームーンは干上がった底（470.5 m）。現代のダム湖
+  （サルサール 44 m、アサド 299.5 m）も平らな湖面。平らな湖面の湖は岸からの距離に比例する合成の底を文献の平均水深に合わせて置く。
+  水域を与えなければ P3 と同じ（NE の陸の割合）。
 - `missing="skip"` なら、raw がない層を飛ばして `missing` に理由を書く（HYDE のない状態でも標高と河川で動く）。
 
 ## 9. サーサーン朝の設定（`scenarios/sasanian.py`）
 
 `SASANIAN = StudyAreaConfig(name="sasanian", bbox=(38, 25, 62, 40), projection=sasanian_laea(), period=(200, 700))`、
-`build(paths, download, missing)`、`Baseline`（層をそのまま使う）、`PopulationEnvelope`（`hyde_q ~ Uniform(0, 1)` で
+`water_bodies=WATER_BODIES`（海、カスピ海、ウルミア、ヴァン、ハームーン）、`water_levels=WATER_LEVELS`（海 0 m、カスピ海は
+Leroy et al. 2022 による時間の関数 −32 → −29 m、ウルミア 1274、ヴァン 1647.5、ハームーン 474。根拠と不確かさは
+`docs/p4-engine.md` §3.11）、`build(paths, download, missing)`、`Baseline`（層をそのまま使い、`fish_productivity` を足す）、`PopulationEnvelope`（`hyde_q ~ Uniform(0, 1)` で
 HYDE の lower と upper の間の人口）。地点の定数 `CTESIPHON`・`PERSEPOLIS`。
 
 ## 10. テスト

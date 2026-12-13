@@ -113,6 +113,8 @@ entry points によるプラグインの発見と、プロセス内での登録�
 | `PRECIPITATION` | `precipitation` | `kg m-2 yr-1` | 年降水量（= mm/yr） |
 | `TEMPERATURE` | `temperature` | `degC` | 年平均の地上気温。古気候データと作物の閾値が °C で与えられるためケルビンにしない |
 | `LAND_FRACTION` | `land_fraction` | `1` | 陸の割合（1 陸、0 開水面） |
+| `WATER_DEPTH` | `water_depth` | `m` | 開水面（海・湖）の水の部分の平均水深＝水面高 − 底の標高。水のない所は 0（P4.1） |
+| `SEA_LEVEL` | `sea_level` | `m` | 標高の基準（現代の平均海面）からの海面の高さ。今日は 0（P4.1。P7 の海面変動も同じ層） |
 | `WATER_AVAILABILITY` | `water_availability` | `kg m-2 yr-1` | 面積・年あたりの利用可能な更新性の水（天水と河川・灌漑の供給）を水深で（= mm/yr）。ダムの例が書き換える |
 | `SOIL_FERTILITY` | `soil_fertility` | `1` | 相対的な土壌の肥沃度（基準の土壌が 1、不毛が 0） |
 | `MOVEMENT_COST` | `movement_cost` | `cost m-1` | 地形を 1 m 進む費用。経路の費用の単位（時間・日数・価格などシナリオが決める）による。`RoutingGraph.from_mesh` の費用場、道路の `cost_factor`、河川の渡河費用は同じ単位 |
@@ -120,7 +122,15 @@ entry points によるプラグインの発見と、プロセス内での登録�
 | `CROP_YIELD` | `crop_yield` | `kg m-2 yr-1` | 面積・年あたりの主穀の収穫量（穀物換算。積分すると kg/yr）。水路の例が書き換える |
 
 コアと例は該当する量にこの定数を使う（ダムの例の既定は `ELEVATION`・`WATER_AVAILABILITY`、水路の例は `CROP_YIELD`）。
-表にない層は自由な名前でよい。
+表にない層は自由な名前でよい（湖の水位は `lake_level.<湖の名前>`、m）。
+
+**派生層（P4.1、`eranshahr.layers.derived.DerivedLayer`）**：同じ `LayerSet` の他の層（`inputs`、名前）から計算する層。
+`LayerSet` は作られるたびに自分の持つ派生層を自分に**束縛**するので、派生層は常に自分の集合の入力を読む：
+`layers.override("sea_level", ...)` が返す集合では、海面から作った `land_fraction` は上書きされた海面を見る。束縛は写しを返し元を変えない。
+集合にない派生層の `sample` は `ValueError`、入力がなければ `KeyError`。派生層そのものを上書きした層（`OverriddenLayer`）は
+取り出した時の集合に束縛されたままの普通の層で、再束縛されない（入力を上書きするか、派生層を最後に上書きする）。
+派生層の出所は点ごとに入力の出所を受け継ぐ：水域の `land_fraction`・`water_depth` は、水のある点ではその水域の水位の層の
+履歴（上書き・介入を含む）の後にモデルの出所、乾いた陸の点ではモデルの出所だけ（`Sample` の点ごとの添字）。
 
 ### `eranshahr.mesh.spec`（実装済）
 backend との境界になるデータ型。**メッシュは海も含む**。海陸は場であってメッシュの性質ではない。
@@ -458,20 +468,22 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   `move_control_point` は内部の制御点のみ（それ以外の添字は `IndexError`）。
 
 ### `eranshahr.features.river`（P2d で追加）
-`RiverLayer(nodes=None, edges=None, *, tol, widths, discharges=None, properties=None, origins=None)`（種類 `"river"`）：
+`RiverLayer(nodes=None, edges=None, *, tol, widths, discharges=None, properties=None, origins=None, depths=None, velocities=None)`（種類 `"river"`）：
 河川の中心線の有向ネットワーク。辺はすべて**下流向き**（`start` が上流、`end` が下流）。合流（1 節点に入る辺が複数）・分流（出る辺が複数）・
 分かれて再び合う流路を許すので、全体は木ではなく**有向非巡回グラフ**。巡回は構築時もどの編集でも `TopologyError`（元のレイヤは不変）。
 - 平面性・交点・ID・分割片・`origin`/`pieces`・`tol` は `NetworkLayer` の仕組みをそのまま使う（`RiverLayer` は `NetworkLayer` を包み、
   `network` で取り出せる。`RiverLayer.of(network, widths, discharges=None)` でも作れる）。分割片は下流向きを保つ。
-- **プロファイル**（`RiverProfile(width, discharge=None)`）：辺の制御点ごとの値を、制御点の間は**弧長について線形に**補間する。
-  `width`（m、正）は渡河費用と航行の判定に使う。`discharge`（m³/s、0 以上）は任意で、モデル用に持ち運ぶ。`widths`/`discharges` は
-  辺ごとにスカラー（全制御点に複製）か制御点ごとの配列。幅のない辺、未知の辺、長さの違う配列は `ValueError`/`KeyError`。
+- **プロファイル**（`RiverProfile(width, discharge=None, depth=None, velocity=None)`）：辺の制御点ごとの値を、制御点の間は
+  **弧長について線形に**補間する。`width`（m、正）は渡河費用に使う。`discharge`（m³/s、0 以上）は任意で、モデル用に持ち運ぶ。
+  `depth`（平均水深 m、0 以上）と `velocity`（断面平均流速 m/s、0 以上）は任意で、船（航行の可否と速さ、P4.1）が使う。
+  ない辺では幅から水理幾何（`HydraulicGeometry`、既定 `HYDRAULICS`）で導く（幅だけで作った層でも航行できる）。
+  `widths`/`discharges`/`depths`/`velocities` は辺ごとにスカラー（全制御点に複製）か制御点ごとの配列。幅のない辺、未知の辺、長さの違う配列は `ValueError`/`KeyError`。
   辺が分割されると、各片のプロファイルは親のプロファイルを片の範囲に制限したもの（切り口の値は弧長で補間）になり、幅は切り口で連続する。
   制御点・節点の移動はプロファイルの値を保つ。プロファイルはスカラーの属性ではないので、`feature_data(fid)` で `diff_layers` に見せる
   （幅だけを変えた編集も `record_edit` の `modified` に載る）。
 - 問い合わせ：`ids`、`geometry(fid)`（中心線の `LineString`、上流から）、`properties`、`tol`、`nodes`、`edges`、`length`、`origin`、`pieces`、
   `inflows(node)`/`outflows(node)`、`downstream_order()`（どの辺も上流の辺より後。同順位は ID 順）、`profile(fid)`、`stations(fid)`
-  （制御点の弧長）、`width(fid, s)`/`discharge(fid, s)`（上流端からの弧長 `s`。範囲外は `ValueError`）、`centreline(fid)`
+  （制御点の弧長）、`width(fid, s)`/`discharge(fid, s)`/`depth(fid, s)`/`velocity(fid, s)`（上流端からの弧長 `s`。範囲外は `ValueError`）、`centreline(fid)`
   （`tol` の折れ線と各頂点の弧長）、`nearest(points) -> RiverPositions`（最寄りの中心線上の位置：辺の添字、弧長、距離、点、下流向きの単位接線）、
   `width_at(points)`（最寄りの位置での幅）、`band(fid=None)`。
 - 弧長：制御点では曲線の弧長（区間ごとのガウス–ルジャンドル）、その間は `tol` の折れ線の弦長を区間の弧長に合わせて伸縮したもの。
@@ -479,13 +491,19 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   ずらした台形、内部頂点の丸い継ぎ目（2 区間の法線の間の扇形。まっすぐなら面積 0）、レイヤ全体では 2 本以上の辺が会う節点の円
   （半径はそこでの最大の半幅）の和。源流と河口は平らに切るので、一定幅 w・長さ L の直線は面積 w·L、線形に細る直線は L·(w0+w1)/2。
   氾濫原や灌漑帯の積分（`PolygonRegion(layer.band())`）に使う。
-- 編集：`add_node`、`add_edge(eid, start, end, via=(), *, width, discharge=None, properties=None)`（`CatmullRom([start, *via, end])`）、
-  `remove_edge`、`remove_node`、`move_node`、`move_control_point`、`with_properties`、`with_profile(fid, width, discharge=None)`。
+- **水理幾何**（P4.1）：`HydraulicGeometry(a=7.2, b=0.5, c=0.27, f=0.39)` は平均流量 Q（m³/s）に対し `w = a Q^b`、`d = c Q^f`、
+  `v = k Q^m`（連続式 `w d v = Q` から `k = 1/(a c)`、`m = 1 − b − f`。Moody & Troutman 2002 の全球の当てはめ。`v = 0.514 Q^0.11`）。
+  `split(w, Q)` は実測の幅 w に対し連続式を保って `Q/w` を指数の比 `f : m` で水深と流速に分ける（`d = c (a Q/w)^{f/(f+m)}`、
+  `v = Q/(w d)`。w が水理幾何の幅なら上の式に一致）。`from_width(w)` は幅だけのとき（Q を幅から逆算）。
+  プロファイルに水深・流速がない辺の `depth`/`velocity` は、流量があれば `split(幅, 流量)`、なければ `from_width(幅)`
+  （P4.1 の見直しで修正：以前は流量を無視して幅だけから求め、幅 400 m・Q 100 m³/s の辺が水深 6.2 m になっていた）。
+- 編集：`add_node`、`add_edge(eid, start, end, via=(), *, width, discharge=None, properties=None, depth=None, velocity=None)`（`CatmullRom([start, *via, end])`）、
+  `remove_edge`、`remove_node`、`move_node`、`move_control_point`、`with_properties`、`with_profile(fid, width, discharge=None, depth=None, velocity=None)`。
   流路の変遷（ユーフラテスの流路変更など）は旧流路の `remove_edge` と新流路の `add_edge` を同じ時刻に `FeatureHistory` へ記録する。
 - **河川は線であり、2 次元の岸は持たない。** メッシュの解像度より広い水域（シャット・アル＝アラブの河口部、湿地、湖）は
   `AreaLayer` の水域（と海陸の場）で表し、`RiverLayer` には含めない。
 
-**組み込みの作用 `"rivers"`**：`RiverEffect(layer="rivers", *, roads="roads", access_spacing=None)`。メッシュは 5〜10 km、川幅は数十〜数百 m
+**組み込みの作用 `"rivers"`**：`RiverEffect(layer="rivers", *, roads="roads", access_spacing=None, boats=None)`（`boats`：`Boats`、P4.1）。メッシュは 5〜10 km、川幅は数十〜数百 m
 なので幅はメッシュより細かい量である。**決定：安定した本流だけをメッシュに埋め込み（制約曲線、タグ `RIVER_TAG = "river"`）、
 流路が動く区間は地物だけにする。** 渡河の費用は両者を区別しない**一つの規則**で決める（区別は船の置き方にだけ効く）。
 費用のモデル（定数はモジュールの定数。作用ごとの設定は意図して保留、§6）：
@@ -508,12 +526,17 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   よってどの経路でも 1 回の渡河はちょうど `crossing_distance` 1 回分で、岸に沿って乾いた節点を歩けば 0。
   タグの節点は `eps` 以内に中心線がなければ `ValueError`。中心線がタグの辺の `eps` 以内に（長さの 0.1% を除いて）収まる河川の辺を
   「埋め込み済み」とみなす（船の置き方だけに使う）。
-- 船：連続する川の点の間に、ラベル `"rivers"` の有向の弧。下り `長さ × DOWNSTREAM_FACTOR (0.1) × c`、上り（曳航）
-  `長さ × UPSTREAM_FACTOR (0.4) × c`（c は両端の地形費用の平均）。埋め込んだ本流ではタグの辺の両端の節点の間（向きはその辺の中点での
-  中心線の下流方向で決める。節点の幅は `eps` 以内の最も広い線の幅）。地物だけの区間では、中心線を `access_spacing`（既定はメッシュ辺長の
+- 船（P4.1 で物理に変更）：連続する川の点の間に、ラベル `"rivers"` の有向の弧。費用は**旅の時間**：静水での船の速さ `u_b`、
+  両端の平均流速 v、曳航の速さ `u_tow`、陸の費用単位（1 m あたり 1）が表す荷を負った徒歩の速さ `u_walk`、荷を船で運ぶ労力の
+  駄獣に対する比 φ（`freight`）として、下り `長さ × φ u_walk / (u_b + v)`、上り `長さ × φ u_walk / max(u_b − v, u_tow)`。
+  岸の地形費用は使わない（費用の単位は陸と同じ「平地を歩く m 相当」。換算は `u_walk` と φ）。`Boats(draft=1.0, boat_speed=1.0,
+  tow_speed=0.4, walk_speed=1.1, freight=0.2)`（m、m/s）：v = 0.5 m/s なら下り 0.147、上り 0.44（旧定数 0.1 / 0.4 と同程度。
+  ディオクレティアヌスの価格令で陸 : 川 : 海の運賃はおよそ 30 : 5 : 1）。埋め込んだ本流ではタグの辺の両端の節点の間（向きはその辺の
+  中点での中心線の下流方向で決める。節点の水深と流速は `eps` 以内の最も深い線のもの）。地物だけの区間では、中心線を `access_spacing`（既定はメッシュ辺長の
   中央値）以下の間隔に標本化した点（網の節点は共有）を足し、各点を最寄りのメッシュ節点と両向きの乗り場の弧 `"rivers.access"` で結ぶ。
   乗り場の弧は渡河の半分を含む（水に入る。最寄りの節点が水の中なら水から水なので 0）。よって船旅は乗り降りで渡河 1 回分と移動の費用。
-  区間のどちらかの端の幅が `NAVIGABLE_WIDTH`（50 m）未満なら船の弧を置かない（渡る費用はかかる）。
+  区間のどちらかの端の**水深**が船の喫水 `Boats.draft`（1 m）未満なら船の弧を置かない（渡る費用はかかる。P4.1 で幅 50 m の規則から変更）。
+  渡河の費用は幅で決める（変えていない。浅瀬か渡し船かの違いは渡河の基本費用 1000 m に含まれるとみなす）。
 - 橋：道路の作用の名前のラベル（`"roads"`）の弧は渡河費用が `BRIDGE_FACTOR`（0.1）倍（`"roads.access"` は橋ではない）。道路が川を横切る
   点に最も近い水の中のメッシュ節点（メッシュ辺長の中央値以内）を橋の節点とし、その節点で課す半分の費用は、どの弧でも
   `BRIDGE_FACTOR` 倍にする（道路を外れた旅人も橋を使う）。`rivers` は `after=("roads",)`（任意の制約）を宣言するので、道路があれば

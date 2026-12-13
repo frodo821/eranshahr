@@ -1,10 +1,15 @@
-"""An immutable, named collection of layers: the world's fields for one run."""
+"""An immutable, named collection of layers: the world's fields for one run.
+
+Derived layers (:class:`~eranshahr.layers.derived.DerivedLayer`) are bound to the set
+they are in whenever a set is built, so they always read the set's own inputs (an
+override of an input reaches them)."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 
 from eranshahr.layers.base import Layer
+from eranshahr.layers.derived import DerivedLayer
 from eranshahr.layers.override import Override
 
 
@@ -16,6 +21,9 @@ class LayerSet(Mapping[str, Layer]):
         for name, layer in self._layers.items():
             if name != layer.name:
                 raise ValueError(f"layer {layer.name!r} registered under the name {name!r}")
+        for name, layer in list(self._layers.items()):
+            if isinstance(layer, DerivedLayer):
+                self._layers[name] = layer.bind(self)
 
     @classmethod
     def of(cls, *layers: Layer) -> LayerSet:

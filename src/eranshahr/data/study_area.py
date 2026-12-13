@@ -17,7 +17,10 @@ planar projection, period, mesh backend and sizes, data options), it
    ``temperature`` and ``precipitation`` (CHELSA-TraCE21k centuries over the period),
    ``population_density`` with its HYDE ``lower``/``upper`` bounds
    (``population_density_lower``/``_upper``), ``cropland_fraction``,
-   ``irrigated_fraction`` (HYDE base) and ``land_fraction`` (Natural Earth);
+   ``irrigated_fraction`` (HYDE base) and ``land_fraction`` (Natural Earth; or, when
+   ``water_bodies`` are given, derived from water surface levels over the ETOPO bed with
+   a ``water_depth`` layer, see :mod:`eranshahr.data.water`, the level layers
+   ``water_levels`` added to the set);
 5. builds the ``rivers`` :class:`~eranshahr.features.river.RiverLayer` (HydroRIVERS +
    GRWL widths).
 
@@ -67,7 +70,9 @@ from eranshahr.data.sources.grwl import Grwl
 from eranshahr.data.sources.hyde import Hyde35
 from eranshahr.data.sources.hydrorivers import HydroRivers
 from eranshahr.data.sources.naturalearth import NaturalEarth
+from eranshahr.data.water import WaterBody, WaterModel, water_layers
 from eranshahr.features.base import FeatureLayer
+from eranshahr.layers.base import Layer
 from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import (
     CROPLAND_FRACTION,
@@ -154,6 +159,12 @@ class StudyAreaConfig:
     """ETOPO 15" cells are block-averaged by this factor before projection."""
     layers: tuple[str, ...] = ALL_LAYERS
     """Which layers to build (a subset of :data:`ALL_LAYERS`)."""
+    water_bodies: tuple[WaterBody, ...] = ()
+    """Seas and lakes whose levels decide land and water (:mod:`eranshahr.data.water`);
+    empty: ``land_fraction`` from the Natural Earth land, fixed. Needs ``elevation``."""
+    water_levels: tuple[Layer, ...] = ()
+    """The level layers of ``water_bodies`` (one per level name they use), added to the
+    layer set (scenario parameters: override them to move the coast)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "bbox", check_bbox(self.bbox))
@@ -164,6 +175,13 @@ class StudyAreaConfig:
             raise ValueError(f"period must be (start, end), got {self.period}")
         if not 0 < self.fine_size <= self.coarse_size:
             raise ValueError("need 0 < fine_size <= coarse_size")
+        if self.water_bodies:
+            given = {layer.name for layer in self.water_levels}
+            needed = {b.level for b in self.water_bodies}
+            if needed - given:
+                raise ValueError(f"water levels missing for {sorted(needed - given)}")
+            if ELEVATION.name not in self.layers:
+                raise ValueError("water bodies need the elevation layer (the bed)")
 
     @property
     def mesh_backend(self) -> str:
@@ -485,7 +503,7 @@ def build_study_area(
     )
     notes += mesh_notes
     fields = _Fields(paths, mesh, mesh_path.stem, proj)
-    built: list[HistoricalLayer] = []
+    built: list[Layer] = []
     wanted = set(config.layers)
 
     if ELEVATION.name in wanted:
@@ -500,6 +518,7 @@ def build_study_area(
             )
         )
         products[ELEVATION.name] = (p.key,)
+        etopo_p = p
 
     chelsa = ChelsaTrace21k()
     for name, var in ((TEMPERATURE.name, "bio01"), (PRECIPITATION.name, "bio12")):
@@ -543,7 +562,25 @@ def build_study_area(
         )
         products[name] = (p.key,)
 
-    if LAND_FRACTION.name in wanted:
+    if LAND_FRACTION.name in wanted and config.water_bodies:
+        raster = load_raster(etopo_p)
+        grid = raster.grid
+        model = WaterModel(
+            mesh,
+            proj,
+            grid,
+            raster.values[0],
+            config.water_bodies,
+            lambda: fields.projector(grid),
+            cache=paths.cache_dir("fields"),
+            key=cache_key({"mesh": mesh_path.stem, "product": etopo_p.key}),
+            source=f"etopo ({etopo_p.key})",
+        )
+        notes += model.notes
+        built.extend(water_layers(model))
+        built.extend(config.water_levels)
+        products[LAND_FRACTION.name] = (etopo_p.key,)
+    elif LAND_FRACTION.name in wanted:
         frac = land_fraction_field(mesh, land)
         built.append(
             HistoricalLayer(

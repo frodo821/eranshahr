@@ -23,7 +23,23 @@
    (river and tidal-river flags only) within ``grwl_radius`` of the point, or, where
    GRWL has none, the hydraulic-geometry estimate ``w = a Q^b`` (``a = 7.2``,
    ``b = 0.5``, ``Q`` the mean discharge in m³/s; Moody & Troutman 2002, as used for
-   global river widths by Andreadis et al. 2013), at least ``min_width``.
+   global river widths by Andreadis et al. 2013), at least ``min_width``; ``depth`` and
+   ``velocity`` from continuity ``w d v = Q`` split by the hydraulic geometry
+   (:meth:`~eranshahr.features.river.HydraulicGeometry.split`: ``d = c (a Q / w)^(f /
+   (f + m))``, ``c = 0.27``, ``f = 0.39``, ``m = 0.11``; exactly ``d = c Q^f``,
+   ``v = Q^m / (a c)`` where the width is the hydraulic one);
+6. **unobserved channels**: HydroRIVERS discharges are WaterGAP's naturalised long-term
+   means, which in arid endorheic basins carry hundreds of m³/s into the desert (the
+   Tejen-Murghab "river" across the Karakum to the Caspian, the Helmand into the Hamun,
+   wadis of Arabia). GRWL maps every river at least ``grwl_min_width`` (30 m) wide at
+   mean flow from Landsat. An edge where GRWL sees a river at less than
+   ``min_observed_fraction`` of the control points although its hydraulic width exceeds
+   ``unobserved_factor`` times GRWL's limit is taken to be ephemeral, lost to the
+   desert or diverted (the Kal-e Shur, the Atrek and the Tejen were all navigable by
+   width alone): its discharge is capped at that of a channel ``grwl_min_width`` wide
+   (``(30 / a)^(1/b)``, 17 m³/s), so it is shallow (0.8 m) and not navigable.
+   The edge property ``discharge_capped`` is 1 there. (GRWL is modern: dams and
+   diversions also dry rivers; see ``docs/p3-data.md``.)
 
 Ids: edge ``river:<HYRIV_ID>`` of the edge's most downstream reach; nodes are the edges'
 end points, identified by their exact coordinates: ``rivernode:<HYRIV_ID>`` of the reach
@@ -56,7 +72,7 @@ from eranshahr.data.licence import Licence
 from eranshahr.data.vector import VectorTable
 from eranshahr.features.ids import FeatureId, feature_id
 from eranshahr.features.network import NetworkEdge
-from eranshahr.features.river import RiverLayer
+from eranshahr.features.river import HydraulicGeometry, RiverLayer
 from eranshahr.features.spline import CatmullRom, Polyline
 from eranshahr.space.projection import Projection
 
@@ -107,6 +123,17 @@ class RiverOptions:
     width_b: float = HYDRAULIC_B
     min_width: float = 5.0
     """Smallest width (m); also the floor of the hydraulic-geometry fallback."""
+    depth_c: float = 0.27
+    """Coefficient ``c`` of ``d = c Q^f`` (m; Moody & Troutman 2002)."""
+    depth_f: float = 0.39
+    """Exponent ``f`` of ``d = c Q^f``."""
+    grwl_min_width: float = 30.0
+    """The narrowest river GRWL maps (m, Allen & Pavelsky 2018)."""
+    unobserved_factor: float = 1.0
+    """An edge whose median hydraulic width exceeds this many times ``grwl_min_width``
+    should be in GRWL (step 6 of the module docstring)."""
+    min_observed_fraction: float = 0.2
+    """Below this share of control points with GRWL widths such an edge is unobserved."""
     straight_min_upland_km2: float | None = None
     """Edges draining at least this area (km²) are straight polylines through their
     control points instead of Catmull-Rom curves: set it to the threshold of the stems
@@ -130,6 +157,8 @@ class RiverData:
     """Outlet nodes (sea, endorheic sink, or where the network leaves the bbox), sorted."""
     control_points: Mapping[FeatureId, NDArray[np.float64]]
     """The simplified polyline (control points, planar metres) of each edge."""
+    capped: tuple[FeatureId, ...] = ()
+    """Edges whose discharge was capped as unobserved (step 6), sorted."""
 
     def edges_with(self, *, min_upland_km2: float) -> tuple[FeatureId, ...]:
         """Edges whose downstream upland area is at least ``min_upland_km2``."""
@@ -250,10 +279,15 @@ def build_river_network(
     curves = _curves(simplified, opts.tol, straight)
 
     # profiles
+    hg = HydraulicGeometry(opts.width_a, opts.width_b, opts.depth_c, opts.depth_f)
     grwl_xy, grwl_w = _grwl_points(widths, projection)
     tree = cKDTree(grwl_xy) if len(grwl_xy) else None
     widths_out: dict[FeatureId, NDArray[np.float64]] = {}
     discharges: dict[FeatureId, NDArray[np.float64]] = {}
+    depths: dict[FeatureId, NDArray[np.float64]] = {}
+    velocities: dict[FeatureId, NDArray[np.float64]] = {}
+    capped: list[FeatureId] = []
+    q_cap = float(hg.discharge(opts.grwl_min_width))
     from_grwl: dict[FeatureId, NDArray[np.bool_]] = {}
     props: dict[FeatureId, dict[str, float]] = {}
     reach_map: dict[FeatureId, tuple[int, ...]] = {}
@@ -265,16 +299,30 @@ def build_river_network(
             [shapely.distance(shapely.points(pts), line) for line in reach_lines], axis=1
         )
         q = q_reach[np.argmin(dist, axis=1)]
-        w = hydraulic_width(q, a=opts.width_a, b=opts.width_b, min_width=opts.min_width)
         found = np.zeros(len(pts), dtype=bool)
+        observed = np.zeros(len(pts))
         if tree is not None:
             for k, near in enumerate(tree.query_ball_point(pts, opts.grwl_radius)):
                 if near:
-                    w[k] = max(float(np.median(grwl_w[near])), opts.min_width)
+                    observed[k] = float(np.median(grwl_w[near]))
                     found[k] = True
+        unobserved = (
+            tree is not None
+            and found.mean() < opts.min_observed_fraction
+            and float(np.median(hg.width(q))) > opts.unobserved_factor * opts.grwl_min_width
+        )
+        # the width stays that of the natural (uncapped) discharge: it is the channel
+        # the river has (irrigation and crossings use it); only the flow in it is capped
+        w = hydraulic_width(q, a=opts.width_a, b=opts.width_b, min_width=opts.min_width)
+        w = np.where(found, np.maximum(observed, opts.min_width), w)
+        if unobserved:
+            q = np.minimum(q, q_cap)
+            capped.append(eid)
+        depth, vel = hg.split(w, q)
         found.setflags(write=False)
         pts.setflags(write=False)
         widths_out[eid], discharges[eid], from_grwl[eid] = w, q, found
+        depths[eid], velocities[eid] = depth, vel
         last = row_of[chain[-1]]
         props[eid] = {
             "hyriv_id": float(chain[-1]),
@@ -284,6 +332,7 @@ def build_river_network(
             "length_km": float(sum(col["LENGTH_KM"][row_of[r]] for r in chain)),
             "endorheic": float(col["ENDORHEIC"][last]),
             "grwl_fraction": float(found.mean()),
+            "discharge_capped": float(unobserved),
         }
         reach_map[eid] = tuple(chain)
         control[eid] = pts
@@ -298,6 +347,8 @@ def build_river_network(
         tol=opts.tol,
         widths=widths_out,
         discharges=discharges,
+        depths=depths,
+        velocities=velocities,
         properties=props,
     )
     outlets = tuple(sorted({end_node(c) for c in chains} - {start_node(c) for c in chains}))
@@ -308,7 +359,9 @@ def build_river_network(
         f"{sum(len(c) for c in chains)} reaches with upland >= {opts.min_upland_km2:g} km2, "
         f"Douglas-Peucker {opts.simplify_tol:g} m; widths: GRWL median within "
         f"{opts.grwl_radius:g} m at {n_grwl}/{n_ctrl} control points, elsewhere "
-        f"w = {opts.width_a:g} Q^{opts.width_b:g} (min {opts.min_width:g} m)"
+        f"w = {opts.width_a:g} Q^{opts.width_b:g} (min {opts.min_width:g} m); depth and "
+        f"velocity by continuity with d = {opts.depth_c:g} Q^{opts.depth_f:g}; "
+        f"{len(capped)} edges unobserved by GRWL with discharge capped at {q_cap:.3g} m3/s"
     )
     lics = tuple(licences)
     if lics:
@@ -321,6 +374,7 @@ def build_river_network(
         width_from_grwl=MappingProxyType(from_grwl),
         outlets=outlets,
         control_points=MappingProxyType(control),
+        capped=tuple(sorted(capped)),
     )
 
 

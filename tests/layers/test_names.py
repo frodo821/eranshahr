@@ -32,9 +32,11 @@ def test_the_table_of_standard_layers() -> None:
         "movement_cost": "cost m-1",
         "population_density": "m-2",
         "precipitation": "kg m-2 yr-1",
+        "sea_level": "m",
         "soil_fertility": "1",
         "temperature": "degC",
         "water_availability": "kg m-2 yr-1",
+        "water_depth": "m",
     }
     assert {name: ln.unit for name, ln in STANDARD_LAYERS.items()} == expected
     assert list(STANDARD_LAYERS) == sorted(expected)

@@ -42,8 +42,8 @@ from eranshahr.engine.events import Cause, cause_of
 from eranshahr.engine.system import System, SystemContext, Update, param
 from eranshahr.features.base import Region
 from eranshahr.features.ids import FeatureId
-from eranshahr.layers.names import IRRIGATION_SUPPLY, PRECIPITATION, TEMPERATURE
-from eranshahr.state.variables import NodalProvenance, with_assumptions_of
+from eranshahr.layers.names import IRRIGATION_SUPPLY, LAND_FRACTION, PRECIPITATION, TEMPERATURE
+from eranshahr.state.variables import NodalProvenance, assumptions, with_assumptions_of
 from eranshahr.systems.common import (
     CARRYING_CAPACITY,
     FOOD_RATIO,
@@ -249,7 +249,12 @@ class DemographySystem(System):
             cause_of(
                 "harvest_factor", harvest.harvest_factor[nodes], w, detail="this year's weather"
             ),
-            cause_of("population_over_capacity", pop[nodes] / np.maximum(k[nodes], 1e-300), w),
+            cause_of(
+                "population_over_capacity",
+                np.array([pop[nodes].sum() / max(float(k[nodes].sum()), 1e-300)]),
+                np.ones(1),
+                detail="population / capacity over the famine nodes",
+            ),
             cause_of("water_factor", harvest.water_factor[nodes], w, detail="rain-fed"),
             cause_of("temperature_factor", harvest.temperature_factor[nodes], w),
             cause_of("irrigated_share", harvest.irrigated_share[nodes], w),
@@ -264,6 +269,12 @@ class DemographySystem(System):
                 continue
             hist = NodalProvenance.of_sample(s).distinct(nodes)
             causes.append(cause_of(name, s.values[nodes], w, unit=unit, provenance=hist))
+        # the land (water levels) only when an assumption moved it at these nodes
+        s = harvest.samples.get(LAND_FRACTION.name)
+        if s is not None:
+            hist = NodalProvenance.of_sample(s).distinct(nodes)
+            if any(assumptions(h) for h in hist):
+                causes.append(cause_of(LAND_FRACTION.name, s.values[nodes], w, provenance=hist))
         ctx.log.event(
             "famine",
             f"famine at {len(nodes)} nodes",

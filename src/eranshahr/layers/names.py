@@ -39,10 +39,12 @@ __all__ = [
     "MOVEMENT_COST",
     "POPULATION_DENSITY",
     "PRECIPITATION",
+    "SEA_LEVEL",
     "SOIL_FERTILITY",
     "STANDARD_LAYERS",
     "TEMPERATURE",
     "WATER_AVAILABILITY",
+    "WATER_DEPTH",
     "LayerName",
     "standard_layer",
 ]
@@ -81,6 +83,17 @@ TEMPERATURE: Final = LayerName(
 )
 LAND_FRACTION: Final = LayerName(
     "land_fraction", "1", "fraction of the area that is land (1) rather than open water (0)"
+)
+WATER_DEPTH: Final = LayerName(
+    "water_depth",
+    "m",
+    "mean depth of the open water (sea, lake) over the water part of the area: water "
+    "surface level minus bed elevation; 0 where there is no water",
+)
+SEA_LEVEL: Final = LayerName(
+    "sea_level",
+    "m",
+    "height of the sea surface above the elevation datum (modern mean sea level); 0 today",
 )
 WATER_AVAILABILITY: Final = LayerName(
     "water_availability",
@@ -132,6 +145,8 @@ STANDARD_LAYERS: Final = MappingProxyType(
                 TEMPERATURE,
                 LAND_FRACTION,
                 WATER_AVAILABILITY,
+                WATER_DEPTH,
+                SEA_LEVEL,
                 SOIL_FERTILITY,
                 MOVEMENT_COST,
                 POPULATION_DENSITY,

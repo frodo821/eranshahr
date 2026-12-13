@@ -4,7 +4,7 @@ Cost unit: **metres of walking on flat, dry, low land** ("metre-equivalents"; 1 
 metre there), so a route's cost reads as an equivalent distance. The field (cost per
 metre, :data:`~eranshahr.layers.names.MOVEMENT_COST`) at a mesh node is
 
-    c = f_land * c_land + (1 - f_land) * c_sea
+    c = f_land * c_land + (1 - f_land) * c_water(d)
 
     c_land = exp(k_s * |s|)                                     slope (Tobler 1993)
            * (1 + a_alt * max(0, z - z_alt) / 1000 m)            altitude
@@ -17,10 +17,26 @@ hiking function (walking speed ``∝ exp(-3.5 |s + 0.05|)``; we drop the 0.05 do
 offset because arcs use the mean cost of their ends in both directions, see
 :meth:`~eranshahr.space.routing.RoutingGraph.from_mesh`). Mesh-scale slopes understate
 local ruggedness, so high ground also pays an altitude term (snow, passes, thin air) and
-deserts an aridity term (water and fodder must be carried). The sea costs ``c_sea``
-(sailing is cheaper than walking per metre; ports and boats are not modelled
-separately). All constants are fields of :class:`TerrainCost` (scenario parameters).
-Rivers, roads and walls change the graph through effects, not this field.
+deserts an aridity term (water and fodder must be carried).
+
+Open water (sea, lakes) costs by its depth ``d`` (:data:`~eranshahr.layers.names.WATER_DEPTH`,
+the mean depth of the node's water part)::
+
+    c_water(d) = c_shallow                                        d <  d_draft
+               = c_sea + (c_shoal - c_sea)
+                 * clip((d_open - d) / (d_open - d_draft), 0, 1)  d >= d_draft
+
+Deep water (``d >= d_open``, 10 m) is open sailing, ``c_sea`` = 0.25 per metre (sailing
+is cheaper than walking per metre, as in Diocletian's Price Edict sea freight is far
+cheaper than land; ports are not modelled separately); between the boats' draft
+(``d_draft`` 1 m) and ``d_open`` the cost rises linearly to ``c_shoal`` = 0.5 (shoals,
+channels to be sounded, tides); below the draft no boat floats: ``c_shallow`` = 3.0,
+wading through mud flats, reed marsh and salt pans, dearer than any dry plain. Without
+a ``water_depth`` layer all water costs ``c_sea``. Water bodies are separate in the
+graph only by the land between them: a route from the Gulf to the Caspian pays for
+the land in between (long arcs integrate the cost field along their chords). All
+constants are fields of :class:`TerrainCost` (scenario parameters). Rivers, roads and
+walls change the graph through effects, not this field.
 """
 
 from __future__ import annotations
@@ -32,7 +48,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from eranshahr.layers.layerset import LayerSet
-from eranshahr.layers.names import ELEVATION, LAND_FRACTION, PRECIPITATION
+from eranshahr.layers.names import ELEVATION, LAND_FRACTION, PRECIPITATION, WATER_DEPTH
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
 
@@ -67,15 +83,37 @@ class TerrainCost:
     arid_penalty: float = 0.5
     """``a_arid``: extra cost at zero precipitation."""
     sea_cost: float = 0.25
-    """``c_sea`` (cost per metre at sea)."""
+    """``c_sea`` (cost per metre on deep open water)."""
+    water_draft: float = 1.0
+    """``d_draft`` (m): shallowest water boats cross."""
+    open_depth: float = 10.0
+    """``d_open`` (m): water this deep is open sailing."""
+    shoal_cost: float = 0.5
+    """``c_shoal``: cost per metre on water just deep enough for boats."""
+    shallow_cost: float = 3.0
+    """``c_shallow``: cost per metre on water too shallow for boats (wading)."""
 
     def __post_init__(self) -> None:
         for name in ("slope_exponent", "altitude_penalty", "arid_penalty", "arid_threshold"):
             v = getattr(self, name)
             if not (math.isfinite(v) and v >= 0):
                 raise ValueError(f"{name} must be finite and >= 0, got {v}")
-        if not (math.isfinite(self.sea_cost) and self.sea_cost > 0):
-            raise ValueError(f"sea_cost must be positive, got {self.sea_cost}")
+        for name in ("sea_cost", "shoal_cost", "shallow_cost", "open_depth"):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and v > 0):
+                raise ValueError(f"{name} must be positive, got {v}")
+        if not (math.isfinite(self.water_draft) and 0 <= self.water_draft < self.open_depth):
+            raise ValueError("need 0 <= water_draft < open_depth")
+
+    def water_cost(self, depth: NDArray[np.float64]) -> NDArray[np.float64]:
+        """``c_water(d)`` per metre of water ``depth`` metres deep (module docstring)."""
+        d = np.asarray(depth, dtype=np.float64)
+        span = self.open_depth - self.water_draft
+        shoal = self.sea_cost + (self.shoal_cost - self.sea_cost) * np.clip(
+            (self.open_depth - d) / span, 0.0, 1.0
+        )
+        out: NDArray[np.float64] = np.where(d < self.water_draft, self.shallow_cost, shoal)
+        return out
 
     def values(
         self,
@@ -84,10 +122,11 @@ class TerrainCost:
         elevation: NDArray[np.float64] | None = None,
         land_fraction: NDArray[np.float64] | None = None,
         precipitation: NDArray[np.float64] | None = None,
+        water_depth: NDArray[np.float64] | None = None,
     ) -> NDArray[np.float64]:
         """The cost per metre at the nodes from nodal values (each optional: a missing
         elevation means flat low land, a missing land fraction all land, a missing
-        precipitation no aridity)."""
+        precipitation no aridity, a missing water depth deep water)."""
         n = mesh.n_nodes
         c_land = np.ones(n)
         if elevation is not None:
@@ -102,12 +141,17 @@ class TerrainCost:
         if land_fraction is None:
             return c_land
         f = np.clip(np.asarray(land_fraction, dtype=np.float64), 0.0, 1.0)
-        out: NDArray[np.float64] = f * c_land + (1.0 - f) * self.sea_cost
+        c_water = (
+            np.full(n, self.sea_cost)
+            if water_depth is None
+            else self.water_cost(np.asarray(water_depth, dtype=np.float64))
+        )
+        out: NDArray[np.float64] = f * c_land + (1.0 - f) * c_water
         return out
 
     def field(self, mesh: Mesh, layers: LayerSet, t: float) -> MeshField:
         """The cost field from the standard layers present in ``layers`` at time ``t``
-        (elevation, land fraction, precipitation; each optional)."""
+        (elevation, land fraction, precipitation, water depth; each optional)."""
 
         def nodal(name: str) -> NDArray[np.float64] | None:
             if name not in layers:
@@ -121,5 +165,6 @@ class TerrainCost:
                 elevation=nodal(ELEVATION.name),
                 land_fraction=nodal(LAND_FRACTION.name),
                 precipitation=nodal(PRECIPITATION.name),
+                water_depth=nodal(WATER_DEPTH.name),
             ),
         )
