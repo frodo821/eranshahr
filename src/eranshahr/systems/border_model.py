@@ -78,8 +78,10 @@ river, resampling its points.
 **P6d.2** (``docs/p6-borders.md`` §13): war exhaustion (``exhaustion``), peace bargaining
 (``bargaining``), cohesion and succession crises (``cohesion``: a crisis lowers strength,
 raises the will to make peace and can make units secede as a new polity that fights a
-civil war with its parent, a war of the model's own); the early-peace hazard is one of
-:data:`PEACE_HAZARDS` (``peace_hazard_form``).
+civil war with its parent, a war of the model's own), and field armies (``armies``: one
+army per side of a war moves on the units toward its objective, fights battles and
+lays sieges, and occupation follows the armies instead of the per-unit contests); the
+early-peace hazard is one of :data:`PEACE_HAZARDS` (``peace_hazard_form``).
 
 All model changes have the source ``MODEL`` (``borders.model``) and empty names (they
 cannot be suppressed). Parameters are ``Param`` values drawn per run from
@@ -271,6 +273,17 @@ class BorderModelParams(BorderParams):
     secession_rate: Param = 0.2
     """``q_0``: a unit's yearly secession chance in a crisis at ``K = 0`` and far from the
     capital: ``q = q_0 (1 - K)(1 - exp(-c/λ))`` (要確認)."""
+    armies: bool = True
+    """Field armies, battles and sieges (§13.4) instead of the per-unit contests."""
+    march_range: Param = 1.5e6
+    """Route cost (m-equivalent) an army covers in a year's campaign: about 20 km a day
+    for 75 days (Engels 1978; 要確認)."""
+    battle_loss_loser: Param = 0.3
+    """Share of its army the loser of a battle loses (要確認)."""
+    battle_loss_winner: Param = 0.1
+    """Share of its army the winner of a battle loses (要確認)."""
+    army_recovery_years: Param = 2.0
+    """Years for a beaten army to recover its full condition (linear; 要確認)."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -366,6 +379,12 @@ def _components(
 
 
 @dataclass
+class _Army:
+    unit: FeatureId
+    condition: float
+
+
+@dataclass
 class _Crisis:
     start: float
     end: float
@@ -440,6 +459,10 @@ class BorderModel(HistoricalBorders):
         self._crises: dict[FeatureId, _Crisis] = {}
         self._civil: list[War] = []
         self._crisis_now: float | None = None
+        self._armies: dict[tuple[str, FeatureId], _Army] = {}
+        self._battle_loss: dict[FeatureId, float] = {}
+        self._army_share: dict[FeatureId, float] = {}
+        self._unit_costs: tuple[Any, Any, NDArray[np.float64]] | None = None
         self._rebel_shift: dict[FeatureId, tuple[FeatureId, float]] = {}
         self._ended_early: dict[str, float] = {}
         self._losers: set[FeatureId] = set()
@@ -663,7 +686,9 @@ class BorderModel(HistoricalBorders):
         if ended is not None:
             work = apply_change(work, ended, mesh=ctx.mesh)
             out.append(ended)
-        campaign = self._campaigns(ctx, work)
+        campaign = (
+            self._army_campaigns(ctx, work) if self.params.armies else self._campaigns(ctx, work)
+        )
         if campaign is not None:
             work = apply_change(work, campaign, mesh=ctx.mesh)
             out.append(campaign)
@@ -709,6 +734,7 @@ class BorderModel(HistoricalBorders):
                 # contests of the same armies), summed over the wars the polity fights
                 share = sum(float(np.mean(v)) for v in shares.get(pol, {}).values())
                 casualties = param(p.campaign_attrition) * soldiers * share
+                casualties += self._battle_loss.pop(pol, 0.0) * soldiers
                 # the extra burden over the last peace year's (the first war year's if the
                 # polity was never at peace in the run)
                 if measured:
@@ -1490,6 +1516,342 @@ class BorderModel(HistoricalBorders):
             "campaign",
             detail=f"{n} units change hands in the campaigns of {t:g}",
             causes=tuple(causes_all),
+        )
+
+    # -- field armies (§13.4) ----------------------------------------------------------
+
+    def _unit_cost_matrix(self, ctx: SystemContext, state: PolityState) -> NDArray[np.float64]:
+        """Route cost between the units' graph nodes, ``(U, U)`` in ``state.units.ids``
+        order (cached per graph and units layer)."""
+        hit = self._unit_costs
+        if hit is not None and hit[0] is ctx.graph and hit[1] is state.units:
+            return hit[2]
+        places = self._places(ctx, state)
+        nodes = np.array([places.node[u] for u in state.units.ids], dtype=np.intp)
+        csg = ctx.graph.to_csgraph()
+        d = scipy.sparse.csgraph.dijkstra(csg, directed=True, indices=nodes)
+        out = np.asarray(d, dtype=np.float64)[:, nodes]
+        self._unit_costs = (ctx.graph, state.units, out)
+        return out
+
+    def _home(self, ctx: SystemContext, state: PolityState, polity: FeatureId) -> FeatureId:
+        """Where a side's army forms: its capital's unit, else its entry, else its most
+        populous unit."""
+        places = self._places(ctx, state)
+        capital = state.polities[polity].capital
+        held = [u for u in state.units.ids if state.controller[u] == polity]
+        for u in held:
+            if any(c == capital for c, _ in places.cities[u]):
+                return u
+        known = set(state.units.ids)
+        entry = [u for u in self._entries(polity) if u in known]
+        if entry:
+            return entry[0]
+        people = self._unit_totals(ctx, state, POPULATION)
+        pool = held or [u for u in state.units.ids if state.owner[u] == polity]
+        if not pool:
+            return state.units.ids[0]
+        return max(pool, key=lambda u: (people.get(u, 0.0), str(u)))
+
+    def _army_campaigns(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        """The year's campaigns by field armies (§13.4): each side's army moves toward its
+        objective, fights the enemy army where they meet, takes the units it enters
+        (``capture_probability``) and besieges fortresses."""
+        t = ctx.t
+        p = self.params
+        active = set(state.active)
+        strength = self._strengths(ctx)
+        places = self._places(ctx, state)
+        ids = list(state.units.ids)
+        index = {u: k for k, u in enumerate(ids)}
+        nodes = np.array([places.node[u] for u in ids], dtype=np.intp)
+        dist = self._unit_cost_matrix(ctx, state)
+        adj = state.units.adjacency()
+        gamma = param(p.gamma)
+        siege = param(p.siege_years)
+        fort = param(p.fort_defence)
+        reach = param(p.march_range) * ctx.dt
+        recover = ctx.dt / param(p.army_recovery_years)
+        occupy: list[tuple[FeatureId, FeatureId, _Occupation]] = []
+        release: list[FeatureId] = []
+        causes_all: list[Cause] = []
+        taken: set[FeatureId] = set()
+        wars = [w for w in self._active_wars(t) if set(w.sides) <= active]
+        live = {(w.name, s_) for w in wars for s_ in w.sides}
+        # a polity at war on several fronts splits its strength between its armies
+        fronts: dict[FeatureId, int] = {}
+        for w in wars:
+            for s_ in w.sides:
+                fronts[s_] = fronts.get(s_, 0) + 1
+        self._army_share = {s_: 1.0 / n for s_, n in fronts.items()}
+        for key in [k for k in self._armies if k not in live]:
+            del self._armies[key]
+        for w in wars:
+            a, b = w.sides
+            sides = {s_: self._members(state, s_, t) for s_ in w.sides}
+            sets = {s_: set(m) for s_, m in sides.items()}
+            pot = {}
+            for s_ in w.sides:
+                pot[s_] = self._potential(ctx, state, sides[s_], nodes, strength)[0]
+            # attrition (exhaustion, §13.1): the enemy's share of the strength at the front
+            for x, y in ((a, b), (b, a)):
+                front = self._front(state, sets[x], sets[y], self._entries(x))
+                if front:
+                    k_ = [index[u] for u in front]
+                    sx, sy = float(pot[x][k_].mean()), float(pot[y][k_].mean())
+                    if sx + sy > 0:
+                        self._enemy_share.setdefault(x, {}).setdefault(w.name, []).append(
+                            sy / (sx + sy)
+                        )
+                        self._enemy_share.setdefault(y, {}).setdefault(w.name, []).append(
+                            sx / (sx + sy)
+                        )
+            for s_ in w.sides:
+                army = self._armies.get((w.name, s_))
+                if army is None:
+                    self._armies[(w.name, s_)] = _Army(self._home(ctx, state, s_), 1.0)
+                else:
+                    army.condition = min(1.0, army.condition + recover)
+            first = float(ctx.substream("armies", w.name, f"{t:g}").random()) < 0.5
+            for x, y in ((a, b), (b, a)) if first else ((b, a), (a, b)):
+                self._march(
+                    ctx,
+                    state,
+                    w,
+                    x,
+                    y,
+                    sets,
+                    pot,
+                    index,
+                    dist,
+                    adj,
+                    reach,
+                    (gamma, siege, fort),
+                    taken,
+                    occupy,
+                    release,
+                    causes_all,
+                )
+        if not occupy and not release:
+            return None
+        for u, _, o in occupy:
+            self._occupations[u] = o
+        ops: list[Any] = []
+        by: dict[FeatureId, list[FeatureId]] = {}
+        for u, a_, _ in occupy:
+            by.setdefault(a_, []).append(u)
+        for a_, us in sorted(by.items(), key=lambda kv: str(kv[0])):
+            ops.append(Occupy(tuple(us), a_))
+        if release:
+            ops.append(Release(tuple(release)))
+        n = len(occupy) + len(release)
+        return BorderChange(
+            t,
+            tuple(ops),
+            self._source(f"campaigns of {t:g}"),
+            "campaign",
+            detail=f"{n} units change hands in the campaigns of {t:g} (field armies)",
+            causes=tuple(causes_all),
+        )
+
+    def _march(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        w: War,
+        x: FeatureId,
+        y: FeatureId,
+        sets: Mapping[FeatureId, set[FeatureId]],
+        pot: Mapping[FeatureId, NDArray[np.float64]],
+        index: Mapping[FeatureId, int],
+        dist: NDArray[np.float64],
+        adj: Mapping[FeatureId, Iterable[FeatureId]],
+        reach: float,
+        rules: tuple[float, float, float],
+        taken: set[FeatureId],
+        occupy: list[tuple[FeatureId, FeatureId, _Occupation]],
+        release: list[FeatureId],
+        causes_all: list[Cause],
+    ) -> None:
+        """Side ``x``'s army's year: objective, path, battle, captures, siege."""
+        t = ctx.t
+        gamma, siege, fort = rules
+        places = self._places(ctx, state)
+        me = self._armies[(w.name, x)]
+        them = self._armies[(w.name, y)]
+        mine, theirs = sets[x], sets[y]
+        both = mine | theirs
+
+        def held_by(u: FeatureId, side: set[FeatureId]) -> bool:
+            for v, by, _ in occupy:
+                if v == u:
+                    return by in side
+            if u in release:
+                return state.owner[u] in side
+            return state.controller[u] in side
+
+        def strength_at(side: FeatureId, army: _Army, u: FeatureId) -> float:
+            return army.condition * self._army_share[side] * float(pot[side][index[u]])
+
+        # objective: an enemy army in our land; else the enemy army if within reach and
+        # the odds there favour us; else the most valuable enemy-held unit, by distance
+        here = index[me.unit]
+        goal: FeatureId | None = None
+        if held_by(them.unit, mine) or (
+            dist[here, index[them.unit]] <= reach
+            and strength_at(x, me, them.unit) >= strength_at(y, them, them.unit)
+        ):
+            goal = them.unit
+        else:
+            cands = [
+                u
+                for u in state.units.ids
+                if held_by(u, theirs) and state.owner[u] in both and u not in taken
+            ]
+            if cands:
+                vals = self._values(ctx, state, cands, x)
+                goal = max(
+                    cands,
+                    key=lambda u: (vals[u] * math.exp(-dist[here, index[u]] / reach), str(u)),
+                )
+        if goal is None:
+            return
+        # path on the units the two sides hold (third parties' are closed)
+        open_ = [u for u in state.units.ids if held_by(u, both) or u == me.unit]
+        k_open = {u: i for i, u in enumerate(open_)}
+        rows, cols, data = [], [], []
+        for u in open_:
+            for v in adj.get(u, ()):
+                if v in k_open:
+                    rows.append(k_open[u])
+                    cols.append(k_open[v])
+                    data.append(max(float(dist[index[u], index[v]]), 1.0))
+        if goal not in k_open:
+            return
+        g = scipy.sparse.csr_matrix((data, (rows, cols)), shape=(len(open_), len(open_)))
+        _, pred = scipy.sparse.csgraph.dijkstra(
+            g, directed=True, indices=k_open[me.unit], return_predecessors=True
+        )
+        path = [k_open[goal]]
+        while path[-1] != k_open[me.unit]:
+            prev = int(pred[path[-1]])
+            if prev < 0:
+                return
+            path.append(prev)
+        steps = [open_[k] for k in reversed(path)]  # from the army's unit to the goal
+        spent = 0.0
+        for i, u in enumerate(steps):
+            if i > 0:
+                spent += float(dist[index[steps[i - 1]], index[u]])
+                if spent > reach:
+                    break
+            if u == them.unit:  # the armies meet (or already share a unit)
+                self._battle(ctx, state, w, x, y, me, them, u, pot, index, gamma, causes_all)
+                return
+            if i > 0:
+                me.unit = u
+            if not held_by(u, theirs) or u in taken:
+                continue
+            fortified = places.fortified[u]
+            pi = capture_probability(
+                strength_at(x, me, u),
+                float(pot[y][index[u]]) * (1.0 if them.unit == u else 0.5),
+                gamma=gamma,
+                fortified=fortified,
+                fort_defence=fort,
+                siege_years=siege,
+            )
+            draw = float(ctx.substream("campaign", w.name, f"{t:g}", str(u)).random())
+            if draw < pi:
+                taken.add(u)
+                back = state.owner[u] in mine
+                ev = ctx.log.event(
+                    "occupation",
+                    f"{x} {'retakes' if back else 'occupies'} {u} ({w.name}, army, π={pi:.2f})",
+                    magnitude=pi,
+                    unit="probability",
+                    region=str(u),
+                    causes=(
+                        Cause(f"war {w.name}", None, detail=f"{x} against {y}"),
+                        Cause("army condition", me.condition),
+                        Cause("S_attacker(x_u)", strength_at(x, me, u), "soldier-equivalents"),
+                        Cause("S_defender(x_u)", float(pot[y][index[u]]), "soldier-equivalents"),
+                        Cause("pi", pi),
+                        Cause("draw", draw, detail="keyed stream (campaign, war, year, unit)"),
+                        *((Cause("siege", siege, "years"),) if fortified else ()),
+                    ),
+                    caused_by=[o.event for v, o in self._occupations.items() if v == u],
+                )
+                if back:
+                    release.append(u)
+                    self._occupations.pop(u, None)
+                else:
+                    occupy.append((u, x, _Occupation(w.name, x, t, ev.id)))
+                if not causes_all or causes_all[-1].name != f"war {w.name}":
+                    causes_all.append(Cause(f"war {w.name}", None, detail="field armies"))
+            if fortified or draw >= pi:
+                return  # a siege, or a check, takes the rest of the year
+
+    def _battle(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        w: War,
+        x: FeatureId,
+        y: FeatureId,
+        me: _Army,
+        them: _Army,
+        u: FeatureId,
+        pot: Mapping[FeatureId, NDArray[np.float64]],
+        index: Mapping[FeatureId, int],
+        gamma: float,
+        causes_all: list[Cause],
+    ) -> None:
+        """A battle at ``u`` (§13.4): a contest of the two armies' strengths there; the
+        loser loses ``battle_loss_loser`` of its army and falls back toward its home,
+        the winner ``battle_loss_winner`` and holds the field."""
+        p = self.params
+        fx, fy = self._army_share[x], self._army_share[y]
+        sx = me.condition * fx * float(pot[x][index[u]])
+        sy = them.condition * fy * float(pot[y][index[u]])
+        pi = capture_probability(sx, sy, gamma=gamma)
+        draw = float(ctx.substream("battle", w.name, f"{ctx.t:g}", str(u)).random())
+        won = draw < pi
+        win, lose = (me, them) if won else (them, me)
+        wp, lp = (x, y) if won else (y, x)
+        ll, lw = param(p.battle_loss_loser), param(p.battle_loss_winner)
+        # the losses as a share of the polity's soldiers (its army is its share of them)
+        share = {x: fx, y: fy}
+        self._battle_loss[lp] = self._battle_loss.get(lp, 0.0) + ll * lose.condition * share[lp]
+        self._battle_loss[wp] = self._battle_loss.get(wp, 0.0) + lw * win.condition * share[wp]
+        lose.condition *= 1.0 - ll
+        win.condition *= 1.0 - lw
+        win.unit = u
+        # the loser falls back to the neighbouring unit its side holds nearest its home
+        home = self._home(ctx, state, lp)
+        dist = self._unit_cost_matrix(ctx, state)
+        own = [
+            v
+            for v in state.units.adjacency().get(u, ())
+            if state.controller[v] in set(self._members(state, lp, ctx.t))
+        ]
+        if own:
+            lose.unit = min(own, key=lambda v: (dist[index[v], index[home]], str(v)))
+        ctx.log.event(
+            "battle",
+            f"{wp} defeats {lp} at {u} ({w.name}, π={pi:.2f} for {x})",
+            magnitude=pi,
+            unit="probability",
+            region=str(u),
+            causes=(
+                Cause(f"war {w.name}", None),
+                Cause(f"army strength {x}", sx, "soldier-equivalents"),
+                Cause(f"army strength {y}", sy, "soldier-equivalents"),
+                Cause("pi", pi),
+                Cause("draw", draw, detail="keyed stream (battle, war, year, unit)"),
+                Cause("battle_loss_loser", ll),
+                Cause("battle_loss_winner", lw),
+            ),
         )
 
     # -- frontier drift --------------------------------------------------------------

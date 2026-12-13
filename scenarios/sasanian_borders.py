@@ -769,7 +769,7 @@ class ModelledP6d(Modelled):
     P6d model, the baseline each mechanism is compared with (§13.5)."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        exhaustion=False, bargaining=False, cohesion=False
+        exhaustion=False, bargaining=False, cohesion=False, armies=False
     )
 
 
@@ -778,7 +778,7 @@ class ModelledExhaustion(Modelled):
     bargaining): mechanism (1) alone."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        bargaining=False, cohesion=False
+        bargaining=False, cohesion=False, armies=False
     )
 
 
@@ -786,7 +786,16 @@ class ModelledBargaining(Modelled):
     """:class:`Modelled` with war exhaustion and peace bargaining (§13.1, §13.2) and no
     cohesion: mechanisms (1) and (3)."""
 
-    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(cohesion=False)
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        cohesion=False, armies=False
+    )
+
+
+class ModelledCohesion(Modelled):
+    """:class:`Modelled` without field armies (the per-unit contests): mechanisms (1),
+    (2) and (3)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(armies=False)
 
 
 SHEROE: Final = MortalityShock(

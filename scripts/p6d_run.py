@@ -56,11 +56,12 @@ from scenarios.sasanian_borders import (  # noqa: E402
     UMAYYADS,
     Historical,
     Modelled,
-    ModelledBargaining,
+    ModelledCohesion,
     ModelledOutcomes,
     ModelledP6d,
     ModelledSheroe,
     history_data,
+    model_wars,
 )
 from scenarios.sasanian_cities import CITIES  # noqa: E402
 
@@ -73,7 +74,7 @@ COLOURS = {SAS: "#c0392b", ROME: "#8e44ad", ARAB: "#27ae60"}
 SCENARIOS = (
     Historical,
     ModelledP6d,
-    ModelledBargaining,
+    ModelledCohesion,
     Modelled,
     ModelledOutcomes,
     ModelledSheroe,
@@ -388,6 +389,58 @@ def main(argv: list[str] | None = None) -> int:
                 "    Sasanian cohesion "
                 + "  ".join(f"{t:.0f}: {q(v)}" for t, v in sorted(k_sas.items()))
             )
+
+    # war durations and war-crisis coincidence (the 591 pattern: a belligerent's crisis
+    # during the war, and the peace's score from the crisis side)
+    print("\nwar durations (years, median [5-95 %]) and war-crisis coincidence")
+    starts = {w.name: w.start for w in model_wars()}
+    summary["durations"] = {}
+    for name in MODELS:
+        e = ens[name]
+        dur: dict[str, list[float]] = {}
+        hits = 0
+        n_treaties = 0
+        crisis_scores: list[float] = []
+        for s in seeds:
+            evs = list(e.events(s))
+            spells: dict[str, list[tuple[float, float]]] = {}
+            for ev in evs:
+                if ev.kind == "succession_crisis" and " until " in ev.summary:
+                    end = float(ev.summary.split(" until ", 1)[1].split(" ", 1)[0])
+                    spells.setdefault(str(ev.region), []).append((ev.t, end))
+            for ev in evs:
+                if ev.kind != "treaty":
+                    continue
+                war = ev.summary.split("peace ending ", 1)[1].split(":", 1)[0]
+                if war not in starts:
+                    continue
+                dur.setdefault(war, []).append(ev.t - starts[war])
+                n_treaties += 1
+                sides = str(ev.region).split("|")
+                score = next((c.value for c in ev.causes if c.name == "war score"), None)
+                for k, side in enumerate(sides):
+                    if any(a0 < ev.t and a1 > starts[war] for a0, a1 in spells.get(side, [])):
+                        hits += 1
+                        if score is not None:
+                            crisis_scores.append(float(score) if k == 0 else -float(score))
+                        break
+        summary["durations"][name] = {
+            "years": dur,
+            "coincident": hits,
+            "treaties": n_treaties,
+            "crisis_side_score": crisis_scores,
+        }
+        print(f"  {name}")
+        print(
+            "    "
+            + "  ".join(
+                f"{w[:14]}: {q(v)}" for w, v in sorted(dur.items(), key=lambda kv: starts[kv[0]])
+            )
+        )
+        print(
+            f"    treaties with a belligerent in crisis during the war: {hits}/{n_treaties};"
+            f" war score of the crisis side {q(crisis_scores)}"
+        )
 
     # outcomes only: which units the treaties cede, against the history's (§8.2-3)
     print("\nunits ceded at the peace against the history's (Jaccard; median [5-95 %])")
