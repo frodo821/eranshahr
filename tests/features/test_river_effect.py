@@ -512,3 +512,22 @@ def test_wetness_is_decided_by_distance_not_by_the_buffer_polygon() -> None:
         for a, b in ((p, q), (q, p)):
             i = arc(g, a, b)
             assert g.weights[i] - graph(PLAIN).weights[i] == pytest.approx(half)
+
+
+def test_rivers_with_centrelines_of_different_lengths() -> None:
+    """Regression: the water zone is built from every centreline at once; centrelines
+    with different numbers of points must not break it."""
+    a, b, c = feature_id("node", "a"), feature_id("node", "b"), feature_id("node", "c")
+    layer = RiverLayer(
+        {a: (30_000.0, SIDE), b: (30_000.0, 0.0), c: (70_000.0, SIDE)}, tol=1.0, widths={}
+    )
+    layer = layer.add_edge(feature_id("river", "straight"), a, b, width=300.0)
+    d = feature_id("node", "d")
+    layer = layer.add_node(d, (75_000.0, 0.0))
+    via = [(60_000.0, 70_000.0), (80_000.0, 30_000.0)]
+    layer = layer.add_edge(feature_id("river", "bendy"), c, d, via, width=300.0)
+    lengths = {len(layer.centreline(e)[0]) for e in layer.ids}
+    assert len(lengths) == 2
+    g = with_rivers(PLAIN, rivers=layer)
+    west, middle = (10_000.0, 50_000.0), (50_000.0, 50_000.0)
+    assert cost(g, west, middle) > cost(graph(PLAIN), west, middle)  # a crossing

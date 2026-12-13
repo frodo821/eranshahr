@@ -204,7 +204,14 @@ class MeshFieldLayer(Layer):
         return MeshField(self._mesh, (1.0 - w) * fields[i].values + w * fields[i + 1].values)
 
     def sample(self, t: float, points: ArrayLike) -> Sample:
-        values = self.field_at(t).evaluate(points, outside=self.outside)
+        """Values at ``points``. Fast path: when ``points`` *is* the mesh's ``nodes``
+        array (the same object, as systems pass it), the nodal values are returned
+        without locating the points (the same values up to rounding: a node interpolates
+        to its own value)."""
+        field = self.field_at(t)
+        if points is self._mesh.nodes:
+            return Sample.uniform(np.array(field.values, dtype=np.float64), self.provenance)
+        values = field.evaluate(points, outside=self.outside)
         return Sample.uniform(values, self.provenance)
 
     def integrate(

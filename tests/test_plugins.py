@@ -139,3 +139,23 @@ def test_an_in_process_registration_resolves_an_ambiguous_name(name: str) -> Non
         plugins.unregister(group, name)
     with pytest.raises(plugins.PluginError, match="ambiguous"):
         plugins.create(group, name)
+
+
+def test_builtin_systems_are_plugins() -> None:
+    from eranshahr.engine import System, load_systems
+
+    names = plugins.names(plugins.SYSTEMS)
+    expected = {
+        "production",
+        "demography",
+        "local_exchange",
+        "migration",
+        "diffusion",
+        "trade",
+        "polity",
+        "war",
+    }
+    assert expected <= set(names)
+    systems = load_systems(sorted(expected))
+    assert all(isinstance(s, System) for s in systems)
+    assert {s.name for s in systems} == expected

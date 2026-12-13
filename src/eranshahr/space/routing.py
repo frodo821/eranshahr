@@ -39,9 +39,21 @@ Weights must be ``> 0`` and finite (zero-weight arcs are indistinguishable from 
 ones in ``scipy.sparse.csgraph``; impassable means *removed*). Parallel arcs are allowed;
 routing uses the cheapest. Every transformation returns a new graph.
 
-Accuracy: a cheapest path along mesh edges is longer than the straight line by up to
-about 15% (``2 / sqrt(3)`` on near-equilateral meshes), depending on direction. Compare
-routes with a margin, not exactly.
+Accuracy and long arcs: a cheapest path along mesh edges alone is longer than the
+straight line by up to about 15% (``2 / sqrt(3)`` on near-equilateral meshes), depending
+on direction, so in flat terrain cheapest paths are drawn onto straight chains of edges
+(the domain boundary, aligned rows of a graded mesh). ``from_mesh(cost, rings=k)`` with
+``k >= 2`` adds **long arcs** labelled :data:`LONG_LABEL` (``"mesh.long"``) between
+every pair of mesh nodes 2..k edges apart whose straight segment stays in the domain,
+weighing the exact integral of the P1 cost field along the segment (the 1-ring weight
+``length * (c_i + c_j) / 2`` is that same integral along an edge). On the Sasanian mesh
+``k = 2`` brings the ratio cheapest-path / straight-line (uniform cost, pairs over
+200 km) from median 1.052, p90 1.110, max 1.160 down to about 1.01 / 1.025 / 1.04, for
+3 times the arcs. Long arcs are terrain arcs like the others: effects find them by
+geometry (walls, river crossings), they have ``arc_mesh == -1`` and keep their label
+(:meth:`RoutingGraph.arcs_labelled`); :meth:`RoutingGraph.to_csgraph` with
+``long_arcs=False`` leaves them out (nearest-neighbour processes such as local
+exchange). Compare routes with a margin, not exactly.
 """
 
 from __future__ import annotations
@@ -63,10 +75,12 @@ from eranshahr.mesh.fields import MeshField
 if TYPE_CHECKING:
     from eranshahr.features.network import NetworkLayer
 
-__all__ = ["MESH_LABEL", "MIN_ACCESS_REL", "Route", "RoutingGraph", "densify"]
+__all__ = ["LONG_LABEL", "MESH_LABEL", "MIN_ACCESS_REL", "Route", "RoutingGraph", "densify"]
 
 MESH_LABEL: Final = "mesh"
 """``labels[0]`` of every graph: the label of terrain (mesh) arcs."""
+LONG_LABEL: Final = "mesh.long"
+"""Label of the long terrain arcs of ``RoutingGraph.from_mesh(cost, rings=k)``, ``k >= 2``."""
 
 MIN_ACCESS_REL: Final = 1e-9
 """Floor of an access arc's length (and of a zero-length network segment), relative to
@@ -185,15 +199,28 @@ class RoutingGraph:
     # -- construction -------------------------------------------------------------------
 
     @classmethod
-    def from_mesh(cls, cost: MeshField) -> RoutingGraph:
+    def from_mesh(cls, cost: MeshField, *, rings: int = 1) -> RoutingGraph:
         """The graph of ``cost.mesh``'s edges, each as two opposite arcs weighing
-        ``length * mean(cost at ends)``.
+        ``length * mean(cost at ends)``, plus, with ``rings >= 2``, the long arcs.
 
         Arc ``2e`` is ``mesh.edges[e]`` as stored (``i -> j``, ``i < j``) and arc
         ``2e + 1`` its reverse; both have ``arc_mesh == e`` and label ``"mesh"``.
-        ``node_costs == cost.values``. ``ValueError`` if any cost value is not positive and
-        finite.
+        ``node_costs == cost.values``.
+
+        Long arcs (``rings >= 2``): for every pair of mesh nodes ``i < k`` whose hop
+        distance over the mesh edges is 2..``rings`` and whose straight segment lies in
+        the mesh's domain (within ``mesh.locate_tol``; a chord across a concave stretch of
+        the boundary or a hole is left out), the arcs ``i -> k`` then ``k -> i``
+        (appended after the edge arcs, pairs sorted by ``(i, k)``), both weighing
+        ``∫ c ds`` along the segment with ``c`` the P1 interpolant of the cost (exact:
+        ``c`` is linear between the points where the segment crosses mesh edges), label
+        :data:`LONG_LABEL`, ``arc_mesh == -1``. The terrain cost is isotropic, so both
+        directions weigh the same.
+
+        ``ValueError`` if any cost value is not positive and finite or ``rings < 1``.
         """
+        if int(rings) != rings or rings < 1:
+            raise ValueError(f"rings must be an integer >= 1, got {rings}")
         mesh = cost.mesh
         c = np.asarray(cost.values, dtype=np.float64)
         if not np.all(np.isfinite(c) & (c > 0)):
@@ -201,7 +228,7 @@ class RoutingGraph:
         edges = mesh.edges
         weights = mesh.edge_lengths * 0.5 * (c[edges[:, 0]] + c[edges[:, 1]])
         arcs = np.stack([edges, edges[:, ::-1]], axis=1).reshape(-1, 2)
-        return cls(
+        graph = cls(
             mesh.nodes,
             mesh.n_nodes,
             arcs,
@@ -209,6 +236,10 @@ class RoutingGraph:
             node_costs=c,
             arc_mesh=np.repeat(np.arange(len(edges), dtype=np.intp), 2),
         )
+        if rings == 1:
+            return graph
+        pairs, long_w = _long_arcs(mesh, c, int(rings))
+        return graph.with_edges(pairs, long_w, label=LONG_LABEL)
 
     # -- structural transformations --------------------------------------------------------
 
@@ -472,15 +503,26 @@ class RoutingGraph:
 
     # -- queries --------------------------------------------------------------------------
 
-    def to_csgraph(self) -> scipy.sparse.csr_matrix:
+    def to_csgraph(self, *, long_arcs: bool = True) -> scipy.sparse.csr_matrix:
         """``(V, V)`` CSR adjacency, row = tail, column = head, holding the *minimum*
-        weight among parallel arcs (never their sum). Not symmetric in general. Cached."""
-        return self._csgraph
+        weight among parallel arcs (never their sum). Not symmetric in general.
+        ``long_arcs=False`` leaves out the arcs labelled :data:`LONG_LABEL` (for
+        nearest-neighbour processes). Cached."""
+        return self._csgraph if long_arcs else self._short_csgraph
 
     @cached_property
     def _csgraph(self) -> scipy.sparse.csr_matrix:
+        return self._adjacency(np.ones(self.n_arcs, dtype=bool))
+
+    @cached_property
+    def _short_csgraph(self) -> scipy.sparse.csr_matrix:
+        if LONG_LABEL not in self.labels:
+            return self._csgraph
+        return self._adjacency(self.arc_label != self.labels.index(LONG_LABEL))
+
+    def _adjacency(self, keep: NDArray[np.bool_]) -> scipy.sparse.csr_matrix:
         n = self.n_nodes
-        rows, cols, w = self.arcs[:, 0], self.arcs[:, 1], self.weights
+        rows, cols, w = self.arcs[keep, 0], self.arcs[keep, 1], self.weights[keep]
         order = np.lexsort((w, cols, rows))  # cheapest first within each (row, col)
         rows, cols, w = rows[order], cols[order], w[order]
         first = np.ones(len(rows), dtype=bool)
@@ -541,6 +583,75 @@ class RoutingGraph:
         dist = np.asarray(dist, dtype=np.float64).reshape(len(unique), self.n_nodes)
         out: NDArray[np.float64] = dist[np.asarray(inverse).reshape(-1)][:, dst]
         return out
+
+
+def _long_arcs(
+    mesh: Any, c: NDArray[np.float64], rings: int
+) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+    """The long arcs of :meth:`RoutingGraph.from_mesh`: node pairs ``(i, k)``, ``i < k``,
+    sorted, and their weights."""
+    n = mesh.n_nodes
+    edges = np.asarray(mesh.edges, dtype=np.intp)
+    one = scipy.sparse.csr_matrix(
+        (
+            np.ones(2 * len(edges)),
+            (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]]),
+        ),
+        shape=(n, n),
+    )
+    near = (one + scipy.sparse.identity(n, format="csr")).astype(bool).astype(np.int64)
+    reach = near
+    for _ in range(rings - 1):
+        reach = (reach @ near).astype(bool).astype(np.int64)
+    far = (reach - near).tocoo()  # near is a subset of reach
+    i, k = far.row[far.data > 0], far.col[far.data > 0]
+    keep = i < k
+    pairs = np.column_stack([i[keep], k[keep]]).astype(np.intp)
+    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
+    if not len(pairs):
+        return pairs, np.zeros(0)
+    p0, p1 = mesh.nodes[pairs[:, 0]], mesh.nodes[pairs[:, 1]]
+    segments = shapely.linestrings(np.stack([p0, p1], axis=1))
+    # in the domain (a chord may leave it across a concave boundary or a hole)
+    loops = mesh.boundary_loops
+    rings_xy = [mesh.nodes[lp] for lp in loops]
+    area = [
+        0.5 * float(np.sum(r[:, 0] * np.roll(r[:, 1], -1) - np.roll(r[:, 0], -1) * r[:, 1]))
+        for r in rings_xy
+    ]
+    outer = [r for r, a in zip(rings_xy, area, strict=True) if a > 0]
+    holes = [r for r, a in zip(rings_xy, area, strict=True) if a <= 0]
+    domain = shapely.buffer(shapely.Polygon(outer[0], holes), mesh.locate_tol)
+    shapely.prepare(domain)
+    inside = shapely.covers(domain, segments)
+    pairs, p0, p1, segments = pairs[inside], p0[inside], p1[inside], segments[inside]
+    # exact integral of the P1 cost: breakpoints where the segment crosses mesh edges
+    q0, q1 = mesh.nodes[edges[:, 0]], mesh.nodes[edges[:, 1]]
+    tree = shapely.STRtree(shapely.linestrings(np.stack([q0, q1], axis=1)))
+    si, ei = tree.query(segments, predicate="intersects")
+    si, ei = np.asarray(si, dtype=np.intp), np.asarray(ei, dtype=np.intp)
+    r = p1[si] - p0[si]
+    sv = q1[ei] - q0[ei]
+    qp = q0[ei] - p0[si]
+    den = r[:, 0] * sv[:, 1] - r[:, 1] * sv[:, 0]
+    scale = np.hypot(*r.T) * np.hypot(*sv.T)
+    ok = np.abs(den) > 1e-12 * scale  # parallel (collinear) edges: their ends are crossings too
+    si, ei, r, sv, qp, den = si[ok], ei[ok], r[ok], sv[ok], qp[ok], den[ok]
+    t = np.clip((qp[:, 0] * sv[:, 1] - qp[:, 1] * sv[:, 0]) / den, 0.0, 1.0)
+    u = np.clip((qp[:, 0] * r[:, 1] - qp[:, 1] * r[:, 0]) / den, 0.0, 1.0)
+    val = (1.0 - u) * c[edges[ei, 0]] + u * c[edges[ei, 1]]
+    m = len(pairs)
+    seg = np.concatenate([np.arange(m), np.arange(m), si])
+    tt = np.concatenate([np.zeros(m), np.ones(m), t])
+    vv = np.concatenate([c[pairs[:, 0]], c[pairs[:, 1]], val])
+    order = np.lexsort((tt, seg))
+    seg, tt, vv = seg[order], tt[order], vv[order]
+    same = seg[1:] == seg[:-1]
+    piece = np.where(same, np.diff(tt) * 0.5 * (vv[1:] + vv[:-1]), 0.0)
+    mean = np.zeros(m)
+    np.add.at(mean, seg[:-1], piece)
+    length = np.hypot(*(p1 - p0).T)
+    return pairs, length * mean
 
 
 def _check_label(label: str) -> None:

@@ -34,6 +34,7 @@ __all__ = [
     "CROP_YIELD",
     "ELEVATION",
     "IRRIGATED_FRACTION",
+    "IRRIGATION_SUPPLY",
     "LAND_FRACTION",
     "MOVEMENT_COST",
     "POPULATION_DENSITY",
@@ -109,6 +110,12 @@ IRRIGATED_FRACTION: Final = LayerName(
     "1",
     "fraction of the area that is irrigated cropland (integrates to the irrigated area in m2)",
 )
+IRRIGATION_SUPPLY: Final = LayerName(
+    "irrigation_supply",
+    "1",
+    "irrigation water available relative to normal river discharge (1 normal, 0 none): "
+    "scales irrigated yields; drought scenarios lower it",
+)
 CROP_YIELD: Final = LayerName(
     "crop_yield",
     "kg m-2 yr-1",
@@ -131,6 +138,7 @@ STANDARD_LAYERS: Final = MappingProxyType(
                 CROP_YIELD,
                 CROPLAND_FRACTION,
                 IRRIGATED_FRACTION,
+                IRRIGATION_SUPPLY,
             ),
             key=lambda ln: ln.name,
         )

@@ -96,9 +96,12 @@ crossing costs the distinction does not matter: one rule prices every arc
   ordered ``after=("roads",)``, a soft constraint: it runs after the roads when they are
   applied and works without them.
 
-Labels: boat arcs ``"rivers"``, their access arcs ``"rivers.access"``; terrain arcs whose
-weight the effect raised are relabelled ``"rivers.crossing"`` and road arcs
-``"rivers.bridge"``, keeping ``arc_mesh``; other effects' arcs keep their labels. Costs
+Labels: boat arcs ``"rivers"``, their access arcs ``"rivers.access"``; terrain (edge)
+arcs whose weight the effect raised are relabelled ``"rivers.crossing"`` and road arcs
+``"rivers.bridge"``, keeping ``arc_mesh``; other effects' arcs keep their labels, and so
+do the long terrain arcs (``"mesh.long"``, ``RoutingGraph.from_mesh(cost, rings=2)``),
+which pay crossings by the same rule (their segment's water stretches) and never get
+boat prices. Costs
 are in the routing cost unit; the constants below are the model's parameters
 (per-effect settings are deliberately deferred).
 """
@@ -972,7 +975,8 @@ def _water_stretches(
     A stretch within ``eps`` of a wet end of the arc is merged into that end's stretch;
     an arc wholly in the water (along a line) has no charged stretch."""
     polylines = [rivers.centreline(e)[0] for e in rivers.ids]
-    zone = shapely.buffer(shapely.multilinestrings(polylines), eps, quad_segs=16)
+    lines = [shapely.linestrings(p) for p in polylines]
+    zone = shapely.buffer(shapely.multilinestrings(lines), eps, quad_segs=16)
     cand = np.asarray(graph.arc_tree.query(zone, predicate="intersects"), dtype=np.intp)
     cand = np.union1d(cand, np.flatnonzero(wet[graph.arcs].any(axis=1)))
     p0 = graph.coords[graph.arcs[cand, 0]]

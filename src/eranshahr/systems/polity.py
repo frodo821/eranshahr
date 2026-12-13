@@ -1,0 +1,203 @@
+"""Polities: taxation, military strength and war hooks (fixed borders in P4).
+
+Polities are the faces of a :class:`~eranshahr.features.partition.PartitionLayer`
+(default feature name ``"polities"``) with the properties of
+:mod:`eranshahr.state.polity` (``tax_rate``, ``trade_tax_rate``, ``mobilization``,
+``soldier_cost``, ``military_quality``). Each step, for each polity ``p`` (nodal
+quantities summed with the exact node shares, :class:`~eranshahr.state.polity.Membership`)::
+
+    tax_p      = tax_rate * surplus_p + trade_tax_rate * trade_p
+    soldiers_p = min(tax_p / soldier_cost, mobilization * population_p)
+    strength_p = military_quality * soldiers_p
+
+with ``surplus_p`` the agricultural surplus (production) and ``trade_p`` the trade volume
+(exports + imports) of the cities whose area lies mostly in ``p``. A ``polity`` table row
+per polity and step records population, food, surplus, the taxes, soldiers and strength.
+
+**War hooks** (:class:`WarSystem`, :class:`~eranshahr.state.polity.War`, a scenario
+assumption): while a war ``[start, end)`` is active, nodes of either side get the war
+pressure ``intensity * exp(-d / width)`` (``d``: distance to the frontier the sides
+share; the maximum over active wars), which demography turns into deaths and migration
+into flight **in the same year** (the war system runs before them: ``before=
+("demography", "migration")``). A ``war`` event is logged at the first instant of the war
+(with both sides' last military strengths as causes). The polity system writes
+``military_strength`` (by polity) for it.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from eranshahr.core.provenance import Provenance, Source, SourceKind
+from eranshahr.engine.events import Cause
+from eranshahr.engine.system import System, SystemContext
+from eranshahr.features.ids import FeatureId
+from eranshahr.state.polity import War, frontier_distance, polity_property
+from eranshahr.systems.common import (
+    FOOD,
+    MILITARY_STRENGTH,
+    POLITIES,
+    POPULATION,
+    SURPLUS,
+    TRADE_INCOME,
+    WAR_PRESSURE,
+    cached,
+    membership,
+)
+
+__all__ = ["PolityParams", "PolitySystem", "WarParams", "WarSystem"]
+
+
+@dataclass(frozen=True)
+class PolityParams:
+    layer: str = POLITIES
+    cities: str = "cities"
+
+
+@dataclass(frozen=True)
+class WarParams:
+    wars: tuple[War, ...] = ()
+    layer: str = POLITIES
+
+
+class PolitySystem(System):
+    """Taxes, armies and war pressure (see the module docstring)."""
+
+    def __init__(self, params: PolityParams | None = None, *, name: str = "polity"):
+        self.params = params or PolityParams()
+        self.name = name
+        self.inputs = (POPULATION, FOOD, SURPLUS)
+        self.optional = (TRADE_INCOME, WAR_PRESSURE)
+        self.outputs = (MILITARY_STRENGTH,)
+        self.after = ("war",)
+        self.step = 1.0
+
+    def _city_polity(self, ctx: SystemContext) -> dict[FeatureId, FeatureId | None]:
+        cities = ctx.world.features.get(self.params.cities)
+        layer = ctx.world.features[self.params.layer]
+        if cities is None:
+            return {}
+        return cached(  # type: ignore[no-any-return]
+            cities,
+            ("primary_face", id(layer)),
+            lambda: {f: cities.primary_face(f, layer) for f in cities.ids},  # type: ignore[attr-defined]
+        )
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        m = membership(ctx, self.params.layer)
+        if m is None:
+            raise KeyError(f"the polity system needs the feature layer {self.params.layer!r}")
+        layer = ctx.world.features[self.params.layer]
+        pop = m.totals(ctx.state[POPULATION])
+        food = m.totals(ctx.state[FOOD])
+        surplus = m.totals(ctx.state[SURPLUS])
+        trade: dict[FeatureId, float] = dict.fromkeys(m.ids, 0.0)
+        if TRADE_INCOME in ctx.state:
+            owner = self._city_polity(ctx)
+            for city, volume in ctx.state[TRADE_INCOME].items():
+                face = owner.get(city)
+                if face is not None:
+                    trade[face] += float(volume)
+        war = (
+            np.asarray(ctx.state[WAR_PRESSURE], dtype=np.float64)
+            if WAR_PRESSURE in ctx.state
+            else np.zeros(ctx.mesh.n_nodes)
+        )
+        at_war = {f: bool(np.any(war[m.nodes_of(f)] > 0)) for f in m.ids}
+        strength: dict[FeatureId, float] = {}
+        for f in m.ids:
+            tax_s = polity_property(layer, f, "tax_rate") * surplus[f]
+            tax_t = polity_property(layer, f, "trade_tax_rate") * trade[f]
+            tax = tax_s + tax_t
+            cost = polity_property(layer, f, "soldier_cost")
+            soldiers = min(
+                tax / cost if cost > 0 else 0.0, polity_property(layer, f, "mobilization") * pop[f]
+            )
+            strength[f] = polity_property(layer, f, "military_quality") * soldiers
+            ctx.record(
+                "polity",
+                polity=str(f),
+                population=pop[f],
+                food=food[f],
+                surplus=surplus[f],
+                trade=trade[f],
+                tax_surplus=tax_s,
+                tax_trade=tax_t,
+                tax=tax,
+                soldiers=soldiers,
+                military_strength=strength[f],
+                at_war=at_war[f],
+            )
+        return {MILITARY_STRENGTH: MappingProxyType(strength)}
+
+
+class WarSystem(System):
+    """War pressure from the war hooks (see the module docstring)."""
+
+    def __init__(
+        self,
+        params: WarParams | None = None,
+        *,
+        name: str = "war",
+        before: tuple[str, ...] = ("demography", "migration"),
+    ):
+        self.params = params or WarParams()
+        self.name = name
+        self.optional = (MILITARY_STRENGTH,)
+        self.outputs = (WAR_PRESSURE,)
+        self.before = before
+        self.step = 1.0
+
+    def _pressure(self, ctx: SystemContext, war: War) -> NDArray[np.float64]:
+        layer = ctx.world.features[self.params.layer]
+        m = membership(ctx, self.params.layer)
+        assert m is not None
+
+        def make() -> NDArray[np.float64]:
+            a, b = war.sides
+            d = frontier_distance(layer, a, b, ctx.mesh.nodes)
+            sides = np.zeros(ctx.mesh.n_nodes, dtype=bool)
+            sides[m.nodes_of(a)] = True
+            sides[m.nodes_of(b)] = True
+            out = np.where(sides & np.isfinite(d), np.exp(-d / war.width), 0.0)
+            out.setflags(write=False)
+            return out
+
+        return war.intensity * cached(layer, ("war", war.sides, war.width, id(ctx.mesh)), make)  # type: ignore[no-any-return]
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        active = [w for w in self.params.wars if w.active(ctx.t)]
+        strength: Mapping[FeatureId, float] = ctx.state.get(MILITARY_STRENGTH, {})
+        pressure = np.zeros(ctx.mesh.n_nodes)
+        for war in active:
+            pressure = np.maximum(pressure, self._pressure(ctx, war))
+            if war.start <= ctx.t < war.start + ctx.dt:
+                a, b = war.sides
+                ctx.log.event(
+                    "war",
+                    f"{war.name}: {a} against {b} until {war.end:g}",
+                    magnitude=war.intensity,
+                    unit="intensity",
+                    region=f"{a}|{b}",
+                    nodes=np.flatnonzero(self._pressure(ctx, war) > 0.05 * war.intensity),
+                    causes=(
+                        Cause(
+                            war.name,
+                            None,
+                            detail=f"war hook {war.start:g}-{war.end:g}",
+                            provenance=(
+                                Provenance.of(Source(SourceKind.OVERRIDE, war.name, "war hook")),
+                            ),
+                        ),
+                        Cause(f"strength of {a}", strength.get(a, math.nan), "soldiers"),
+                        Cause(f"strength of {b}", strength.get(b, math.nan), "soldiers"),
+                    ),
+                )
+        return {WAR_PRESSURE: pressure}

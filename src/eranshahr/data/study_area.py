@@ -450,7 +450,9 @@ def build_study_area(
         proj,
         bbox=bbox,
         options=RiverOptions(
-            min_upland_km2=config.river_min_upland_km2, simplify_tol=config.river_simplify
+            min_upland_km2=config.river_min_upland_km2,
+            simplify_tol=config.river_simplify,
+            straight_min_upland_km2=config.river_constraint_upland_km2,
         ),
         widths=load_vector(grwl_p) if grwl_p is not None else None,
         licences=river_lics,

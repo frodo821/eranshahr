@@ -139,3 +139,13 @@ def test_overridden_mesh_layers_integrate_through_the_nodes() -> None:
     assert scaled.integrate(0.0) == pytest.approx(32.0, rel=1e-13)
     shifted = layer.override(Override.shift("up", 1.0))
     assert shifted.integrate(300.0) == pytest.approx(56.0 + 8.0, rel=1e-13)
+
+
+def test_sampling_at_the_mesh_nodes_takes_the_fast_path() -> None:
+    layer = _layer()
+    fast = layer.sample(150.0, MESH.nodes)  # the nodes array itself
+    slow = layer.sample(150.0, MESH.nodes.copy())  # located like any points
+    np.testing.assert_allclose(fast.values, slow.values, atol=1e-12)
+    assert fast.provenance_at(0) == slow.provenance_at(0)
+    fast.values[0] = -1.0  # a copy: the layer is unchanged
+    assert layer.sample(150.0, MESH.nodes).values[0] != -1.0

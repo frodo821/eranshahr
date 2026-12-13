@@ -147,8 +147,13 @@ HYDE の lower と upper の間の人口）。地点の定数 `CTESIPHON`・`PER
 
 - HYDE 3.5 のファイル名・変数名・単位・時刻の符号化は実ファイルで未確認（合成データで想定した形：変数ごとに 1 つの netCDF、
   `inhabitants/km2` か `km2`）。違えば `hyde.py` の `_FILES`・`convert_units` を直す。年は天文年として扱う（HYDE の「0 AD」は 0）。
-- 埋め込んだ本流は制御多角形（折れ線）で、地物の中心線は Catmull–Rom なので、両者は制御点でだけ一致する。`rivers` 作用が
-  「埋め込まれた」区間を判定する許容差との関係は P4 で確かめる。
+- ~~埋め込んだ本流は制御多角形（折れ線）で、地物の中心線は Catmull–Rom なので、両者は制御点でだけ一致する。~~
+  **P4 で解決**：実データで `rivers` 作用が「`river` の札のノードがどの中心線からも 1387 m 離れている」で落ちた。原因は、
+  埋め込んだ本流（制御多角形）と地物の中心線（Catmull–Rom）のずれ。`RiverOptions.straight_min_upland_km2` を足し、
+  研究領域では埋め込む本流（`river_constraint_upland_km2` 以上）の中心線を制御点を結ぶ折れ線（`Polyline`）にした。
+  メッシュと HYDE のキャッシュの鍵は変わらない（河川の地物は毎回キャッシュから組み立てる）。同時に、長さの違う中心線を
+  一度に扱えなかった `_water_stretches`（`shapely.multilinestrings` に不揃いの配列を渡していた）も直した。
+  回帰テストは `test_large_rivers_can_be_straight_polylines` と `test_rivers_with_centrelines_of_different_lengths`。
 - 実データのメッシュは境界の弦と HydroRIVERS の流路の交差などで落ちる制約がありうる（`StudyArea.notes` に出る）。
 
 ## 12. 実データでの検証で分かったこと（2026-12-13）

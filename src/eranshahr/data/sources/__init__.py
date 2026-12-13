@@ -9,6 +9,7 @@ name                  source
 ``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region)
 ``grwl``              :class:`~.grwl.Grwl` (GRWL v01.01 river widths)
 ``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land)
+``pleiades``          :class:`~.pleiades.Pleiades` (Pleiades places dump, CC BY 3.0)
 ====================  =====================================================================
 """
 
@@ -18,5 +19,14 @@ from eranshahr.data.sources.grwl import Grwl
 from eranshahr.data.sources.hyde import Hyde35
 from eranshahr.data.sources.hydrorivers import HydroRivers
 from eranshahr.data.sources.naturalearth import NaturalEarth
+from eranshahr.data.sources.pleiades import Pleiades
 
-__all__ = ["ChelsaTrace21k", "Etopo2022", "Grwl", "Hyde35", "HydroRivers", "NaturalEarth"]
+__all__ = [
+    "ChelsaTrace21k",
+    "Etopo2022",
+    "Grwl",
+    "Hyde35",
+    "HydroRivers",
+    "NaturalEarth",
+    "Pleiades",
+]

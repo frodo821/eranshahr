@@ -27,6 +27,7 @@ def test_the_table_of_standard_layers() -> None:
         "cropland_fraction": "1",
         "elevation": "m",
         "irrigated_fraction": "1",
+        "irrigation_supply": "1",
         "land_fraction": "1",
         "movement_cost": "cost m-1",
         "population_density": "m-2",

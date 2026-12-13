@@ -17,20 +17,38 @@ A variant inherits from another scenario and states only what differs::
 
 ``realize`` turns a scenario into one concrete run: it draws every uncertain parameter
 from its own random stream and builds the layers.
+
+Since P4 a scenario also states what the engine runs (each hook gets the realised
+parameters and defaults to "nothing", so P2/P3 scenarios are unchanged):
+
+- ``features(base, p)``: the feature layers (polities, cities, roads, ...) from the
+  study area's (``base``: rivers);
+- ``effects(p)``: the effects (instances or plugin names) applied to layers and graph;
+- ``systems(p)``: the systems (instances or plugin names);
+- ``interventions(p)``: runtime interventions
+  (:mod:`eranshahr.engine.interventions`);
+- ``initial(layers, world, p, t0)``: the initial state (by name) at the run's start
+  ``t0`` from the realised layers and the world (see ``eranshahr.engine.build``).
 """
 
 from __future__ import annotations
 
 import hashlib
 import inspect
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from eranshahr.core.rng import RngStreams
 from eranshahr.core.uncertain import Param, realize
 from eranshahr.layers.layerset import LayerSet
+
+if TYPE_CHECKING:
+    from eranshahr.engine.interventions import Intervention
+    from eranshahr.engine.system import System
+    from eranshahr.features.base import Effect, FeatureLayer
+    from eranshahr.state.world import World
 
 type Params = Mapping[str, float]
 """Parameters after realization: every value concrete."""
@@ -43,6 +61,26 @@ class Scenario:
     def layers(self, base: LayerSet, p: Params) -> LayerSet:
         """The layers for a run, built from ``base``. Overrides call ``super().layers``."""
         return base
+
+    def features(self, base: Mapping[str, FeatureLayer], p: Params) -> Mapping[str, FeatureLayer]:
+        """The feature layers for a run, built from ``base``."""
+        return base
+
+    def effects(self, p: Params) -> Sequence[Effect | str]:
+        """The effects of a run (instances or plugin names)."""
+        return ()
+
+    def systems(self, p: Params) -> Sequence[System | str]:
+        """The systems the engine runs (instances or plugin names)."""
+        return ()
+
+    def interventions(self, p: Params) -> Sequence[Intervention]:
+        """Runtime interventions (applied at their times during the run)."""
+        return ()
+
+    def initial(self, layers: LayerSet, world: World, p: Params, t0: float) -> Mapping[str, Any]:
+        """The initial state of a run starting at ``t0`` (by state variable name)."""
+        return {}
 
     @classmethod
     def all_params(cls) -> dict[str, Param]:
@@ -72,7 +110,12 @@ class Scenario:
             h.update(b"\0")
         return h.hexdigest()[:16]
 
-    def realize(self, base: LayerSet, seed: int) -> Realization:
+    def realize(
+        self,
+        base: LayerSet,
+        seed: int,
+        features: Mapping[str, FeatureLayer] | None = None,
+    ) -> Realization:
         streams = RngStreams(seed)
         params = MappingProxyType(
             {
@@ -87,6 +130,8 @@ class Scenario:
             seed=seed,
             params=params,
             layers=self.layers(base, params),
+            features=MappingProxyType(dict(self.features(features or {}, params))),
+            effects=tuple(self.effects(params)),
         )
 
 
@@ -99,3 +144,5 @@ class Realization:
     seed: int
     params: Params
     layers: LayerSet
+    features: Mapping[str, FeatureLayer] = field(default_factory=dict)
+    effects: tuple[Effect | str, ...] = ()

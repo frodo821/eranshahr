@@ -153,3 +153,26 @@ def test_deterministic(tmp_path: Path) -> None:
     for e in a.layer.ids:
         np.testing.assert_array_equal(a.control_points[e], b.control_points[e])
         assert a.layer.feature_data(e) == b.layer.feature_data(e)
+
+
+def test_large_rivers_can_be_straight_polylines(tmp_path: Path) -> None:
+    """``straight_min_upland_km2``: chains draining at least that much become ``Polyline``
+    centrelines through their control points (the mesh embeds exactly those segments,
+    so a node tagged ``river`` lies on the feature's centreline); smaller ones stay
+    Catmull-Rom splines."""
+    from eranshahr.features.spline import CatmullRom, Polyline
+
+    reaches = _reaches(tmp_path)
+    opts = RiverOptions(min_upland_km2=10_000, simplify_tol=500, straight_min_upland_km2=30_000)
+    layer = build_river_network(reaches, PROJ, bbox=BBOX, options=opts).layer
+    assert isinstance(layer.edges[rid(4)].curve, Polyline)  # 41,000 km2
+    assert isinstance(layer.edges[rid(1)].curve, CatmullRom)  # 20,000 km2
+    default = build_river_network(
+        reaches, PROJ, bbox=BBOX, options=RiverOptions(min_upland_km2=10_000, simplify_tol=500)
+    ).layer
+    assert all(isinstance(default.edges[e].curve, CatmullRom) for e in default.ids)
+    # the straight centreline passes through the control points, not near them
+    pts, _ = layer.centreline(rid(4))
+    cps = layer.edges[rid(4)].curve.control_points
+    for p in cps:
+        assert np.min(np.hypot(*(pts - p).T)) < 1e-6

@@ -48,7 +48,13 @@ core, layers（layers.names を含む）
                       └ space.routing（NetworkLayer は TYPE_CHECKING）
                           └ features.partition, features.area, features.network
                               └ features.river（NetworkLayer を包む）
+                                  └ features.irrigation、space.cost（P4）
+                                      └ state（world, variables, polity）
+                                          └ engine（events, system, scheduler, interventions, output, simulation, build）
+                                              └ systems、analysis（P4）
 ```
+`data` は `features`・`space` の上にあり、`data.cities`（P4）は `features.area` を使う。`scenario.dsl` は engine の型を
+TYPE_CHECKING でだけ参照する。
 例外：`layers.base.Layer.integrate` は関数の中で `mesh.fields` を遅延 import する。
 `features.base` の組み込みの種類のファクトリ（`partition_kind` など）も各モジュールを関数の中で import する。
 `mesh/__init__.py` と `features/__init__.py` は依存の少ない型だけを再公開する。
@@ -70,7 +76,7 @@ entry points によるプラグインの発見と、プロセス内での登録�
 | `EFFECTS` | `eranshahr.effects` | `Effect` |
 | `FEATURES` | `eranshahr.features` | `FeatureKind`（種類名とレイヤのクラス。`features.base`） |
 | `DATASOURCES` | `eranshahr.datasources` | `DataSource`（`eranshahr.data.source`。P3 で定めた。`docs/p3-data.md`） |
-| `SYSTEMS` | `eranshahr.systems` | P4 で定める |
+| `SYSTEMS` | `eranshahr.systems` | `System`（`eranshahr.engine.system`。P4 で定めた。`docs/p4-engine.md`） |
 
 - プラグインは「名前 → 引数なしのファクトリ（関数かクラス）」。entry point の値はファクトリを指す。
 - 解決の順：プロセス内登録（`register`）→ インストール済みの配布物の entry point → 本体の組み込み
@@ -526,7 +532,10 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   弧 2e（`i → j`、`i < j`）と 2e+1（`j → i`）になる。弧を消しても対応は保たれ、`arcs_of_mesh_edges(mesh.tag_edge_ids("river"))` で
   両向きの弧を引ける。`arc_label[k]` は `labels` への添字で、弧を足したもの（`"mesh"`、`"roads"`、`"roads.access"`、作用の名前）。
   `arcs_labelled(label)`、`label_of(k)`。
-- 構築と変換：`from_mesh(cost: MeshField)`（重み＝辺長 × 両端のコストの平均、両向き同じ重み）、`with_nodes(coords, costs=None)`、
+- 構築と変換：`from_mesh(cost: MeshField, *, rings=1)`（重み＝辺長 × 両端のコストの平均、両向き同じ重み。`rings ≥ 2` なら
+  **長い弧**も足す：メッシュの辺で 2..rings 歩離れた節点の組 `i < k` のうち、線分が領域内（`mesh.locate_tol` まで）にあるものを
+  両向き（(順, 逆) の組、`(i, k)` の順、辺の弧の後）、重みは線分に沿った P1 のコストの厳密な積分、ラベル `LONG_LABEL = "mesh.long"`、
+  `arc_mesh = −1`。P4 で追加）、`with_nodes(coords, costs=None)`、
   `with_arcs(arcs, weights, *, label)`（一方向）、`with_edges(edges, weights, *, label, reverse_weights=None)`（両向き。(順, 逆) の組で
   続けて足す。逆向きの重みの既定は同じ重み）、`without_arcs(indices)`、`with_weights(weights)`、
   `with_access(nodes, *, label, extra=0.0)`（節点を最寄りのメッシュ節点 m と両向きの弧で結ぶ。重みは
@@ -536,14 +545,21 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   あればその間隔以下に節点化（`densify`）。区間ごとに重み「長さ × `cost_factor`」の弧を両向き（(順, 逆) の組）、辺の `one_way` が 0 でなければ
   `start` から `end` への向きだけ。節点の乗り降りは `with_access` でラベル `f"{label}.access"`。`access="points"`（道路。`access_spacing` 必須）は
   全節点を、`access="nodes"`（水路・鉄道など乗り場でだけ乗り降りする網）は網の節点だけをつなぐ。
-- 問い合わせ：`to_csgraph()`（行＝始点、列＝終点。平行弧は**最小**。対称とは限らない。キャッシュ）、`nearest_nodes`、
+- 問い合わせ：`to_csgraph(*, long_arcs=True)`（行＝始点、列＝終点。平行弧は**最小**。対称とは限らない。`long_arcs=False` は
+  `"mesh.long"` の弧を除く（局所交換のような最近傍の過程用）。キャッシュ）、`nearest_nodes`、
   `shortest_path(start, end) -> Route`（start から end へ、弧の向きに沿って）、`costs(sources, targets) -> (S, T)`（各出発点から各目的点へ）。
 - `densify(points, spacing)`：各区間に等間隔の点を挿入し、隣り合う点を `spacing` 以下にする（元の頂点は厳密に保つ）。
 - 実装での決定：`with_network` の追加節点は、道路網の節点（ID 昇順、孤立した節点も含む）の後に各辺の内部点
   （`ids` 順、辺に沿った順）。メッシュ辺長の中央値 L は `arc_mesh >= 0` の弧から（なければメッシュ節点どうしの弧、
   それもなければ 1 m）。長さ 0 の道路区間も `MIN_ACCESS_REL`（1e-9）× L を下限にする。`costs` は同じ出発点を 1 回だけ Dijkstra で解く。
 - `Route(cost, nodes, coords)`：到達不能なら `cost == inf` で空。`reachable`、`length`。
-- 精度：メッシュの辺に沿った最短経路は直線より最大約 15%（正三角形に近いメッシュで 2/√3）長く、向きにも依る。経路の比較は余裕を持って行う。
+- 精度：メッシュの辺だけに沿った最短経路は直線より最大約 15%（正三角形に近いメッシュで 2/√3）長く、向きにも依る。平らな地形では
+  最短経路が真っすぐな辺の列（領域の境界、粗密のあるメッシュの揃った辺）に引き寄せられる。`rings=2` の長い弧で、サーサーン朝の
+  メッシュ（一様なコスト、200 km 以上の組）の比は中央値 1.052 → 1.010、p90 1.110 → 1.025、最大 1.160 → 1.036（弧は 3 倍）。
+  経路の比較は余裕を持って行う。
+- 長い弧と作用：作用は弧を幾何（線分）で扱うので、長い弧にも辺の弧と同じに効く（城壁は線分が交われば切る・割増、河川は線分の
+  水の区間ごとに渡河費用）。河川の作用は長い弧のラベルを `"mesh.long"` のまま保つ（渡河費用は払う）。`gate_labels` で門を通す
+  ラベルを限るときは `"mesh"` と同じく `"mesh.long"` も挙げる。
 
 ## 3. 担当の分担（ファイルは重ならない）
 

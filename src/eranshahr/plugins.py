@@ -11,17 +11,18 @@ eranshahr.mesh_backends  a ``eranshahr.mesh.backend.MeshBackend``
 eranshahr.effects        a ``eranshahr.features.base.Effect``
 eranshahr.features       a ``eranshahr.features.base.FeatureKind`` (kind name + layer class)
 eranshahr.datasources    a ``eranshahr.data.source.DataSource``
-eranshahr.systems        (contract defined in P4)
+eranshahr.systems        a ``eranshahr.engine.system.System``
 ======================== ==================================================================
 
 Plugins come from three places, consulted in this order:
 
 1. in-process registrations (:func:`register`), e.g. from a scenario, a notebook or a test;
 2. installed distributions, via ``[project.entry-points."<group>"]`` in their metadata;
-3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``
-   and ``rivers`` effects, the ``partition``/``area``/``network``/``river`` feature
-   kinds, and the ``chelsa``/``etopo``/``grwl``/``hyde35``/``hydrorivers``/
-   ``naturalearth`` data sources).
+3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``,
+   ``rivers`` and ``irrigation`` effects, the ``partition``/``area``/``network``/``river``
+   feature kinds, the ``chelsa``/``etopo``/``grwl``/``hyde35``/``hydrorivers``/
+   ``naturalearth``/``pleiades`` data sources and the ``production``/``demography``/
+   ``local_exchange``/``migration``/``diffusion``/``trade``/``polity``/``war`` systems).
 
 A name provided by more than one installed distribution, or by a distribution and the
 built-ins, is ambiguous and raises :class:`PluginError` when looked up. An in-process
@@ -75,8 +76,10 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "hyde35": "eranshahr.data.sources.hyde:Hyde35",
         "hydrorivers": "eranshahr.data.sources.hydrorivers:HydroRivers",
         "naturalearth": "eranshahr.data.sources.naturalearth:NaturalEarth",
+        "pleiades": "eranshahr.data.sources.pleiades:Pleiades",
     },
     EFFECTS: {
+        "irrigation": "eranshahr.features.irrigation:IrrigationEffect",
         "rivers": "eranshahr.features.river:RiverEffect",
         "roads": "eranshahr.features.network:RoadEffect",
     },
@@ -85,6 +88,16 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "network": "eranshahr.features.base:network_kind",
         "partition": "eranshahr.features.base:partition_kind",
         "river": "eranshahr.features.base:river_kind",
+    },
+    SYSTEMS: {
+        "demography": "eranshahr.systems.demography:DemographySystem",
+        "diffusion": "eranshahr.systems.movement:Diffusion",
+        "local_exchange": "eranshahr.systems.movement:LocalExchange",
+        "migration": "eranshahr.systems.movement:Migration",
+        "polity": "eranshahr.systems.polity:PolitySystem",
+        "production": "eranshahr.systems.production:ProductionSystem",
+        "trade": "eranshahr.systems.trade:TradeSystem",
+        "war": "eranshahr.systems.polity:WarSystem",
     },
 }
 """Plugins shipped with eranshahr, as ``module:attribute`` references (imported lazily)."""

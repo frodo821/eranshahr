@@ -1,0 +1,74 @@
+"""The static context of a run: the mesh, the layers, the feature layers and effects.
+
+A :class:`World` is immutable. A run replaces it (``dataclasses.replace``) when an
+intervention changes a layer or when features change; derived data (layers with effects
+applied, the routing graph) are recomputed for the new world by the engine. The state
+that systems evolve (population, ...) lives in :mod:`eranshahr.state.variables`, not here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from eranshahr.features.base import Effect, FeatureLayer
+from eranshahr.layers.layerset import LayerSet
+from eranshahr.mesh.spec import Mesh
+
+if TYPE_CHECKING:
+    from eranshahr.space.cost import TerrainCost
+    from eranshahr.space.projection import Projection
+
+__all__ = ["World"]
+
+
+@dataclass(frozen=True, eq=False)
+class World:
+    """Everything a run reads but does not evolve.
+
+    - ``mesh``: the run's mesh (state arrays have one value per node, in node order);
+    - ``layers``: the scenario's layers (historical data with scenario overrides and,
+      during a run, runtime interventions);
+    - ``features``: feature layers by name (``"rivers"``, ``"roads"``, ``"polities"``,
+      ``"cities"``, ...), seen by effects and systems;
+    - ``effects``: the effects applied to the layers and the routing graph (instances or
+      plugin names), ordered by their declarations (``order_effects``);
+    - ``cost``: the terrain cost model of the base routing graph (``None``: the
+      ``movement_cost`` layer if present, else a uniform cost of 1 per metre);
+    - ``projection``: the planar projection (for lon/lat input and output), if known;
+    - ``data``: static, scenario-specific data for systems (read-only mapping).
+    """
+
+    mesh: Mesh
+    layers: LayerSet = field(default_factory=LayerSet)
+    features: Mapping[str, FeatureLayer] = field(default_factory=dict)
+    effects: tuple[Effect | str, ...] = ()
+    cost: TerrainCost | None = None
+    projection: Projection | None = None
+    data: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "features", MappingProxyType(dict(self.features)))
+        object.__setattr__(self, "data", MappingProxyType(dict(self.data)))
+        object.__setattr__(self, "effects", tuple(self.effects))
+
+    @cached_property
+    def mass(self) -> NDArray[np.float64]:
+        """Lumped mass of each node (``∫ φ_i``, m²; sums to the mesh area). A nodal
+        quantity ``q_i`` (persons) and its density field ``ρ_i = q_i / mass_i`` describe
+        the same thing: ``Σ q_i = ∫ ρ`` exactly for the P1 field ``ρ``."""
+        from eranshahr.mesh.assembly import lumped_mass_vector
+
+        out = np.array(lumped_mass_vector(self.mesh), dtype=np.float64)
+        out.setflags(write=False)
+        return out
+
+    @property
+    def n_nodes(self) -> int:
+        return self.mesh.n_nodes

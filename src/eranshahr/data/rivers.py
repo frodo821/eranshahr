@@ -13,7 +13,11 @@
 4. project to the planar coordinates and simplify all edges together with a
    topology-preserving Douglas-Peucker (``simplify_tol`` metres; end points kept), whose
    vertices become the control points of centripetal Catmull-Rom edges (an edge whose
-   curve would cross another or itself falls back to the straight polyline);
+   curve would cross another or itself falls back to the straight polyline). Edges
+   draining at least ``straight_min_upland_km2`` (the main stems embedded in the mesh)
+   are straight polylines through the control points, so the feature's centreline is
+   exactly the embedded constraint (the ``rivers`` effect finds the tagged mesh nodes on
+   it; a Catmull-Rom curve strays up to ~1.5 km from its control polygon);
 5. attach profiles at the control points: ``discharge`` = ``DIS_AV_CMS`` of the reach
    the point lies on; ``width`` = median GRWL ``width_m`` of the GRWL centreline points
    (river and tidal-river flags only) within ``grwl_radius`` of the point, or, where
@@ -103,6 +107,11 @@ class RiverOptions:
     width_b: float = HYDRAULIC_B
     min_width: float = 5.0
     """Smallest width (m); also the floor of the hydraulic-geometry fallback."""
+    straight_min_upland_km2: float | None = None
+    """Edges draining at least this area (km²) are straight polylines through their
+    control points instead of Catmull-Rom curves: set it to the threshold of the stems
+    embedded in the mesh (``river_constraints``) so their centrelines coincide with the
+    constraint curves (``None``: every edge is a curve unless it would cross)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -232,7 +241,13 @@ def build_river_network(
         xy[0] = nodes[start_node(chain)]
         xy[-1] = nodes[end_node(chain)]
     simplified = _simplify_all(merged, opts.simplify_tol)
-    curves = _curves(simplified, opts.tol)
+    col = reaches.columns
+    straight = [
+        opts.straight_min_upland_km2 is not None
+        and float(col["UPLAND_SKM"][row_of[chain[-1]]]) >= opts.straight_min_upland_km2
+        for chain in chains
+    ]
+    curves = _curves(simplified, opts.tol, straight)
 
     # profiles
     grwl_xy, grwl_w = _grwl_points(widths, projection)
@@ -243,7 +258,6 @@ def build_river_network(
     props: dict[FeatureId, dict[str, float]] = {}
     reach_map: dict[FeatureId, tuple[int, ...]] = {}
     control: dict[FeatureId, NDArray[np.float64]] = {}
-    col = reaches.columns
     for eid, chain, pts in zip(edge_ids, chains, simplified, strict=True):
         reach_lines = [shapely.linestrings(projection.forward(lines[r])) for r in chain]
         q_reach = np.array([float(col["DIS_AV_CMS"][row_of[r]]) for r in chain])
@@ -348,10 +362,15 @@ def _dedupe(c: NDArray[np.float64]) -> NDArray[np.float64]:
     return out
 
 
-def _curves(points: list[NDArray[np.float64]], tol: float) -> list[CatmullRom | Polyline]:
-    """Catmull-Rom curves through the points, replaced by the straight polyline for any
-    edge whose curve self-intersects or crosses another edge away from shared ends."""
-    curves: list[CatmullRom | Polyline] = [CatmullRom(p) for p in points]
+def _curves(
+    points: list[NDArray[np.float64]], tol: float, straight: Sequence[bool]
+) -> list[CatmullRom | Polyline]:
+    """Catmull-Rom curves through the points (straight polylines where ``straight``),
+    replaced by the straight polyline for any edge whose curve self-intersects or crosses
+    another edge away from shared ends."""
+    curves: list[CatmullRom | Polyline] = [
+        Polyline(p) if s else CatmullRom(p) for p, s in zip(points, straight, strict=True)
+    ]
     for _ in range(len(curves) + 1):
         bad = _crossing_edges(curves, tol)
         if not bad:

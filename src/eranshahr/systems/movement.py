@@ -1,0 +1,455 @@
+"""Population movement on the directed routing graph (and, optionally, FEM diffusion).
+
+**Local exchange** (:class:`LocalExchange`, :func:`exchange_step`). Between the two ends
+of every mesh edge ``{i, j}``, people flow from higher to lower *population pressure*
+``u = P / K`` (persons over carrying capacity)::
+
+    F_{i->j} = g_ij (u_i - u_j),   g_ij = D * Kh_ij / c_ij^2
+
+``Kh_ij = 2 K_i K_j / (K_i + K_j)`` (harmonic mean: no exchange with a node that
+supports nobody, such as the open sea), ``D`` a mobility (m²/yr; with uniform cost and
+capacity this is diffusion of persons with diffusivity ≈ ``1.5 D`` on an equilateral
+mesh) and ``c_ij`` the **route cost** from ``i`` to ``j``: the cheapest path on the
+routing graph (mesh arcs with river crossings, boats, roads, walls removed, ...) no
+dearer than the direct arc. So mountains, deserts and sea (the terrain cost),
+rivers (crossing costs; cheap boats downstream, dear upstream) and roads (cheap
+shortcuts between neighbours) shape the exchange, and a cost that depends on the
+direction makes it asymmetric: ``c_ij`` is used when people move from ``i`` to ``j``
+(``u_i > u_j`` at the start of the step), ``c_ji`` the other way.
+
+Time stepping is backward Euler on the persons ``P`` with the direction (hence the
+conductance) of each edge frozen at the start of the step::
+
+    (I + dt A) P_new = P,    A = L diag(1/K)
+
+with ``L`` the weighted graph Laplacian of ``g``. Every column of ``A`` sums to zero, so
+``Σ P_new = Σ P`` (persons are moved, never created: mass is conserved to round-off),
+and ``I + dt A`` is a column diagonally dominant M-matrix, so ``P_new >= 0`` for any
+``dt`` (unconditionally stable and non-negative).
+
+**Long-range migration** (:class:`Migration`). Each node sends away ``M_i = P_i (1 -
+exp(-(m_f d_i + m_w w_i) dt))`` people, ``d`` the famine shortfall (as in demography)
+and ``w`` the war pressure, to destinations ``j`` with probability::
+
+    s_ij ∝ A_j exp(-c_ij / λ),   A_j = K_j max(0, 1 - P_j / K_j) + β U_j
+
+over the mesh nodes reachable within route cost ``cutoff * λ`` (a truncated Dijkstra
+from each source, so it scales to ~20k nodes), ``A`` being room to settle plus urban
+pull (``U``: city masses at the city nodes, from trade). Sources sending fewer than
+``min_migrants`` (and beyond the ``max_sources`` largest) keep their people this step.
+Migrants are moved exactly: ``Σ P`` is unchanged and nothing goes negative.
+
+**Diffusion** (:class:`Diffusion`): the P1 finite-element alternative (backward Euler on
+the density ``P / mass`` with the lumped mass, ``eranshahr.mesh.assembly.diffusion_step``),
+ignoring routes. On meshes with obtuse angles (graded or constrained meshes) the P1
+stiffness has positive off-diagonals and the step can undershoot below zero; negative
+persons are then set to 0 and the rest scaled to keep the total (:func:`clip_conserving`;
+the amount clipped is recorded in the ``diffusion`` table).
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Final
+
+import numpy as np
+import scipy.sparse
+import scipy.sparse.csgraph
+import scipy.sparse.linalg
+from numpy.typing import NDArray
+
+from eranshahr.core.uncertain import Param
+from eranshahr.engine.events import cause_of
+from eranshahr.engine.system import System, SystemContext, param
+from eranshahr.mesh.spec import Mesh
+from eranshahr.space.routing import RoutingGraph
+from eranshahr.systems.common import (
+    CARRYING_CAPACITY,
+    FOOD_RATIO,
+    POLITIES,
+    POPULATION,
+    URBAN_PULL,
+    WAR_PRESSURE,
+    cached,
+    membership,
+)
+
+__all__ = [
+    "Diffusion",
+    "DiffusionParams",
+    "EdgeCosts",
+    "LocalExchange",
+    "LocalExchangeParams",
+    "Migration",
+    "MigrationParams",
+    "clip_conserving",
+    "exchange_step",
+    "mesh_edge_costs",
+    "reachable_costs",
+]
+
+ROW_CACHE_ELEMENTS: Final = 20_000_000
+"""Cached migration destinations (node, cost) per routing graph, at most (~160 MB)."""
+_CHUNK: Final = 256
+"""Sources per truncated Dijkstra call (bounds the dense ``(chunk, V)`` result)."""
+
+
+@dataclass(frozen=True, eq=False)
+class EdgeCosts:
+    """Route costs along the mesh edges: ``edges`` ``(E, 2)`` (``i < j``, as
+    ``mesh.edges``), ``forward[e]`` the cost from ``i`` to ``j`` and ``backward[e]`` from
+    ``j`` to ``i`` (``inf`` if unreachable within the direct arc's cost)."""
+
+    edges: NDArray[np.intp]
+    forward: NDArray[np.float64]
+    backward: NDArray[np.float64]
+
+
+def _direct(
+    csg: scipy.sparse.csr_matrix, i: NDArray[np.intp], j: NDArray[np.intp]
+) -> NDArray[np.float64]:
+    w = np.asarray(csg[i, j]).reshape(-1)
+    out: NDArray[np.float64] = np.where(w > 0, w, np.inf)
+    return out
+
+
+def mesh_edge_costs(graph: RoutingGraph, mesh: Mesh) -> EdgeCosts:
+    """Route costs along every mesh edge, both ways: the cheapest path on ``graph``
+    without its long arcs (``to_csgraph(long_arcs=False)``; exchange is a
+    nearest-neighbour process), through any nodes and other arcs (roads, boats, other
+    mesh nodes), that is no dearer than
+    the direct arc; where there is no direct arc (a wall), the cheapest path no dearer
+    than the edge's terrain cost (length times the mean node cost), else ``inf``. The
+    same with or without extra graph nodes, and independent of how the sources are
+    batched. Cached per graph."""
+
+    def make() -> EdgeCosts:
+        csg = graph.to_csgraph(long_arcs=False)  # nearest-neighbour: no long arcs
+        e = np.asarray(mesh.edges, dtype=np.intp)
+        i, j = e[:, 0], e[:, 1]
+        fwd, bwd = _direct(csg, i, j), _direct(csg, j, i)
+        # a detour (through roads, boats, canals or other mesh nodes) may beat the direct
+        # arc; where the direct arc is gone (a wall), a detour counts only if it is no
+        # dearer than the edge's terrain cost. Each edge end is checked against its own
+        # limit, so the result does not depend on how sources are chunked.
+        terrain = mesh.edge_lengths * 0.5 * (graph.node_costs[i] + graph.node_costs[j])
+        lim_f = np.where(np.isfinite(fwd), fwd, terrain)
+        lim_b = np.where(np.isfinite(bwd), bwd, terrain)
+        limit = np.zeros(mesh.n_nodes)
+        np.maximum.at(limit, i, lim_f)
+        np.maximum.at(limit, j, lim_b)
+        # adjacency of the mesh nodes, sorted by source node
+        n_e = len(e)
+        a_src = np.concatenate([i, j])
+        a_dst = np.concatenate([j, i])
+        a_edge = np.concatenate([np.arange(n_e), np.arange(n_e)])
+        a_fwd = np.concatenate([np.ones(n_e, bool), np.zeros(n_e, bool)])
+        a_lim = np.concatenate([lim_f, lim_b])
+        perm = np.argsort(a_src, kind="stable")
+        a_src, a_dst, a_edge, a_fwd, a_lim = (
+            a_src[perm],
+            a_dst[perm],
+            a_edge[perm],
+            a_fwd[perm],
+            a_lim[perm],
+        )
+        indptr = np.searchsorted(a_src, np.arange(mesh.n_nodes + 1))
+        new_f, new_b = fwd.copy(), bwd.copy()
+        order = np.argsort(limit, kind="stable")
+        for start in range(0, len(order), _CHUNK):
+            src = order[start : start + _CHUNK]
+            lim = float(limit[src].max())
+            if not lim > 0:
+                continue
+            dist = scipy.sparse.csgraph.dijkstra(
+                csg, directed=True, indices=src, limit=lim * (1 + 1e-12)
+            )
+            counts = indptr[src + 1] - indptr[src]
+            rows = np.repeat(np.arange(len(src)), counts)
+            offsets = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+            pos = np.repeat(indptr[src], counts) + offsets
+            d = dist[rows, a_dst[pos]]
+            d = np.where(d <= a_lim[pos] * (1 + 1e-12), d, np.inf)
+            k, f = a_edge[pos], a_fwd[pos]
+            np.minimum.at(new_f, k[f], d[f])
+            np.minimum.at(new_b, k[~f], d[~f])
+        fwd, bwd = new_f, new_b
+        for arr in (e, fwd, bwd):
+            arr.setflags(write=False)
+        return EdgeCosts(e, fwd, bwd)
+
+    return cached(graph, ("mesh_edge_costs", id(mesh)), make)  # type: ignore[no-any-return]
+
+
+def exchange_step(
+    population: NDArray[np.float64],
+    capacity: NDArray[np.float64],
+    costs: EdgeCosts,
+    mobility: float,
+    dt: float,
+    *,
+    min_capacity: float = 1.0,
+) -> NDArray[np.float64]:
+    """One backward-Euler step of local exchange (see the module docstring)."""
+    p = np.asarray(population, dtype=np.float64)
+    k = np.asarray(capacity, dtype=np.float64)
+    n = len(p)
+    i, j = costs.edges[:, 0], costs.edges[:, 1]
+    ok = (k[i] >= min_capacity) & (k[j] >= min_capacity)
+    ki, kj = k[i], k[j]
+    kh = np.where(ok, 2.0 * ki * kj / np.maximum(ki + kj, 1e-300), 0.0)
+    safe_k = np.where(k >= min_capacity, k, 1.0)
+    u = p / safe_k
+    c = np.where(u[i] >= u[j], costs.forward, costs.backward)
+    g = np.where(ok & np.isfinite(c), mobility * kh / np.maximum(c, 1e-300) ** 2, 0.0)
+    keep = g > 0
+    if not keep.any():
+        return p.copy()
+    i, j, g = i[keep], j[keep], g[keep]
+    inv_k = 1.0 / safe_k
+    # A = L diag(1/K): A[a, a] = Σ g / K_a, A[a, b] = -g / K_b
+    rows = np.concatenate([i, j, i, j])
+    cols = np.concatenate([i, j, j, i])
+    vals = np.concatenate([g * inv_k[i], g * inv_k[j], -g * inv_k[j], -g * inv_k[i]])
+    a = scipy.sparse.csc_matrix((vals * dt, (rows, cols)), shape=(n, n))
+    m = scipy.sparse.identity(n, format="csc") + a
+    out = np.asarray(scipy.sparse.linalg.spsolve(m, p), dtype=np.float64)
+    return np.maximum(out, 0.0)  # clips round-off only (the matrix is an M-matrix)
+
+
+@dataclass(frozen=True)
+class LocalExchangeParams:
+    mobility: Param = 1.0e7
+    """``D`` (m²/yr): 10 km²/yr."""
+    min_capacity: float = 1.0
+    """Nodes supporting fewer persons take no part (open sea)."""
+
+
+class LocalExchange(System):
+    """Local exchange between neighbouring nodes (see the module docstring)."""
+
+    def __init__(
+        self,
+        params: LocalExchangeParams | None = None,
+        *,
+        name: str = "local_exchange",
+        after: tuple[str, ...] = ("demography",),
+    ):
+        self.params = params or LocalExchangeParams()
+        self.name = name
+        self.inputs = (POPULATION, CARRYING_CAPACITY)
+        self.outputs = (POPULATION,)
+        self.after = after
+        self.step = 1.0
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        costs = mesh_edge_costs(ctx.graph, ctx.mesh)
+        pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
+        k = np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
+        new = exchange_step(
+            pop,
+            k,
+            costs,
+            param(self.params.mobility),
+            ctx.dt,
+            min_capacity=self.params.min_capacity,
+        )
+        moved = 0.5 * float(np.abs(new - pop).sum())
+        ctx.record("local_exchange", net_moved=moved, total=float(new.sum()))
+        return {POPULATION: new}
+
+
+def reachable_costs(
+    graph: RoutingGraph, sources: NDArray[np.intp], limit: float
+) -> list[tuple[NDArray[np.intp], NDArray[np.float64]]]:
+    """For each source, the mesh nodes reachable within ``limit`` (route cost) and their
+    costs (the source itself excluded), by truncated Dijkstra in chunks. Rows are cached
+    per graph and limit (up to :data:`ROW_CACHE_ELEMENTS` entries in all, least recently
+    used dropped first)."""
+    cache: OrderedDict[int, tuple[NDArray[np.intp], NDArray[np.float64]]] = cached(
+        graph, ("reachable", float(limit)), OrderedDict
+    )
+    todo = np.array([s for s in sources.tolist() if s not in cache], dtype=np.intp)
+    if len(todo):
+        csg = graph.to_csgraph()
+        nm = graph.n_mesh_nodes
+        for start in range(0, len(todo), _CHUNK):
+            src = todo[start : start + _CHUNK]
+            dist = scipy.sparse.csgraph.dijkstra(csg, directed=True, indices=src, limit=limit)
+            dist = np.asarray(dist, dtype=np.float64).reshape(len(src), -1)[:, :nm]
+            for row, s in enumerate(src.tolist()):
+                d = dist[row]
+                idx = np.flatnonzero(np.isfinite(d))
+                idx = idx[idx != s]
+                cache[s] = (idx.astype(np.int32), d[idx].astype(np.float32))
+    out: list[tuple[NDArray[np.intp], NDArray[np.float64]]] = []
+    for s in sources.tolist():
+        idx, d = cache[s]
+        cache.move_to_end(s)
+        out.append((idx.astype(np.intp), d.astype(np.float64)))
+    total = sum(len(v[0]) for v in cache.values())
+    while total > ROW_CACHE_ELEMENTS and len(cache) > len(sources):
+        _, (idx, _) = cache.popitem(last=False)
+        total -= len(idx)
+    return out
+
+
+@dataclass(frozen=True)
+class MigrationParams:
+    famine_emigration: Param = 0.5
+    """``m_f`` (per year at a total famine shortfall)."""
+    war_emigration: Param = 0.05
+    """``m_w`` (per year at war pressure 1)."""
+    famine_threshold: Param = 0.9
+    """``φ_c``, as in demography."""
+    distance_scale: Param = 150_000.0
+    """``λ`` (route cost, metre-equivalents)."""
+    cutoff: Param = 3.0
+    """Destinations within ``cutoff * λ``."""
+    urban_pull: Param = 1.0
+    """``β``."""
+    min_migrants: float = 50.0
+    max_sources: int = 4000
+    event_min: float = 5_000.0
+    """Migrants from one polity in one step that make an event."""
+    polities: str = POLITIES
+
+
+class Migration(System):
+    """Long-range migration driven by famine, war and urban pull (see the module
+    docstring)."""
+
+    def __init__(
+        self,
+        params: MigrationParams | None = None,
+        *,
+        name: str = "migration",
+        after: tuple[str, ...] = ("local_exchange", "demography"),
+    ):
+        self.params = params or MigrationParams()
+        self.name = name
+        self.inputs = (POPULATION, CARRYING_CAPACITY, FOOD_RATIO)
+        self.optional = (WAR_PRESSURE, URBAN_PULL)
+        self.outputs = (POPULATION,)
+        self.after = after
+        self.step = 1.0
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        p = self.params
+        pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
+        k = np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
+        phi = np.asarray(ctx.state[FOOD_RATIO], dtype=np.float64)
+        n = len(pop)
+        war = (
+            np.asarray(ctx.state[WAR_PRESSURE], dtype=np.float64)
+            if WAR_PRESSURE in ctx.state
+            else np.zeros(n)
+        )
+        pull = (
+            np.asarray(ctx.state[URBAN_PULL], dtype=np.float64)
+            if URBAN_PULL in ctx.state
+            else np.zeros(n)
+        )
+        deficit = np.maximum(0.0, 1.0 - phi / param(p.famine_threshold))
+        rate = param(p.famine_emigration) * deficit + param(p.war_emigration) * np.clip(war, 0, 1)
+        leave = pop * (1.0 - np.exp(-rate * ctx.dt))
+        cand = np.flatnonzero(leave >= p.min_migrants)
+        if len(cand) > p.max_sources:
+            cand = cand[np.argsort(-leave[cand], kind="stable")[: p.max_sources]]
+            cand.sort()
+        new = pop.copy()
+        if not len(cand):
+            ctx.record("migration", migrants=0.0, sources=0)
+            return {POPULATION: new}
+        lam = param(p.distance_scale)
+        room = np.where(k > 0, k * np.maximum(0.0, 1.0 - pop / np.maximum(k, 1e-300)), 0.0)
+        attract = room + param(p.urban_pull) * pull
+        reach = reachable_costs(ctx.graph, cand.astype(np.intp), param(p.cutoff) * lam)
+        moved = np.zeros(n)
+        arrivals = np.zeros(n)
+        for s, (idx, d) in zip(cand.tolist(), reach, strict=True):
+            w = attract[idx] * np.exp(-d / lam)
+            total = w.sum()
+            if not total > 0:
+                continue
+            m = leave[s]
+            share = m * w / total
+            arrivals += np.bincount(idx, weights=share, minlength=n)
+            moved[s] = m
+        new = pop - moved + arrivals
+        new = np.maximum(new, 0.0)
+        total_moved = float(moved.sum())
+        ctx.record("migration", migrants=total_moved, sources=int((moved > 0).sum()))
+        m = membership(ctx, p.polities)
+        if m is not None and total_moved > 0:
+            for f in m.ids:
+                nodes = m.nodes_of(f)
+                out = float(moved[nodes].sum())
+                if out < p.event_min:
+                    continue
+                src = nodes[moved[nodes] > 0]
+                famine = ctx.log.find(kind="famine", region=str(f))
+                ctx.log.event(
+                    "migration",
+                    f"{out:,.0f} emigrants from {len(src)} nodes",
+                    magnitude=out,
+                    unit="persons",
+                    region=str(f),
+                    nodes=src,
+                    causes=(
+                        cause_of("famine_shortfall", deficit[src], pop[src]),
+                        cause_of("war_pressure", war[src], pop[src]),
+                    ),
+                    caused_by=[e.id for e in famine],
+                )
+        return {POPULATION: new}
+
+
+@dataclass(frozen=True)
+class DiffusionParams:
+    diffusivity: Param = 1.0e7
+    """m²/yr."""
+
+
+class Diffusion(System):
+    """FEM diffusion of the population density (an alternative to local exchange that
+    ignores routes; see the module docstring)."""
+
+    def __init__(
+        self,
+        params: DiffusionParams | None = None,
+        *,
+        name: str = "diffusion",
+        after: tuple[str, ...] = ("demography",),
+    ):
+        self.params = params or DiffusionParams()
+        self.name = name
+        self.inputs = (POPULATION,)
+        self.outputs = (POPULATION,)
+        self.after = after
+        self.step = 1.0
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        from eranshahr.mesh.assembly import diffusion_step
+        from eranshahr.mesh.fields import MeshField
+
+        pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
+        rho = MeshField(ctx.mesh, pop / ctx.mass)
+        step = diffusion_step(rho, ctx.dt, param(self.params.diffusivity), lumped=True)
+        new = np.asarray(step.values, dtype=np.float64) * ctx.mass
+        out = clip_conserving(new, float(pop.sum()))
+        ctx.record("diffusion", clipped=float(np.maximum(0.0, -new).sum()))
+        return {POPULATION: out}
+
+
+def clip_conserving(values: NDArray[np.float64], total: float) -> NDArray[np.float64]:
+    """``values`` with negative entries set to 0 and the positive ones scaled so the sum
+    is ``total`` again (unchanged if nothing is negative)."""
+    if values.min() >= 0.0:
+        return values
+    pos = np.maximum(values, 0.0)
+    s = float(pos.sum())
+    out: NDArray[np.float64] = pos * (total / s) if s > 0 else pos
+    return out

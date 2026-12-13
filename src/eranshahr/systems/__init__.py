@@ -1,0 +1,50 @@
+"""The built-in MVP systems (plugins of the group ``eranshahr.systems``).
+
+========================  ====================================================  =========
+plugin name               class                                                 step (yr)
+========================  ====================================================  =========
+``production``            :class:`~.production.ProductionSystem`                1
+``demography``            :class:`~.demography.DemographySystem`                1
+``local_exchange``        :class:`~.movement.LocalExchange`                     1
+``migration``             :class:`~.movement.Migration`                         1
+``diffusion``             :class:`~.movement.Diffusion` (FEM alternative)       1
+``trade``                 :class:`~.trade.TradeSystem`                          5
+``polity``                :class:`~.polity.PolitySystem`                        1
+``war``                   :class:`~.polity.WarSystem` (war hooks)               1
+========================  ====================================================  =========
+
+The equations and defaults are in each module's docstring and ``docs/p4-engine.md``.
+"""
+
+from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
+from eranshahr.systems.movement import (
+    Diffusion,
+    DiffusionParams,
+    LocalExchange,
+    LocalExchangeParams,
+    Migration,
+    MigrationParams,
+)
+from eranshahr.systems.polity import PolityParams, PolitySystem, WarParams, WarSystem
+from eranshahr.systems.production import ProductionParams, ProductionSystem
+from eranshahr.systems.trade import TradeParams, TradeSystem
+
+__all__ = [
+    "DemographyParams",
+    "DemographySystem",
+    "Diffusion",
+    "DiffusionParams",
+    "LocalExchange",
+    "LocalExchangeParams",
+    "Migration",
+    "MigrationParams",
+    "MortalityShock",
+    "PolityParams",
+    "PolitySystem",
+    "ProductionParams",
+    "ProductionSystem",
+    "TradeParams",
+    "TradeSystem",
+    "WarParams",
+    "WarSystem",
+]
