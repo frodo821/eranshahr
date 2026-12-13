@@ -24,7 +24,10 @@ region, so the food balance closes. Trade dues ``trade_tax_rate * trade_p`` (``t
 the trade volume of the cities whose area lies mostly in ``p``) are revenue in coin: they
 buy no soldiers, since the grain to feed them is the binding limit. A ``polity`` table
 row per polity and step records population, food, the grain, the dues, soldiers, their
-grain, the exported grain and strength.
+grain, the exported grain and strength; with a border state in which some polity is
+``external`` (its main body lies outside the study area, P6) also ``external_strength``:
+the property of that name, an assumption of the scenario (0 for the others). It is not
+added to ``military_strength`` (the campaign model of P6d uses it).
 
 **War hooks** (:class:`WarSystem`, :class:`~eranshahr.state.polity.War`, a scenario
 assumption): while a war ``[start, end)`` is active, nodes of either side get the war
@@ -165,6 +168,12 @@ class PolitySystem(System):
             else np.zeros(ctx.mesh.n_nodes)
         )
         at_war = {f: bool(np.any(war[m.nodes_of(f)] > 0)) for f in m.ids}
+        state = polity_state(ctx)
+        external: dict[FeatureId, float] | None = None
+        if state is not None and any(state.polities[f].external for f in m.ids):
+            external = {
+                f: float(state.polities[f].properties.get("external_strength", 0.0)) for f in m.ids
+            }
         strength: dict[FeatureId, float] = {}
         for f in m.ids:
             grain = m.property(f, "tax_rate") * taxable[f]
@@ -190,6 +199,7 @@ class PolitySystem(System):
                 grain_exported=surplus[f] - military_grain,
                 military_strength=strength[f],
                 at_war=at_war[f],
+                **({} if external is None else {"external_strength": external[f]}),
             )
         return {MILITARY_STRENGTH: MappingProxyType(strength)}
 

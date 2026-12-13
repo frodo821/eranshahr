@@ -6,6 +6,7 @@ See ``docs/p4-engine.md``.
 
 from eranshahr.engine.events import Cause, Event, EventLog
 from eranshahr.engine.interventions import (
+    BorderIntervention,
     Intervention,
     LayerIntervention,
     StateIntervention,
@@ -24,6 +25,7 @@ from eranshahr.engine.system import (
 )
 
 __all__ = [
+    "BorderIntervention",
     "Cause",
     "Event",
     "EventLog",

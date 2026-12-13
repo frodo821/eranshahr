@@ -13,7 +13,14 @@ paused at or before ``t``) and acts from ``t`` on:
   (e.g. "half the population of these nodes flees"); the elements ``where`` it acts get
   ``intervention:<name>`` appended to their provenance.
 
-Both are logged as ``"intervention"`` events whose cause is the intervention itself.
+- :class:`BorderIntervention` (P6): a border change (``state.borders.BorderChange``,
+  re-sourced as ``INTERVENTION:<name>``) applied at ``t`` by the run's border system,
+  and/or scheduled border changes suppressed from ``t`` on (names, or
+  ``state.borders.Suppression`` such as ``suppress_actor``; a counterfactual: "Jovian's
+  cession does not happen"). Unknown names are a ``ValueError`` when the border system
+  receives it; a run without a border system rejects it.
+
+All are logged as ``"intervention"`` events whose cause is the intervention itself.
 """
 
 from __future__ import annotations
@@ -30,8 +37,15 @@ from numpy.typing import ArrayLike
 from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.core.time import Interval
 from eranshahr.layers.override import Override
+from eranshahr.state.borders import BorderChange, Suppression
 
-__all__ = ["Intervention", "LayerIntervention", "StateIntervention", "scale_state"]
+__all__ = [
+    "BorderIntervention",
+    "Intervention",
+    "LayerIntervention",
+    "StateIntervention",
+    "scale_state",
+]
 
 
 def _active_from(t: float, when: Interval | None) -> Interval:
@@ -103,7 +117,60 @@ class StateIntervention:
         return f"change of state {self.variable!r}" + (f": {self.detail}" if self.detail else "")
 
 
-type Intervention = LayerIntervention | StateIntervention
+def _label(item: str | Suppression) -> str:
+    if isinstance(item, str):
+        return item
+    if item.name is not None:
+        return item.name
+    return "transfers to " + ", ".join(str(p) for p in sorted(item.actors))
+
+
+@dataclass(frozen=True)
+class BorderIntervention:
+    """At ``t``, apply ``change`` (if any; its time becomes ``t``, its source
+    ``INTERVENTION:<name>``) and suppress the border changes named in ``suppress`` that
+    are scheduled from ``t`` on (see the module docstring)."""
+
+    t: float
+    name: str
+    change: BorderChange | None = None
+    suppress: tuple[str | Suppression, ...] = ()
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.t):
+            raise ValueError(f"intervention time must be finite, got {self.t}")
+        if not self.name:
+            raise ValueError("an intervention needs a name")
+        if self.change is None and not self.suppress:
+            raise ValueError(f"border intervention {self.name!r} changes and suppresses nothing")
+        object.__setattr__(self, "suppress", tuple(self.suppress))
+        if self.change is not None:
+            object.__setattr__(
+                self,
+                "change",
+                dataclasses.replace(
+                    self.change,
+                    t=float(self.t),
+                    source=self.source,
+                    name=self.change.name or self.name,
+                ),
+            )
+
+    @property
+    def source(self) -> Source:
+        return Source(SourceKind.INTERVENTION, self.name, self.detail)
+
+    def describe(self) -> str:
+        parts = []
+        if self.change is not None:
+            parts.append(f"border change {self.change.operation!r}")
+        if self.suppress:
+            parts.append(f"suppresses {', '.join(_label(x) for x in self.suppress)}")
+        return "; ".join(parts) + (f": {self.detail}" if self.detail else "")
+
+
+type Intervention = LayerIntervention | StateIntervention | BorderIntervention
 
 
 def scale_state(

@@ -1,0 +1,614 @@
+"""Historical borders of the Sasanian study area, 200-700 CE (P6c, ``docs/p6-borders.md``
+§3.4, §3.5).
+
+- **units** (:func:`units`): administrative units made by the region-neutral generator
+  (``features.units``) from settlements: the curated cities first, then the Pleiades
+  places attested in the period, at least :data:`D_SEED` apart; travel cost from the
+  run's routing graph at the start (terrain, rivers, roads); water where the land
+  fraction is below 0.5;
+- **timeline** (:func:`history_data`): Cliopatria v0.2.2 (CC BY 4.0) mapped by
+  :data:`CROSSWALK` and assigned to the units by majority (weight: area x land
+  fraction), corrected by the cited events :data:`CURATED` where the dataset's dates are
+  known to be off;
+- **polities** (:func:`records`): one record per polity id with the P4 empire properties
+  (:data:`~scenarios.sasanian.POLITY_PROPERTIES`), client kingdoms as separate polities
+  with their :data:`CLIENTS` relations to their overlord; Rome and the Rashidun
+  caliphate are ``external`` (their main body lies outside the study area) with an
+  assumed ``external_strength`` (scenario parameters :data:`EXTERNAL_PARAMS`);
+- **scenario** (:class:`Historical`): the P4 baseline with ``HistoricalBorders`` replaying
+  the timeline, the border state from the ``polities`` hook.
+
+Dates and extents marked 要確認 are not verified against the cited sources.
+"""
+
+from __future__ import annotations
+
+import weakref
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, ClassVar, Final
+
+import numpy as np
+import shapely
+
+from eranshahr.core.provenance import Source, SourceKind
+from eranshahr.core.time import ce
+from eranshahr.core.uncertain import Param, Uniform
+from eranshahr.data import DataPaths, StudyArea
+from eranshahr.data.borders import (
+    CuratedEvent,
+    HistoricalPlan,
+    Timeline,
+    TimelineRow,
+    ownership_timeline,
+    timeline_relations,
+    timeline_rows,
+)
+from eranshahr.data.cities import locate
+from eranshahr.data.sources.cliopatria import Cliopatria, cliopatria_rows
+from eranshahr.data.sources.pleiades import arrays_of, place_meta
+from eranshahr.data.vector import VectorTable
+from eranshahr.engine.system import System
+from eranshahr.features.base import FeatureLayer
+from eranshahr.features.ids import FeatureId, feature_id
+from eranshahr.features.partition import PartitionLayer
+from eranshahr.features.units import thin_seeds, units_from_seeds
+from eranshahr.layers.names import LAND_FRACTION
+from eranshahr.mesh.assembly import lumped_mass_vector
+from eranshahr.scenario.dsl import Params
+from eranshahr.space.projection import SASANIAN_LONLAT_BOUNDS, Projection
+from eranshahr.state.borders import (
+    BorderChange,
+    PolityRecord,
+    PolityState,
+    Relation,
+    Suppression,
+    suppress_actor,
+)
+from eranshahr.systems import HistoricalBorders
+from scenarios.sasanian import (
+    PERIOD,
+    POLITY_PROPERTIES,
+    ROME,
+    SASANIANS,
+    Baseline,
+    simulate,
+)
+from scenarios.sasanian_cities import CITIES
+
+__all__ = [
+    "CLIENTS",
+    "CROSSWALK",
+    "CURATED",
+    "D_SEED",
+    "EXTERNAL_PARAMS",
+    "NO_ARAB_CONQUEST",
+    "Historical",
+    "HistoryData",
+    "history_data",
+    "records",
+    "units",
+]
+
+
+def _p(key: str) -> FeatureId:
+    return feature_id("polity", key)
+
+
+PARTHIANS: Final = _p("parthian")
+RASHIDUN: Final = _p("rashidun")
+UMAYYADS: Final = _p("umayyad")
+LAKHMIDS: Final = _p("lakhmid")
+GHASSANIDS: Final = _p("ghassanid")
+ARMENIA: Final = _p("armenia")
+
+CROSSWALK: Final[Mapping[str, FeatureId | None]] = {
+    "Roman Empire": ROME,
+    "Eastern Roman Empire": ROME,
+    "Byzantine Empire": ROME,
+    "Sasanian Empire": SASANIANS,
+    "Parthian Empire": PARTHIANS,
+    "Rashidun Caliphate": RASHIDUN,
+    "Umayyad Caliphate": UMAYYADS,
+    "Abbasid Caliphate": _p("abbasid"),
+    "Lakhmid Kingdom": LAKHMIDS,
+    "Ghassanids": GHASSANIDS,
+    "Kingdom of Armenia": ARMENIA,
+    "Kingdom of Osroene": _p("osroene"),
+    "Kingdom of Gordyene": _p("gordyene"),
+    "Kingdom of Adiabene": _p("adiabene"),
+    "Palmyrene Empire": _p("palmyra"),
+    "Hephthalites": _p("hephthalite"),
+    "Hunnic Empire": _p("hun"),
+    "Kidarites": _p("kidarite"),
+    "Dabuyid Dynasty": _p("dabuyid"),
+    "Western Göktürks": _p("western_turk"),
+    "Balasagan": _p("balasagan"),
+    "Caucasian Albania": _p("albania"),
+    "Indo-Scythians": _p("indo_scythian"),
+}
+"""Cliopatria names -> polity ids. One id for Rome through its renamings (Roman, Eastern
+Roman, Byzantine: Wikidata Q2277 and Q12544); the Umayyads are a polity of their own
+(successor of the Rashidun caliphate); client kingdoms are polities of their own."""
+
+D_SEED: Final = 50_000.0
+"""Least distance (m) between the settlements that seed units (design: 50-100 km)."""
+
+EXTERNAL_PARAMS: Final[Mapping[str, Param]] = {
+    "rome_external_strength": Uniform(10_000.0, 40_000.0),
+    "rashidun_external_strength": Uniform(10_000.0, 40_000.0),
+}
+"""Assumed soldiers (strength units: ``military_quality`` x soldiers) the external
+polities bring from outside the study area. Rome: the eastern field army of the magister
+militum per Orientem, c. 20,000 around 400 (Treadgold 1995, *Byzantium and Its Army*,
+要確認) with reinforcements in the great wars; the Rashidun: the Arab armies at
+al-Qadisiyya and Nahavand, estimates 6,000-30,000 (要確認). Uniform over a wide range
+because the figures are uncertain; recorded in the ``polity`` table, not yet used (P6d)."""
+
+_HIST = SourceKind.HISTORICAL
+
+CLIENTS: Final[tuple[Relation, ...]] = (
+    Relation("client", ARMENIA, ROME, ce(299), ce(363)),
+    Relation("client", ARMENIA, SASANIANS, ce(387), ce(428)),
+    Relation("client", LAKHMIDS, SASANIANS, ce(270), ce(602)),
+    Relation("client", GHASSANIDS, ROME, ce(529), ce(584)),
+)
+"""Client kingdoms and their overlords: Armenia a Roman client from the Peace of Nisibis
+(299) until Jovian's treaty abandoned it (363; Ammianus 25.7.12); Persarmenia under its
+Arsacid kings a Sasanian client from the partition (387, the year is disputed: 384-387,
+要確認) until the kingship ended (428); the Lakhmids of al-Hira Sasanian clients until
+Khosrow II deposed al-Nu'man III (602; the start, under Imru' al-Qais or earlier,
+要確認 — taken as the first Cliopatria row, 270); the Ghassanids Roman clients from
+al-Harith's phylarchate over the Arab allies (529, Procopius, *Wars* 1.17.47) until the
+federation was broken up (584, 要確認)."""
+
+
+def _region(projection: Projection, ring: Sequence[tuple[float, float]]) -> Any:
+    return shapely.Polygon(projection.forward(list(ring)))
+
+
+HUNS: Final = _p("hun")
+ADIABENE: Final = _p("adiabene")
+UNCLAIMED_UNITS: Final = feature_id("polity", "none")
+
+
+@dataclass(frozen=True)
+class _Event:
+    """A curated event (``data.borders.CuratedEvent``) with its region as a lon/lat ring."""
+
+    name: str
+    year: float
+    until: float
+    ring: tuple[tuple[float, float], ...]
+    to: FeatureId | None
+    from_: tuple[FeatureId, ...]
+    citation: str
+    detail: str
+    operation: str = "treaty"
+    kind: str = "cession"
+    after: float | None = None
+
+
+_UPPER_MESOPOTAMIA_EAST: Final = (
+    (41.0, 36.2), (42.6, 36.0), (44.4, 36.9), (44.4, 38.2), (42.6, 38.6), (41.5, 38.4),
+    (41.2, 37.4),
+)  # fmt: skip
+_WEST: Final = ((38.0, 33.0), (43.0, 33.0), (43.0, 37.0), (47.5, 38.5), (47.5, 41.0), (38.0, 41.0))
+_SAWAD: Final = ((43.0, 31.0), (46.8, 31.0), (46.8, 34.6), (43.0, 34.6))
+_JIBAL: Final = ((45.8, 33.0), (49.5, 33.0), (50.6, 35.6), (48.2, 36.6), (45.8, 35.6))
+_EAST: Final = (
+    (50.0, 30.0), (51.0, 28.3), (52.5, 27.3), (54.5, 26.4), (56.0, 26.9), (57.2, 25.0),
+    (62.5, 25.0), (62.5, 40.5), (57.0, 40.5), (54.5, 37.0), (53.0, 35.0), (52.3, 32.0),
+    (51.5, 31.0),
+)  # fmt: skip
+"""Fars, Kerman, Sistan, Khurasan; the southern edge follows the Iranian coast of the
+Gulf (Bahrayn and Mazun, on the Arabian side, fell in 633)."""
+_KHURASAN: Final = ((57.5, 33.5), (62.5, 33.5), (62.5, 40.5), (57.5, 40.5))
+
+CURATED: Final[tuple[_Event, ...]] = (
+    _Event(
+        "Nisibis Roman 299-363",
+        ce(299),
+        ce(371),
+        ((40.9, 36.8), (41.8, 36.8), (41.8, 37.3), (40.9, 37.3)),
+        ROME,
+        (ADIABENE,),
+        "Petrus Patricius fr. 14; Dodgeon & Lieu 1991, The Roman Eastern Frontier I, 131-133 "
+        "(要確認)",
+        "the peace of 299 (Nisibis the place of exchange) leaves Nisibis Roman until 363; "
+        "Cliopatria gives its unit to the Kingdom of Adiabene until 370 (a dataset artefact). "
+        "The span runs to 371, the dataset's own cession, so that Jovian's treaty (a later "
+        "event, which wins) takes Nisibis from Rome in 363",
+    ),
+    _Event(
+        "Jovian's treaty 363",
+        ce(363),
+        ce(371),
+        _UPPER_MESOPOTAMIA_EAST,
+        SASANIANS,
+        (ROME,),
+        "Ammianus Marcellinus 25.7.9-11",
+        "Jovian cedes Nisibis, Singara and the five Transtigritane regions (Arzanene, "
+        "Moxoene, Zabdicene, Rehimene, Corduene); Cliopatria moves the line only in 367-371. "
+        "Amida and Martyropolis stay Roman (outside the region)",
+    ),
+    _Event(
+        "Hunnic raid 395 is no conquest",
+        ce(396),
+        ce(402),
+        _WEST,
+        None,
+        (HUNS,),
+        "Greatrex & Lieu 2002, The Roman Eastern Frontier II, ch. 2 (要確認)",
+        "the Huns crossed the Caucasus in 395 and raided Armenia, Roman Mesopotamia and "
+        "Syria; Cliopatria draws a Hunnic polity over them 396-401: the owners of 395 are "
+        "kept",
+        operation="correction",
+    ),
+    _Event(
+        "Armenian kingship abolished 428",
+        ce(428),
+        ce(439),
+        ((42.0, 37.5), (47.5, 37.5), (47.5, 41.0), (42.0, 41.0)),
+        SASANIANS,
+        (ARMENIA,),
+        "Garsoïan 1997, in Hovannisian (ed.), The Armenian People I, 92-95 (要確認)",
+        "Bahram V deposes Artashes IV; Persarmenia becomes a marzpanate (Cliopatria keeps a "
+        "Kingdom of Armenia until 438)",
+        operation="annexation",
+        kind="union",
+    ),
+    _Event(
+        "Treaty of 591",
+        ce(591),
+        ce(592),
+        ((39.0, 36.8), (44.5, 36.8), (44.5, 41.0), (39.0, 41.0)),
+        ROME,
+        (SASANIANS,),
+        "Theophylact Simocatta 4.13-5.15; Whitby 1988, The Emperor Maurice, 304 (要確認)",
+        "Khosrow II, restored by Maurice, cedes Dara, Martyropolis and most of Persarmenia "
+        "and Iberia in 591 (Cliopatria: 592)",
+        after=ce(592),
+    ),
+    _Event(
+        "No Lakhmid kingdom after 602",
+        ce(629),
+        ce(634),
+        ((42.0, 28.5), (47.0, 28.5), (47.0, 33.0), (42.0, 33.0)),
+        SASANIANS,
+        (LAKHMIDS,),
+        "Donner 1981, The Early Islamic Conquests, 169-173; Bosworth, 'Lakhmids', EI2 (要確認)",
+        "after al-Nu'man III (602) al-Hira is ruled by Iyas b. Qabisa and then a Persian "
+        "governor until Khalid b. al-Walid takes it (633); Cliopatria shows the Lakhmid "
+        "kingdom again 629-633",
+        operation="correction",
+    ),
+    _Event(
+        "Persian occupation until the evacuation of 629",
+        ce(626),
+        ce(629),
+        _WEST,
+        None,
+        (ROME,),
+        "Howard-Johnston 1999, 'Heraclius' Persian campaigns', 23-26; Chronicon Paschale "
+        "a. 628 (要確認)",
+        "Heraclius campaigns in the Caucasus and Persia 624-628 but the Persian garrisons "
+        "leave Roman Mesopotamia, Armenia and Syria only under the agreement with "
+        "Shahrbaraz (Arabissus, July 629); Cliopatria returns them in 626-628",
+        operation="correction",
+    ),
+    _Event(
+        "Fall of Ctesiphon 637",
+        ce(637),
+        ce(638),
+        _SAWAD,
+        RASHIDUN,
+        (SASANIANS,),
+        "al-Tabari, Ta'rikh I 2431-2445 (16 AH); Donner 1981, The Early Islamic Conquests, "
+        "212 (要確認)",
+        "after al-Qadisiyya (636 or 637, 要確認) the Arabs take Ctesiphon in 637 (Cliopatria: 638)",
+        operation="conquest",
+        kind="conquest",
+        after=ce(638),
+    ),
+    _Event(
+        "Nahavand 642",
+        ce(642),
+        ce(644),
+        _JIBAL,
+        RASHIDUN,
+        (SASANIANS,),
+        "al-Tabari, Ta'rikh I 2596-2632 (21 AH); Kennedy 2007, The Great Arab Conquests, "
+        "131-135 (要確認)",
+        "the battle of Nahavand (642, 要確認 641/642) opens the Jibal: Hamadan and the "
+        "Median plateau fall 642-643 (Cliopatria: 644)",
+        operation="conquest",
+        kind="conquest",
+        after=ce(644),
+    ),
+    _Event(
+        "Sasanian east holds 644-650",
+        ce(644),
+        ce(650),
+        _EAST,
+        SASANIANS,
+        (RASHIDUN, UNCLAIMED_UNITS),
+        "Kennedy 2007, 169-182; Pourshariati 2008, Decline and Fall of the Sasanian Empire, "
+        "261-268 (要確認)",
+        "Fars (Istakhr), Kerman, Sistan and Khurasan stay with Yazdegerd III until the "
+        "campaigns of Ibn Amir in 649-650 (要確認); Cliopatria ends the empire in 643",
+        operation="correction",
+    ),
+    _Event(
+        "Yazdegerd III's last refuge 650-651",
+        ce(650),
+        ce(651),
+        _KHURASAN,
+        SASANIANS,
+        (RASHIDUN, UNCLAIMED_UNITS),
+        "al-Tabari, Ta'rikh I 2872-2881 (31 AH); Kennedy 2007, 182-187 (要確認)",
+        "Khurasan and Merv remain the king's until his death near Merv in 651 (要確認 "
+        "651/652), when the Sasanian empire ends (the last unit lost in the study area)",
+        operation="correction",
+    ),
+)
+"""Cited events replacing the dataset where its dates or extents are known to be off
+(``data.borders.CuratedEvent``; ``to=None``: the owners before the event are kept). The
+regions are coarse lon/lat rings; the ``from_`` and ``after`` filters pick the units.
+The dataset's own 387 partition of Armenia (Roman west, Persarmenia a Sasanian client)
+and its 602 annexation of the Lakhmid kingdom match the literature and are kept (its
+Lakhmid rows 629-633 are corrected). Every event can be suppressed by its name
+(``Historical(suppress=...)``)."""
+
+
+def records(p: Params) -> dict[FeatureId, PolityRecord]:
+    """The polity records: every polity of :data:`CROSSWALK` with the P4 empire
+    properties (an assumption: the same fiscal and military rules for all); Rome and the
+    Rashidun ``external`` with the realised ``external_strength``."""
+    base = dict(POLITY_PROPERTIES[SASANIANS])
+    out: dict[FeatureId, PolityRecord] = {}
+    for pid in sorted({v for v in CROSSWALK.values() if v is not None}):
+        props = dict(POLITY_PROPERTIES.get(pid, base))
+        external = False
+        if pid == ROME:
+            props["external_strength"] = float(p.get("rome_external_strength", 0.0))
+            external = True
+        elif pid == RASHIDUN:
+            props["external_strength"] = float(p.get("rashidun_external_strength", 0.0))
+            external = True
+        out[pid] = PolityRecord(pid, props, external=external)
+    return out
+
+
+# ----------------------------------------------------------------------------- units
+
+_units_cache: weakref.WeakKeyDictionary[Any, dict[Any, PartitionLayer]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+SEED_TYPES: Final = frozenset({"settlement", "fort", "station"})
+"""Pleiades feature types of the places that seed units (the curated cities seed too)."""
+
+
+def _seeds(area: StudyArea, places: Any | None) -> tuple[np.ndarray, np.ndarray]:
+    """Seed points (planar) and priorities: the curated cities (2), then the Pleiades
+    places of :data:`SEED_TYPES` attested in the period with a precise location (1)."""
+    proj = area.config.projection
+    city_xy = proj.forward(np.array([c.lonlat for c in locate(CITIES, places)]))
+    pts = [np.asarray(city_xy, dtype=np.float64)]
+    prio = [np.full(len(pts[0]), 2.0)]
+    if places is not None:
+        arrays = arrays_of(places)
+        table, meta = VectorTable.from_arrays(arrays), place_meta(arrays)
+        mn, mx, pr = (np.asarray(table[c]) for c in ("min_date", "max_date", "precise"))
+        alive = (
+            (np.nan_to_num(mn, nan=-np.inf) <= PERIOD[1])
+            & (np.nan_to_num(mx, nan=np.inf) >= PERIOD[0])
+            & (pr > 0)
+            & np.array([bool(SEED_TYPES & {f.strip() for f in m["feature_types"]}) for m in meta])
+        )
+        if alive.any():
+            ll = shapely.get_coordinates(np.asarray(table.geometries, dtype=object)[alive])
+            pts.append(np.asarray(proj.forward(ll), dtype=np.float64))
+            prio.append(np.ones(len(ll)))
+    xy, pr_ = np.concatenate(pts), np.concatenate(prio)
+    inside = area.mesh.locate(xy) >= 0
+    return xy[inside], pr_[inside]
+
+
+def units(area: StudyArea, places: Any | None = None) -> PartitionLayer:
+    """The administrative units of the study area (see the module docstring). Cached per
+    mesh."""
+    per = _units_cache.setdefault(area.mesh, {})
+    key = (id(places), D_SEED)
+    if key in per:
+        return per[key]
+    sim = simulate(area, Baseline, seed=0, t0=PERIOD[0], t1=PERIOD[0] + 1.0, places=places)
+    graph = sim.graph()
+    mesh = area.mesh
+    land = np.asarray(area.layers[LAND_FRACTION.name].values(PERIOD[0], mesh.nodes), dtype=float)
+    water = land < 0.5
+    xy, prio = _seeds(area, places)
+    nearest = graph.nearest_nodes(xy, mesh_only=True)
+    dry = ~water[nearest]
+    xy, prio = xy[dry], prio[dry]
+    keep = thin_seeds(xy, D_SEED, priority=prio)
+    layer = units_from_seeds(mesh, graph, xy[keep], tol=100.0, simplify=2_000.0, water=water)
+    per[key] = layer
+    return layer
+
+
+# ----------------------------------------------------------------------------- timeline
+
+
+NO_ARAB_CONQUEST: Final = suppress_actor(RASHIDUN, ce(633), successors=(UMAYYADS,))
+"""The counterfactual "no Arab conquest": from 633 no unit passes to the Rashidun or
+their successors, the Umayyads; the units stay with their owners (the Sasanians to the
+end of the run) until P6d's border model takes over after a branch point."""
+
+
+@dataclass(frozen=True, eq=False)
+class HistoryData:
+    """Everything the historical mode needs, built once per study area (:func:`history_data`)."""
+
+    units: PartitionLayer
+    rows: tuple[TimelineRow, ...]
+    raw: Timeline
+    plan_base: HistoricalPlan
+    weight: np.ndarray
+
+    @property
+    def timeline(self) -> Timeline:
+        """The corrected timeline (no counterfactual)."""
+        return self.plan_base.timeline()
+
+    @property
+    def relations(self) -> tuple[Relation, ...]:
+        return self.plan_base.relations
+
+    def plan(self, p: Params) -> HistoricalPlan:
+        """The plan with the polity records of the parameters ``p``."""
+        key = tuple(sorted((k, float(v)) for k, v in p.items() if k in EXTERNAL_PARAMS))
+        memo: dict[Any, HistoricalPlan] = self.__dict__.setdefault("_plans", {})
+        if key not in memo:
+            memo[key] = HistoricalPlan(
+                self.raw,
+                self.plan_base.events,
+                self.units,
+                self.plan_base.mesh,
+                self.weight,
+                records(p),
+                self.relations,
+            )
+        return memo[key]
+
+    def changes(
+        self, p: Params, suppress: Sequence[str | Suppression] = ()
+    ) -> tuple[BorderChange, ...]:
+        return self.plan(p).changes(suppress)
+
+    def initial(self, p: Params) -> PolityState:
+        return self.plan(p).initial()
+
+
+_history_cache: weakref.WeakKeyDictionary[Any, dict[Any, HistoryData]] = weakref.WeakKeyDictionary()
+
+
+def curated_events(projection: Projection) -> tuple[CuratedEvent, ...]:
+    """:data:`CURATED` as ``CuratedEvent`` (regions projected)."""
+    return tuple(
+        CuratedEvent(
+            e.name,
+            e.year,
+            e.until,
+            _region(projection, e.ring),
+            e.to,
+            Source(_HIST, e.citation, e.detail),
+            from_=e.from_,
+            detail=e.detail,
+            operation=e.operation,
+            kind=e.kind,
+            after=e.after,
+        )
+        for e in CURATED
+    )
+
+
+def history_data(
+    area: StudyArea,
+    places: Any | None = None,
+    paths: DataPaths | None = None,
+    *,
+    period: tuple[float, float] = (PERIOD[0], PERIOD[1] + 1.0),
+    download: bool = False,
+) -> HistoryData:
+    """Units, the Cliopatria rows (mapped and projected), the raw and the corrected
+    timelines over ``period`` and the relations (dataset + :data:`CLIENTS`). Cached per
+    mesh. ``FileNotFoundError`` if Cliopatria is not downloaded (``download=True``
+    fetches it, 47 MB)."""
+    per = _history_cache.setdefault(area.mesh, {})
+    key = (id(places), period)
+    if key in per:
+        return per[key]
+    paths = paths or DataPaths.default()
+    source = Cliopatria()
+    if download:
+        source.fetch(paths)
+    product = source.extract(paths, "polities", SASANIAN_LONLAT_BOUNDS, (period[0], period[1]))
+    raw_rows = cliopatria_rows(product)
+    proj = area.config.projection
+    layer = units(area, places)
+    mesh = area.mesh
+    rows = timeline_rows(raw_rows, CROSSWALK, proj.forward, period=period)
+    land = np.asarray(area.layers[LAND_FRACTION.name].values(period[0], mesh.nodes), dtype=float)
+    weight = np.asarray(lumped_mass_vector(mesh)) * np.clip(land, 0.0, 1.0)
+    raw = ownership_timeline(
+        layer,
+        mesh,
+        rows,
+        period=period,
+        weight=weight,
+        source=Source(_HIST, f"cliopatria {source.version}", "unit ownership by majority"),
+    )
+    relations = (*timeline_relations(raw_rows, CROSSWALK), *CLIENTS)
+    plan = HistoricalPlan(
+        raw, curated_events(proj), layer, mesh, weight, relations=tuple(relations)
+    )
+    data = HistoryData(layer, rows, raw, plan, weight)
+    per[key] = data
+    return data
+
+
+# ----------------------------------------------------------------------------- scenario
+
+
+class Historical(Baseline):
+    """The P4 baseline with historical borders (``HistoricalBorders`` replaying
+    :func:`history_data`'s timeline). ``until``: a branch point; ``suppress``: curated
+    event or dataset break names, or ``state.borders.Suppression`` (e.g.
+    :data:`NO_ARAB_CONQUEST`), applied to the timeline (unknown names are a
+    ``ValueError``)."""
+
+    params: ClassVar[dict[str, Param]] = dict(EXTERNAL_PARAMS)
+
+    def __init__(
+        self,
+        area: StudyArea | None = None,
+        *,
+        places: Any | None = None,
+        paths: DataPaths | None = None,
+        until: float | None = None,
+        suppress: Sequence[str | Suppression] = (),
+    ) -> None:
+        super().__init__(area, places=places)
+        self.paths = paths
+        self.until = until
+        self.suppress = tuple(suppress)
+
+    def history(self) -> HistoryData:
+        if self.area is None:
+            raise ValueError("the historical mode needs the study area")
+        return history_data(self.area, self.places, self.paths)
+
+    def features(self, base: Mapping[str, FeatureLayer], p: Params) -> Mapping[str, FeatureLayer]:
+        """The baseline's features with the units as ``"polities"`` (the border state's
+        units; the P4 polity faces are not used)."""
+        out = dict(super().features(base, p))
+        if self.area is not None:
+            out["polities"] = self.history().units
+        return out
+
+    def systems(self, p: Params) -> Sequence[System | str]:
+        base = super().systems(p)
+        if self.area is None:
+            return base
+        borders = HistoricalBorders(
+            plan=self.history().plan(p), until=self.until, suppress=self.suppress
+        )
+        return (borders, *base)
+
+    def polities(self, units: FeatureLayer | None, p: Params) -> PolityState | None:
+        if self.area is None:
+            return None
+        return self.history().initial(p)

@@ -58,7 +58,12 @@ import numpy as np
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.core.rng import RngStreams
 from eranshahr.engine.events import Cause, EventLog, EventRecorder
-from eranshahr.engine.interventions import Intervention, LayerIntervention, StateIntervention
+from eranshahr.engine.interventions import (
+    BorderIntervention,
+    Intervention,
+    LayerIntervention,
+    StateIntervention,
+)
 from eranshahr.engine.output import TableRecorder, write_snapshots
 from eranshahr.engine.scheduler import TIME_TOL, Scheduler
 from eranshahr.engine.system import (
@@ -341,6 +346,15 @@ class Simulation:
                     self.world, layers=self.world.layers.override(iv.layer, iv.override)
                 )
                 nodes: Any = ()
+            elif isinstance(iv, BorderIntervention):
+                takers = [s for s in self.systems if hasattr(s, "accept_border_intervention")]
+                if not takers:
+                    raise ValueError(
+                        f"border intervention {iv.name!r}: the run has no border system"
+                    )
+                for s in takers:
+                    s.accept_border_intervention(iv)
+                nodes = ()
             else:
                 nodes = self._apply_state_intervention(iv, t)
             self.applied_at.append(t)

@@ -604,7 +604,7 @@ def timeline_changes(timeline, *, curated: Sequence[BorderChange] = ()) -> tuple
 11. **辺の home chart**（§2.4）：全球化で辺ごとに chart を固定する案でよいか（P6 では余地を残すだけ）。
 12. **`ctx.substream`**（§6.6）：系の乱数を出来事ごとの鍵つきストリームに広げるエンジンの変更でよいか。
 
-## 12. P6a・P6b の実装（2026-12-14）
+## 12. P6a・P6b・P6c の実装（2026-12-14）
 
 ### 12.1 作ったもの
 
@@ -714,3 +714,147 @@ def timeline_changes(timeline, *, curated: Sequence[BorderChange] = ()) -> tuple
 5. `membership(ctx, layer)` は境界の状態があるとき `layer` が `PolityState.layer`（置き換えた層の名前、既定 `"polities"`）と
    違えば `ValueError`。戦争の片方が政体でなくなった（`EndPolity`、`UNOWNED`）ら、その戦争は止まり、最初の 1 回だけ
    事象 `war_stopped` を出す。
+
+### 12.7 P6c（史実の年表）の実装（2026-12-14）
+
+**作ったもの**
+
+- `data.sources.cliopatria`（データ源 `cliopatria`、群 `eranshahr.datasources`）：Cliopatria v0.2.2（コミット
+  `04b4e06`、47,151,553 バイト、sha256 `20d8e38b…2f003` を固定。GitHub の raw から取得、`data/raw/cliopatria/`）。
+  ライセンスは既存の `Licence`（CC-BY-4.0、帰属、Cioni et al. 2025 の引用、「changed」の明示）。変数 `polities`：bbox に
+  かかり年の範囲に重なる行を bbox で切って `make_valid`（数値の列 `from_year`・`to_year`・`area_km2`・`relation`、行ごとの
+  JSON に名前・種類・Wikidata・`Components`・`MemberOf`）。キャッシュは新しい鍵 `data/cache/cliopatria/` だけ
+  （`hyde35`・`PROCESSING_VERSION` には触れない）。`cliopatria_rows` で `CliopatriaRow` に読み戻す。
+- `data.borders`：`timeline_rows`（crosswalk で名前 → 政体 ID、`None` は捨てる、**crosswalk に無い名前は `KeyError`**、
+  平面へ投影）、`ownership_timeline`（区切りの年ごとに単位の重みの `min_share`（0.5）以上を覆う政体、無ければ
+  `UNOWNED`、同率は ID の小さい方。覆いはノードの点の包含 × `UnitShares` の重みで測る。**水の単位（`water` 属性）は常に
+  `UNOWNED`**）、`CuratedEvent` と `apply_curated`（出典つきの出来事が `[t, until)` の間その単位の帰属を置き換える。
+  `from_`：`t` での元の帰属で単位を選ぶ、`after`：データが `after` に `to` へ移す単位だけ（遅すぎる日付を早める）、
+  `to=None`：`t` の直前の帰属を保つ（襲撃を征服と描いた多角形、早すぎる日付）。後の出来事が勝つ。水の単位は動かさない）、
+  `timeline_changes`（区切りごと・出所ごとの `Transfer` の `BorderChange`。初めて単位を持つ政体は同じ変更の先頭で
+  `FoundPolity`、最後の単位を失い二度と持たない政体は最後で `EndPolity`、関係は両方が存在するとき `AddRelation`）、
+  `timeline_relations`（`RELATION` の行の「Alliance between A and B」→ 同盟、「A (nominally) subject to B」→ 従属）、
+  `initial_state`。`Timeline.rows()` が設計の `OwnershipRow`（単位・政体・期間・出所・覆いの割合）を返す。
+- `state.borders.AddRelation`（関係を足す操作、両方の政体が存在し終わっていないこと）と `Relation.active(t)`。
+- `systems.borders`：`BorderParams.until`（分岐点：それ以降の変更を捨てる）と `suppress`（名前で捨てる）。
+  `HistoricalBorders(changes, *, until, suppress)`：年表の再生。**年表の途中から始める実行は追いつく**（開始より前の変更を
+  初期状態に適用し、出所 `HISTORICAL:borders (n changes before t0 applied at the start)` で状態を置き換える）。
+  `suppressed(*names)`（知らない名前は `ValueError`）。`accept_border_intervention`。
+- `engine.interventions.BorderIntervention(t, name, change, suppress, detail)`（`docs/p4-engine.md` §2.4）。
+- `systems.polity`：境界の状態に `external` の政体があるときだけ、表 `polity` に列 `external_strength`（その政体の
+  性質、他は 0）。`military_strength` には足さない（P6d の戦役が使う）。外部の政体が無ければ表は前と同じ。
+- `analysis.borders`：`ownership_iou`・`iou_series`（政体ごとの単位の面と、Cliopatria の多角形を研究領域で切った面の IoU）、
+  `area_by_polity`・`series_by_polity`（表 `borders` と `polity` から面積と人口の時系列）、`first_holding_time`・
+  `first_losing_time`・`event_timing_errors`（単位群が政体に移った／離れた年と参照の年の差）。
+- `scenarios/sasanian_borders.py`：crosswalk（ローマ・東ローマ・ビザンツ → `polity:rome`、ウマイヤ朝は別の政体、従属国は別の
+  政体）、手で選んだ出来事 9 つ（下表）、従属の関係 4 つ（アルメニア → ローマ 299–363、ペルサルメニア → サーサーン朝
+  387–428、ラフム朝 → サーサーン朝 270–602、ガッサーン朝 → ローマ 529–584。年代の一部は**要確認**）、外部の兵力の仮定
+  （`rome_external_strength`・`rashidun_external_strength`、いずれも `Uniform(10,000, 40,000)`、根拠は**要確認**）、
+  単位の生成（`units`：都市の一覧（優先）と Pleiades の 200–700 年に存在する精確な集落・砦・駅を種に、`D_SEED` = 50 km で
+  間引き、開始時の経路グラフの費用のボロノイ、陸の割合 < 0.5 は水）、`history_data`（単位・行・生の年表・直した年表・関係、
+  メッシュごとにキャッシュ）、シナリオ `Historical`（P4 の基準に `HistoricalBorders` と初期の境界、`"polities"` は単位）。
+- `scripts/p6c_run.py`：年表の要約、出来事の時刻の差、IoU、200–700 年の実行、図 `data/cache/figures/p6c_ownership.png`
+  （年ごとの帰属）・`p6c_series.png`（政体ごとの面積と人口）・`p6c_iou.png`（IoU の時系列）。
+
+**手で選んだ出来事**（`CURATED`。地域は粗い経緯度の多角形で、単位は `from_`・`after` で選ぶ）
+
+| 出来事 | 期間 | 内容と出典 |
+|---|---|---|
+| ニシビスはローマ領 | 299–371 | 299 年の和約から 363 年までニシビスはローマ（Petrus Patricius fr. 14、Dodgeon & Lieu 1991、**要確認**）。Cliopatria はその単位を 370 年までアディアベネとする（データの癖）。期間をデータ自身の割譲の 371 年までとし、後の出来事であるヨウィアヌスの和約が 363 年に勝つ |
+| ヨウィアヌスの和約 | 363–371 | ニシビス・シンガラ・ティグリス以東の 5 地方をローマからサーサーン朝へ（Ammianus 25.7.9–11）。Cliopatria は 367–371 年。アミダとマルテュロポリスはローマに残す |
+| 395 年のフンの襲撃は征服でない | 396–402 | Cliopatria が 396–401 年にフンの政体をアルメニア・東アナトリア・メソポタミアに描くのを、395 年の帰属に戻す（Greatrex & Lieu 2002、**要確認**） |
+| アルメニア王政の廃止 | 428–439 | バハラーム 5 世がアルタシェス 4 世を廃し、マルズバーンの州に（Garsoïan 1997、**要確認**）。Cliopatria は 438 年まで王国 |
+| 591 年の和約 | 591–592 | ダラ・マルテュロポリス・ペルサルメニアの大半とイベリアをローマへ（Theophylact 4.13–5.15、Whitby 1988、**要確認**）。Cliopatria は 592 年 |
+| 602 年の後にラフム朝はない | 629–634 | 602 年の後、ヒーラはイヤース・イブン・カビーサとペルシアの総督が治め、633 年にハーリド・イブン・ワリードが取る（Donner 1981、Bosworth「Lakhmids」EI2、**要確認**）。Cliopatria は 629–633 年にラフム朝を再び描く |
+| 629 年の撤退までのペルシアの占領 | 626–629 | アラビッソスの合意（629 年 7 月）までペルシアの守備隊が残る（Howard-Johnston 1999、**要確認**）。Cliopatria は 626–628 年に返す |
+| クテシフォンの陥落 | 637–638 | アル・カーディシーヤの後（636 か 637、**要確認**）、637 年（タバリー、ヒジュラ暦 16 年）。Cliopatria は 638 年 |
+| ニハーヴァンド | 642–644 | ジバールとハマダーンが 642–643 年に落ちる（**要確認**）。Cliopatria は 644 年 |
+| 東方の保持 | 644–650 | ファールス・ケルマーン・スィースターン・ホラーサーンは 649–650 年のイブン・アーミルの遠征までヤズデギルド 3 世のもの（Kennedy 2007、Pourshariati 2008、**要確認**）。Cliopatria は 643 年で帝国を終える |
+| 最後の避難所 | 650–651 | ホラーサーンとメルヴは 651 年（651/652、**要確認**）の王の死まで。研究領域の最後の単位を失ってサーサーン朝が終わる |
+
+387 年のアルメニアの分割（西はローマ、ペルサルメニアはサーサーン朝の従属国）と 602 年のラフム朝の併合は Cliopatria の
+日付が文献と合うので、そのまま使う（629–633 年のラフム朝の行は上の出来事で直す）。
+
+**実測**（サーサーン朝のメッシュ、`scripts/p6c_run.py`、シード 1）
+
+- 単位 221 個（水の単位を含む。面積の中央値 7,230 km²）。生成は開始時の経路グラフのための試しの実行を含めて約 20 秒
+  （プロセス内でメッシュごとにキャッシュ）。Cliopatria の切り出し（bbox 38–62°E・25–40°N、150–750 年）は 3.3 秒・267 行、
+  うち crosswalk で政体になる行 193。年表の構築は約 4 秒。
+- 区切り：生の年表 81、直した年表 88。変更 51（関係 `AddRelation` を含む）。関係 7（Cliopatria の同盟 2 とキダーラの名目上の
+  従属 1、手で選んだ従属 4）。関係は両方の政体が単位を持って存在するときだけ状態に入る（キダーラは研究領域に単位が無い）。
+- **再現（§8.2-1 の完了条件）**：200–700 年の実行（86.6 秒、P4 の基準と同じ系＋`HistoricalBorders`）の帰属は、直した年表の
+  88 の区切りすべてで一致（不一致 0）。単体の再生（`replay`）でも同じ。サーサーン朝の `EndPolity` は 651 年（メルヴを含む
+  ホラーサーンの単位を失った時）。生のデータでは最後の単位を 644 年に失う。
+- **出来事の時刻の差**（生の Cliopatria − 手で選んだ日付、年）：ヨウィアヌス +8、アルメニア王政の廃止 +11、591 年の和約 +1、
+  クテシフォン +1、ニハーヴァンド +2、東方の保持の終わり −6、サーサーン朝の終わり −7。
+- **表現の誤差の床**（生の年表の単位の面と Cliopatria の多角形の IoU、研究領域の中）：サーサーン朝 0.90–0.96、ローマ 0.77–0.89
+  （研究領域の端の細い帯で単位の粗さが効く）、ラーシドゥーン朝 0.95（640 年）、ウマイヤ朝 0.96（680 年）。640 年のローマは
+  0.00（単位は 0、多角形は領域の北西の隅にだけ残る）。調整はしていない。
+- 政体ごとの面積（1000 km²）／人口（百万）：300 年 サーサーン朝 2,121／6.14、ローマ 172／1.43、アルメニア 153／0.77、ラフム朝
+  188／0.18。600 年 サーサーン朝 2,255／6.42、ローマ 216／1.02。700 年 ウマイヤ朝 3,096／8.05、ダーブーイ朝 57／0.42、
+  ローマ 58／0.38。
+- 境界の変化が無い実行（P4 の基準 200–300 年）は P6c の後もビット単位で同じ（全表・スナップショット・`run.json`）。
+
+**テスト**
+
+- `tests/data/test_cliopatria.py`：固定した版と sha256、ライセンス、合成の zip からの切り出し（bbox・年・切り取り・関係の行・
+  キャッシュ）。
+- `tests/data/test_border_timeline.py`：多数決、少数は `UNOWNED`、同率、重み、水の単位、crosswalk（捨てる・知らない名前の
+  `KeyError`）、関係の行、手で選んだ出来事（`after`、`to=None`、誤りの検査）、**再生の厳密な一致**、`FoundPolity`・
+  `EndPolity`（戻ってくる政体は終わらない）、`AddRelation`、IoU・時刻の差・面積と人口の時系列。
+- `tests/systems/test_historical_borders.py`：時刻どおりの再生、`until`（分岐点）、`suppress`/`suppressed`、年表の途中からの
+  追いつき（素の `BorderSystem` は拒む）、`BorderIntervention`（変更と抑止、ログ、境界の系が無ければ `ValueError`）、
+  `external_strength` の列（外部の政体があるときだけ、兵力は変えない）。
+- `tests/scenarios/test_sasanian_borders.py`（`-m data`）：実データの年表の再生の一致とサーサーン朝の終わり（651 年）、すべての抑止の再生（§12.8）、アラブの征服が無い実行、
+  200–700 年の実行（`scripts/p6c_run.py` の `main`、図 3 枚、書き出した表 `borders` が全区切りで年表と一致）。
+
+**設計からの逸脱**
+
+1. 手で選んだ出来事は `BorderChange` の差し替えではなく、**帰属の年表の上で**（`CuratedEvent`、地域と `from_`・`after`・
+   `to=None`）置き換え、その後で変更を作る（`apply_curated` → `timeline_changes`）。こうすると再生の一致が構成から保証され、
+   出来事の出所は変更の出所（`HISTORICAL:<出典>`）と事象の名前に残る。`ownership_timeline` は `OwnershipRow` の tuple ではなく
+   `Timeline` を返す（`rows()` で `OwnershipRow`）。crosswalk は名前で引く（Wikidata ではない）。
+2. 出来事は設計の 363・387・591・628–630・633–651 に加え、生のデータの癖を直すもの（395 年のフンの襲撃、428 年のアルメニア
+   王政の廃止）を足した。387 年と 602 年はデータの日付が文献と合うので直さない。アラブの征服は 637・642・644–650・650–651 の
+   4 段（日付は**要確認**）。
+3. 水の単位（海・大きな湖）は政体のものにしない（多角形が海を含むと、水の単位の帰属が海岸の数ノードで決まり、面積が膨らむ）。
+4. `HistoricalBorders` は年表の途中から始める実行で追いつく（素の `BorderSystem` は開始前の変更を拒むまま）。
+   `outcomes_only`（勝敗だけ史実）は P6d に回す。
+5. IoU は単位と多角形の幾何の面積で測る（§8.1 のノードの質量で重みづけた式ではない。同じ量の離散化の違い）。
+6. 外部の兵力は記録するだけ（`external_strength`）。どの系もまだ使わない（P6d）。値の幅は仮定で**要確認**。
+7. すべての政体に P4 のサーサーン朝の性質（`POLITY_PROPERTIES` にあるものはそれ）を与える。`UNOWNED` の単位は既定の性質
+   （P4 の「未帰属」の政体の技術 0.8 ではなく 1.0）。史実モードの人口は P4 とは比べられない（境界が違う）。
+8. 単位の生成は開始時の経路グラフを得るために短い試しの実行をする（約 20 秒、ディスクにはキャッシュしない）。
+
+### 12.8 P6c のレビューを受けた修正（2026-12-14）
+
+1. **反実仮想は年表の上で行う**。以前は抑止のない年表から作った変更を名前で落としていたので、依存する変更
+   （`FoundPolity`・`EndPolity`・後の移転）が壊れた（実データの 18 の抑止が失敗）。いまは `apply_curated(..., suppress=)`
+   （`data.borders.HistoricalPlan.timeline(suppress)`）が反実仮想の帰属の年表を作り、変更はそこから導く：
+   - 単位を動かさず帰属を保つだけの出来事（`to=None`、または `to` がすでに持ち主）＝**補正**は、抑止するとその時から
+     外す（データが再び見える）。
+   - 単位を動かす出来事、データの区切り（`"cliopatria v0.2.2 <年>"`、`dataset_change_name`）、行為者の抑止
+     （`state.borders.Suppression`、`suppress_actor(polity, from_t, successors=...)`）にかかる変化は起こらず、単位は
+     抑止されない次の変化が届くまで前の持ち主に残る。
+   - 名前の無い・知らない抑止は `ValueError`。どの抑止も `start` から効く。
+   実データで、手で選んだ出来事 11 とデータの区切りの計 98 の名前のどれを 1 つ抑止しても再生が反実仮想の年表と全区切りで
+   一致する（帰属と、その時に存在する政体どうしの有効な関係）。所要約 21 秒。
+2. **行為者の抑止**：`NO_ARAB_CONQUEST = suppress_actor(polity:rashidun, 633, successors=(polity:umayyad,))`。
+   633 年からラーシドゥーン朝とウマイヤ朝へのすべての移転が無く、単位は前の持ち主に残る（サーサーン朝は 700 年に 99 単位）。
+   分岐点の後は P6d の境界のモデルが引き継ぐ前提（それまでは前線が凍る）。`Historical(suppress=(NO_ARAB_CONQUEST,))` の
+   630–660 年の実データの実行がテスト（`-m data`）にある。
+3. 出来事の `from_` は `[t, until)` のどこかの区切りでの持ち主で照合する（`t` だけでなく）。「629 年の撤退までのペルシアの
+   占領」は 20 → 36 単位（627–628 年にデータが返す西の単位も 629 年まで保つ）。出来事は時刻の順に、前の出来事で直した年表に
+   適用する（後が勝つ）。
+4. 抑止の名前の検査：`HistoricalBorders(suppress=)`（計画が無ければ変更の名前、行為者・時刻つきは計画が要る）、
+   `Historical(suppress=)`、`BorderIntervention.suppress`（境界の系が受け取った時に検査。計画があれば介入の時刻から
+   計画をやり直し、それより前の変更は変えない）。すべての出来事は自分の名前で抑止できる。
+5. `EndPolity` は政体の関係を終える：終わりが後なら終わりをその時刻に、まだ始まっていない関係は落とす。
+6. Cliopatria の 629–633 年のラフム朝の行を出典つきの出来事「602 年の後にラフム朝はない」で直す。また、ニシビスを
+   アディアベネとするデータの癖を「ニシビスはローマ領 299–371」で直し、ヨウィアヌスの和約はローマからだけ取る（5 単位）。
+   ヨウィアヌスの和約を抑止すると、その 5 単位は 600 年でもローマに残る。
+7. モジュールの説明のテストのファイル名を直し、再生のテストで関係も比べる。
+
+修正後の実測：区切り 88、変更 51、200–700 年の実行（71.7 秒）は全区切りで年表と一致。出来事の時刻の差に「602 年の後に
+ラフム朝はない」の −5 を足す。IoU・面積・人口は §12.7 と同じ（300 年のローマ 174／1.47、アディアベネ 6／0.09 だけ変わる）。
+P4 の基準はビット単位で同じ。

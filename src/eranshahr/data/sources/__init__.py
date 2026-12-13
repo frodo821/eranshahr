@@ -4,6 +4,7 @@
 name                  source
 ====================  =====================================================================
 ``chelsa``            :class:`~.chelsa.ChelsaTrace21k` (CHELSA-TraCE21k v1.0: bio01, bio12)
+``cliopatria``        :class:`~.cliopatria.Cliopatria` (polity borders v0.2.2, CC BY 4.0)
 ``etopo``             :class:`~.etopo.Etopo2022` (ETOPO 2022 15" surface elevation)
 ``hyde35``            :class:`~.hyde.Hyde35` (HYDE 3.5, base variant; manual download)
 ``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region)
@@ -14,6 +15,7 @@ name                  source
 """
 
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
+from eranshahr.data.sources.cliopatria import Cliopatria
 from eranshahr.data.sources.etopo import Etopo2022
 from eranshahr.data.sources.grwl import Grwl
 from eranshahr.data.sources.hyde import Hyde35
@@ -23,6 +25,7 @@ from eranshahr.data.sources.pleiades import Pleiades
 
 __all__ = [
     "ChelsaTrace21k",
+    "Cliopatria",
     "Etopo2022",
     "Grwl",
     "Hyde35",

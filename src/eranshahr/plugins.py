@@ -77,6 +77,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "hydrorivers": "eranshahr.data.sources.hydrorivers:HydroRivers",
         "naturalearth": "eranshahr.data.sources.naturalearth:NaturalEarth",
         "pleiades": "eranshahr.data.sources.pleiades:Pleiades",
+        "cliopatria": "eranshahr.data.sources.cliopatria:Cliopatria",
     },
     EFFECTS: {
         "irrigation": "eranshahr.features.irrigation:IrrigationEffect",

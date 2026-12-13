@@ -17,7 +17,7 @@ plugin name               class                                                 
 The equations and defaults are in each module's docstring and ``docs/p4-engine.md``.
 """
 
-from eranshahr.systems.borders import BorderParams, BorderSystem
+from eranshahr.systems.borders import BorderParams, BorderSystem, HistoricalBorders
 from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
 from eranshahr.systems.movement import (
     Diffusion,
@@ -38,6 +38,7 @@ __all__ = [
     "DemographySystem",
     "Diffusion",
     "DiffusionParams",
+    "HistoricalBorders",
     "LocalExchange",
     "LocalExchangeParams",
     "Migration",

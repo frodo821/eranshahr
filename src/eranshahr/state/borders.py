@@ -41,7 +41,8 @@ known id is a ``ValueError``).
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterable, Iterator, Mapping
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
@@ -62,6 +63,7 @@ __all__ = [
     "CHECKPOINT_EVERY",
     "POLITY_STATE",
     "UNOWNED",
+    "AddRelation",
     "BorderChange",
     "BorderHistory",
     "BorderOp",
@@ -81,12 +83,15 @@ __all__ = [
     "SetPolityProperties",
     "SnapEdge",
     "SplitUnit",
+    "Suppression",
     "Transfer",
     "apply_change",
+    "as_suppression",
     "frontier_edges",
     "ownership_matrix",
     "replay",
     "state_diff",
+    "suppress_actor",
 ]
 
 POLITY_STATE: Final = "polity_state"
@@ -159,6 +164,12 @@ class Relation:
             raise ValueError("a polity has no relation with itself")
         if self.end is not None and not self.start <= self.end:
             raise ValueError(f"relation ends ({self.end}) before it starts ({self.start})")
+        object.__setattr__(self, "a", parse_id(self.a))
+        object.__setattr__(self, "b", parse_id(self.b))
+
+    def active(self, t: float) -> bool:
+        """Whether the relation holds at ``t`` (``start <= t < end``)."""
+        return self.start <= t and (self.end is None or t < self.end)
 
 
 def _frozen(mapping: Mapping[FeatureId, Any]) -> Mapping[FeatureId, Any]:
@@ -396,6 +407,56 @@ class Release:
 
 
 @dataclass(frozen=True)
+class Suppression:
+    """A counterfactual: from ``start`` on, the scheduled border changes named ``name``
+    (a curated event or a dataset break of a historical timeline) do not happen, or (with
+    ``actor``) no unit passes to ``actor`` or its ``successors``. The units such a change
+    would move keep their owner until the next change that is not suppressed reaches
+    them (``data.borders``). Exactly one of ``name`` and ``actor``."""
+
+    name: str | None = None
+    actor: FeatureId | None = None
+    successors: tuple[FeatureId, ...] = ()
+    start: float = -math.inf
+
+    def __post_init__(self) -> None:
+        if (self.name is None) == (self.actor is None):
+            raise ValueError("a suppression names either a change or an actor")
+        if self.actor is not None:
+            object.__setattr__(self, "actor", parse_id(self.actor))
+        object.__setattr__(self, "successors", tuple(parse_id(p) for p in self.successors))
+        if self.name is not None and self.successors:
+            raise ValueError("successors belong to an actor suppression")
+
+    @property
+    def actors(self) -> frozenset[FeatureId]:
+        return frozenset(() if self.actor is None else (self.actor, *self.successors))
+
+    def from_(self, t: float) -> Suppression:
+        """The same suppression starting no earlier than ``t``."""
+        return replace(self, start=max(self.start, float(t)))
+
+
+def suppress_actor(
+    polity: FeatureId, from_t: float = -math.inf, successors: Sequence[FeatureId] = ()
+) -> Suppression:
+    """No unit passes to ``polity`` or its ``successors`` from ``from_t`` on."""
+    return Suppression(actor=polity, successors=tuple(successors), start=float(from_t))
+
+
+def as_suppression(item: str | Suppression) -> Suppression:
+    """A change name as a suppression from the beginning; a suppression unchanged."""
+    return item if isinstance(item, Suppression) else Suppression(name=str(item))
+
+
+@dataclass(frozen=True)
+class AddRelation:
+    """Record a relation (both polities known and not ended)."""
+
+    relation: Relation
+
+
+@dataclass(frozen=True)
 class FoundPolity:
     """A new polity (its id must never have been used), owning ``units``."""
 
@@ -430,6 +491,7 @@ type BorderOp = (
     | Release
     | FoundPolity
     | EndPolity
+    | AddRelation
     | SetPolityProperties
 )
 
@@ -570,9 +632,17 @@ def apply_change(
             if held:
                 raise ValueError(f"polity {p} still holds units {held[:3]}")
             polities[p] = replace(polities[p], ended=t)
-            relations = [
-                replace(r, end=t) if p in (r.a, r.b) and r.end is None else r for r in relations
-            ]
+            kept = []
+            for r in relations:  # the polity's relations end with it (later ones are dropped)
+                if p not in (r.a, r.b) or (r.end is not None and r.end <= t):
+                    kept.append(r)
+                elif r.start < t:
+                    kept.append(replace(r, end=t))
+            relations = kept
+        elif isinstance(op, AddRelation):
+            for p in (op.relation.a, op.relation.b):
+                active(p)
+            relations.append(op.relation)
         elif isinstance(op, SetPolityProperties):
             p = active(op.id)
             polities[p] = replace(polities[p], properties=freeze_properties(op.properties))

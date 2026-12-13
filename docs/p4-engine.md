@@ -108,6 +108,11 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
   `t` 以降に直される。値の出所に `intervention:<名前>` が付く。
 - `StateIntervention(t, name, variable, fn, where, detail)`・`scale_state(t, name, variable, factor, where)`：状態を直接
   変える（虐殺、強制移住）。変えたノードだけ出所に `intervention:<名前>` が付く。
+- P6c で追加：`BorderIntervention(t, name, change=None, suppress=(), detail="")`：境界の変更（`BorderChange`。時刻は `t`、
+  出所は `INTERVENTION:<名前>` に直される）を境界の系に渡し、`suppress`（名前か `state.borders.Suppression`）の予定の変更を
+  `t` 以降消す（反実仮想。計画つきの `HistoricalBorders` は年表の上で計画をやり直す。知らない名前は `ValueError`）。
+  シミュレーションは `accept_border_intervention` を持つ系（`systems.borders.BorderSystem`）に渡し、無ければ `ValueError`
+  （`docs/p6-borders.md` §12.7、§12.8）。
 - 適用はログに `intervention` の事象として、**実際に適用した時刻**（介入の時刻以降で最初に実行が訪れる時刻）に残る。
   予定の時刻は原因 `scheduled_time` と要約（違うときは「scheduled for …」）に、`run.json` には `t` と `applied_at` の両方を
   書く（`Simulation.applied_at`）。
