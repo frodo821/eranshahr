@@ -43,6 +43,7 @@ from eranshahr.core.time import label  # noqa: E402
 from eranshahr.data import DataPaths  # noqa: E402
 from eranshahr.data.study_area import POPULATION_LOWER, POPULATION_UPPER  # noqa: E402
 from eranshahr.engine.simulation import Simulation  # noqa: E402
+from eranshahr.engine.system import param  # noqa: E402
 from eranshahr.layers.names import POPULATION_DENSITY  # noqa: E402
 from eranshahr.mesh.fields import MeshField  # noqa: E402
 from scenarios.sasanian import (  # noqa: E402
@@ -237,14 +238,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     # -- polities ----------------------------------------------------------------------
-    print("\npolities (tax: t grain/yr; soldiers; at the start of each century):")
+    print("\npolities (state grain, its soldiers' share and the exported rest, kt/yr; trade")
+    print("dues kt/yr; soldiers; at the start of each century):")
     for r in base.recorder.rows("polity"):
         if float(r["t"]) in CENTURIES:
             print(
                 f"  {label(float(r['t'])):>6} {r['polity']:<18}"
                 f" pop {r['population'] / 1e6:5.2f} M"
-                f"  tax {r['tax'] / 1e3:9.0f} t (trade {r['tax_trade'] / 1e3:6.0f} t)"
-                f"  soldiers {r['soldiers']:8.0f}  strength {r['military_strength']:8.0f}"
+                f"  grain {r['surplus'] / 1e6:6.0f} soldiers' {r['military_grain'] / 1e6:5.0f}"
+                f" exported {r['grain_exported'] / 1e6:5.0f}  dues {r['tax_trade'] / 1e6:4.0f}"
+                f"  soldiers {r['soldiers']:7.0f} ({r['soldiers'] / max(r['population'], 1.0):.2%})"
             )
 
     # -- trade -------------------------------------------------------------------------
@@ -273,47 +276,101 @@ def main(argv: list[str] | None = None) -> int:
 
     # -- the food balance ----------------------------------------------------------------
     rows = base.recorder.rows("production")
+    soldiers_grain: dict[float, float] = {}
+    exported: dict[float, float] = {}
+    for r in base.recorder.rows("polity"):
+        tt = float(r["t"])
+        soldiers_grain[tt] = soldiers_grain.get(tt, 0.0) + float(r["military_grain"])
+        exported[tt] = exported.get(tt, 0.0) + float(r["grain_exported"])
     keys = (
         "production",
+        "seed",
+        "fodder",
+        "losses",
         "food",
         "eaten_by_producers",
         "eaten_nonfarm_local",
         "imports",
         "granary_drawn",
-        "state_consumption",
         "granary_in",
         "granary_spoiled",
+        "to_state",
         "exports",
     )
-    print("\nfood balance of the baseline (Gkg/yr, century means; production = food + state")
-    print("consumption + stock change + spoiled + exports - imports):")
+    print("\nfood balance of the baseline (Gkg/yr, century means). production = seed + fodder +")
+    print("losses + food + stock change + spoiled + to the state + exports - imports; food =")
+    print("producers + local non-farm + imports + granary; to the state = soldiers + exported:")
     print(
         "  "
-        + " ".join(f"{k[:10]:>10}" for k in ("years", *keys))
-        + f" {'stock Gkg':>10} {'residual':>9}"
+        + " ".join(f"{k[:10]:>10}" for k in ("years", *keys, "soldiers", "abroad"))
+        + f" {'stock':>7} {'residual':>9}"
     )
     resid: list[float] = []
     prev_stock = 0.0
-    for r in rows:  # closure of every year's balance (relative)
+    for r in rows:  # closure of every year's balance, the polities' split included
         vals = {k: float(r[k]) for k in (*keys, "granary_stock")}
+        tt = float(r["t"])
         stock_change = vals["granary_stock"] - prev_stock
         prev_stock = vals["granary_stock"]
-        used: float = (
-            vals["food"] + vals["state_consumption"] + stock_change + vals["granary_spoiled"]
-        )
-        used += vals["exports"] - vals["imports"]
+        used: float = vals["seed"] + vals["fodder"] + vals["losses"] + vals["food"]
+        used += stock_change + vals["granary_spoiled"] + vals["exports"] - vals["imports"]
+        used += soldiers_grain.get(tt, 0.0) + exported.get(tt, 0.0)
         resid.append(abs(vals["production"] - used) / max(vals["production"], 1.0))
     for c0 in CENTURIES:
         idx = [i for i, r in enumerate(rows) if c0 <= float(r["t"]) < c0 + 100.0]
         if not idx:
             continue
         century = {k: float(np.mean([rows[i][k] for i in idx])) / 1e9 for k in keys}
+        ts = [float(rows[i]["t"]) for i in idx]
+        sold = float(np.mean([soldiers_grain.get(x, 0.0) for x in ts])) / 1e9
+        abroad = float(np.mean([exported.get(x, 0.0) for x in ts])) / 1e9
         print(
             f"  {label(c0):>10} "
             + " ".join(f"{century[k]:10.3f}" for k in keys)
-            + f" {float(rows[idx[-1]]['granary_stock']) / 1e9:10.3f}"
+            + f" {sold:10.3f} {abroad:10.3f}"
+            + f" {float(rows[idx[-1]]['granary_stock']) / 1e9:7.3f}"
             + f" {max(resid[i] for i in idx):9.1e}"
         )
+
+    # -- yields per hectare -------------------------------------------------------------
+    (prod,) = [x for x in base.systems if x.name == "production"]
+    pp = prod.params  # type: ignore[attr-defined]
+    seed_s = [1.0 / float(x) for x in pp.seed_ratio]
+    y_dry = float(param(pp.yield_max))
+    psi = float(param(pp.irrigated_ratio))
+    gross_ha = {
+        "rain": y_dry * 1e4,
+        "canal": psi * y_dry * 1e4,
+        "stream": psi * y_dry * 1e4,
+        "qanat": psi * y_dry * 1e4,
+        "summer": float(param(pp.summer_yield)) * 1e4,
+        "dates": float(param(pp.date_yield)) * 1e4,
+    }
+    print("\ngross and net yields at the best (kg grain-eq per ha of cropland a year; winter")
+    print("cereals per ha sown are twice that, half the land lying fallow):")
+    print(f"  {'livelihood':<10} {'gross':>7} {'seed':>6} {'fodder':>6} {'losses':>6} {'net':>7}")
+    for k, name in enumerate(gross_ha):  # the crops, in the livelihood order
+        g = gross_ha[name]
+        sd, fd, ls = (
+            seed_s[k] * g,
+            float(pp.fodder_share[k]) * g,
+            float(pp.post_harvest_loss[k]) * g,
+        )
+        print(f"  {name:<10} {g:7.0f} {sd:6.0f} {fd:6.0f} {ls:6.0f} {g - sd - fd - ls:7.0f}")
+
+    # -- city sizes at 500 ---------------------------------------------------------------
+    prov = [r for r in base.recorder.rows("provisioning") if float(r["t"]) == 500.0]
+    prov.sort(key=lambda r: -float(r["dwellers"]))
+    print("\ncity sizes at 500 CE (people living in the city's extent; prior = curated size):")
+    towns = base.world.features["cities"]
+    prior = {str(f): float(towns.properties(f).get("population", 0.0)) for f in towns.ids}
+    for r in prov[:12]:
+        print(
+            f"  {str(r['city'])[5:]:<16} {float(r['dwellers']):9.0f}"
+            f"  (prior {prior.get(str(r['city']), float('nan')):9.0f})"
+            f"  fed from outside {float(r['imports']) / 250.0:8.0f}"
+        )
+    print(f"  all cities {sum(float(r['dwellers']) for r in prov):10.0f}")
 
     # -- the spin-up: the first famine with and without it --------------------------------
     t = time.perf_counter()

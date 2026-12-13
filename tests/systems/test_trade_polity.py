@@ -155,8 +155,12 @@ def test_polity_tax_and_military_bookkeeping() -> None:
     assert west["tax"] == pytest.approx(0.1 * s_w)
     assert west["soldiers"] == pytest.approx(min(0.1 * s_w / 1000.0, 0.01 * p_w))
     assert west["military_strength"] == pytest.approx(2.0 * west["soldiers"])
+    # the soldiers eat their pay; the rest of the state's grain is exported
+    assert west["military_grain"] == pytest.approx(1000.0 * west["soldiers"])
+    assert west["military_grain"] + west["grain_exported"] == pytest.approx(s_w)
     assert rows["polity:e"]["tax"] == 0.0
     assert rows["polity:e"]["soldiers"] == 0.0
+    assert rows["polity:e"]["grain_exported"] == pytest.approx(rows["polity:e"]["surplus"])
     assert sum(r["population"] for r in rows.values()) == pytest.approx(pop.sum())
 
 
@@ -173,7 +177,7 @@ def test_rugged_country_yields_less_tax() -> None:
     def tax(**kw: Any) -> float:
         sim = run(w, [PolitySystem(PolityParams(**kw))], init)
         return float(
-            next(r["tax_surplus"] for r in sim.recorder.rows("polity") if r["polity"] == "polity:w")
+            next(r["tax"] for r in sim.recorder.rows("polity") if r["polity"] == "polity:w")
         )
 
     assert tax(collection_slope=0.1) == pytest.approx(0.5 * tax(), rel=1e-6)
@@ -197,6 +201,7 @@ def test_trade_is_taxed_by_the_polity_holding_the_city() -> None:
     rows = {r["polity"]: r for r in sim.recorder.rows("polity")}
     assert rows["polity:w"]["tax_trade"] == pytest.approx(0.5 * 3000.0)
     assert rows["polity:e"]["tax_trade"] == pytest.approx(0.5 * 1000.0)
+    assert rows["polity:w"]["soldiers"] == 0.0  # coin without grain feeds no soldiers
 
 
 def test_war_pressure_is_highest_at_the_frontier_during_the_war() -> None:

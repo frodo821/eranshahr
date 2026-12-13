@@ -13,9 +13,10 @@ from systems_support import MESH, make_world, run, uniform_population
 
 from eranshahr.data.cities import CityPosition, CitySpec, city_layer
 from eranshahr.features.ids import feature_id
+from eranshahr.features.partition import PartitionLayer
 from eranshahr.features.river import RiverLayer
 from eranshahr.layers import FunctionLayer
-from eranshahr.systems import ProductionParams, ProductionSystem
+from eranshahr.systems import PolitySystem, ProductionParams, ProductionSystem
 from eranshahr.systems.production import (
     NAMES,
     allocate,
@@ -44,6 +45,10 @@ ONLY_FARMS = {
     "rent_share": 0.4,  # the tests' round number (the default is calibrated)
     "fish_yield": 0.0,
     "river_fish_yield": 0.0,
+    # no seed, fodder nor losses: the potentials are the gross ones (tested apart)
+    "seed_ratio": (math.inf,) * 9,
+    "fodder_share": (0.0,) * 9,
+    "post_harvest_loss": (0.0,) * 9,
 }
 RAIN, CANAL, STREAM, QANAT, SUMMER, DATES, PASTORAL, TRANSHUMANT, FISH = (
     NAMES.index(k) for k in NAMES
@@ -173,11 +178,11 @@ def test_rainfed_potential_labour_and_food() -> None:
     food = 0.6 * y + local
     np.testing.assert_allclose(sim.state["food"].value, food, rtol=1e-9)
     np.testing.assert_allclose(sim.state["food_ratio"].value, food / (NEED * pop), rtol=1e-9)
-    np.testing.assert_allclose(sim.state["surplus"].value, 0.4 * y - local, rtol=1e-9)
-    # the state's grain fills the granaries up to a quarter year of need
-    np.testing.assert_allclose(
-        sim.state["granary"].value, np.minimum(0.4 * y - local, 0.25 * NEED * pop), rtol=1e-9
-    )
+    # the state's grain fills the granaries up to a quarter year of need; the rest goes
+    # to the polity
+    stored = np.minimum(0.4 * y - local, 0.25 * NEED * pop)
+    np.testing.assert_allclose(sim.state["granary"].value, stored, rtol=1e-9)
+    np.testing.assert_allclose(sim.state["surplus"].value, 0.4 * y - local - stored, rtol=1e-9)
     # K*: food per person at the need
     k = sim.state["carrying_capacity"].value
     h = 0.9 * k
@@ -560,34 +565,66 @@ def test_cities_are_fed_from_the_rent_of_their_hinterland() -> None:
     assert dw[node] == pytest.approx(pop[node])
 
 
+def test_seed_fodder_and_losses_come_off_the_gross_harvest() -> None:
+    """Rain-fed cereals with seed 1:5, fodder 10% and losses 10%: the net potential is
+    ``0.6`` of the gross; labour is allocated on the net; in a bad year the seed and
+    fodder of an average year are still taken, so the net falls more than the harvest."""
+    w = make_world()
+    deduct: dict[str, Any] = {
+        "seed_ratio": (5.0,) + (math.inf,) * 8,
+        "fodder_share": (0.1,) + (0.0,) * 8,
+        "post_harvest_loss": (0.1,) + (0.0,) * 8,
+    }
+    gross = live(capacity(w))
+    net = live(capacity(w, **deduct))
+    np.testing.assert_allclose(net.potential[RAIN], 0.6 * gross.potential[RAIN], rtol=1e-12)
+    (row,) = capacity(w, **deduct).recorder.rows("production")
+    y_gross = net.output[RAIN] / 0.6
+    assert row["production"] == pytest.approx(y_gross.sum())
+    assert row["seed"] == pytest.approx(0.2 * y_gross.sum())
+    assert row["fodder"] == pytest.approx(0.1 * y_gross.sum())
+    assert row["losses"] == pytest.approx(0.1 * y_gross.sum())
+    assert row["net_production"] == pytest.approx(net.output.sum())
+    with pytest.raises(ValueError, match="whole harvest"):
+        capacity(w, seed_ratio=(2.0,) * 9, fodder_share=(0.5,) * 9)
+
+
 def test_the_food_balance_closes() -> None:
-    """Every kg produced is eaten, consumed by the state, stored, spoiled or exported:
-    ``production = food + state + Δstock + spoiled + exports - imports`` every year, in
-    a world with a town and harvests bad enough to open the granaries."""
+    """Every kg harvested is sown, fed to the oxen, lost, eaten, stored, spoiled, fed to
+    the soldiers or exported: every year ``production = seed + fodder + losses + food +
+    Δstock + spoiled + exports - imports + to the state`` and the polity splits its grain
+    into the soldiers' and the exported, in a world with a town and harvests bad enough
+    to open the granaries (default seed, fodder and losses)."""
     town = cities(("town", (50_000.0, 25_000.0), 2_000.0))
-    w = make_world(features={"cities": town}, precipitation=300.0)
+    realm = feature_id("polity", "realm")
+    polities = PartitionLayer.from_mesh(MESH, realm, tol=1.0).with_properties(
+        realm, {"tax_rate": 1.0, "mobilization": 0.002, "soldier_cost": 1500.0}
+    )
+    w = make_world(features={"cities": town, "polities": polities}, precipitation=300.0)
     params = ProductionParams(harvest_sd=0.6, harvest_cell=20_000.0, granary_size=1.0)
     sim = run(
-        w, [ProductionSystem(params)], {"population": uniform_population(w, 3e-6)}, years=40.0
+        w,
+        [ProductionSystem(params), PolitySystem()],
+        {"population": uniform_population(w, 3e-6)},
+        years=40.0,
     )
     rows = sim.recorder.rows("production")
+    states = {r["t"]: r for r in sim.recorder.rows("polity")}
     stock = 0.0
     drawn = 0.0
     for r in rows:
         delta = r["granary_stock"] - stock
         stock = r["granary_stock"]
         drawn += r["granary_drawn"]
-        balance = (
-            r["food"]
-            + r["state_consumption"]
-            + delta
-            + r["granary_spoiled"]
-            + r["exports"]
-            - r["imports"]
-        )
-        assert balance == pytest.approx(r["production"], rel=1e-9)
+        used = r["seed"] + r["fodder"] + r["losses"] + r["food"] + delta + r["granary_spoiled"]
+        used += r["exports"] - r["imports"] + r["to_state"]
+        assert used == pytest.approx(r["production"], rel=1e-9)
         assert r["exports"] == pytest.approx(r["imports"], rel=1e-9)
+        st = states[r["t"]]
+        assert st["surplus"] == pytest.approx(r["to_state"], rel=1e-9)
+        assert st["military_grain"] + st["grain_exported"] == pytest.approx(r["to_state"])
     assert drawn > 0  # the granaries relieved some famine
+    assert any(states[t]["soldiers"] > 0 for t in states)
 
 
 def test_a_dearer_route_starves_the_city() -> None:

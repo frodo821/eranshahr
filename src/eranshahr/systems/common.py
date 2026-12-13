@@ -47,8 +47,9 @@ FOOD: Final = "food"
 FOOD_RATIO: Final = "food_ratio"
 """``food / (need * population)`` per node, ``(N,)`` (large where nobody lives)."""
 SURPLUS: Final = "surplus"
-"""The state's grain per node (the tax base): the rent not needed to feed the non-farm
-people and the cities, kg/yr, ``(N,)``."""
+"""The state's grain per node handed to the polity: the rent left after feeding the
+non-farm people, the cities and the granaries, kg/yr, ``(N,)``. The polity pays its
+soldiers from it and exports the rest."""
 GRANARY: Final = "granary"
 """Grain in store per node (state and temple granaries), kg, ``(N,)``."""
 FAMINE_THRESHOLD: Final = 0.8

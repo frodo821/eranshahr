@@ -299,7 +299,7 @@ Gulf and across it to the southern edge. Approximate; the desert west of it is
 POLITY_PROPERTIES: Final[Mapping[FeatureId, Mapping[str, float]]] = {
     ROME: {
         "tech": 1.0,
-        "tax_rate": 0.2,
+        "tax_rate": 1.0,
         "trade_tax_rate": 0.05,
         "mobilization": 0.01,
         "soldier_cost": 1500.0,
@@ -307,7 +307,7 @@ POLITY_PROPERTIES: Final[Mapping[FeatureId, Mapping[str, float]]] = {
     },
     SASANIANS: {
         "tech": 1.0,
-        "tax_rate": 0.2,
+        "tax_rate": 1.0,
         "trade_tax_rate": 0.05,
         "mobilization": 0.01,
         "soldier_cost": 1500.0,
@@ -315,9 +315,12 @@ POLITY_PROPERTIES: Final[Mapping[FeatureId, Mapping[str, float]]] = {
     },
     UNCLAIMED: {"tech": 0.8, "tax_rate": 0.0, "trade_tax_rate": 0.0, "mobilization": 0.0},
 }
-"""Polity properties (``eranshahr.state.polity``): a fifth of the surplus and a twentieth
-of the trade taxed; at most one person in a hundred under arms; a soldier costs 1.5 t of
-grain a year. Assumptions of the order of magnitude, the same for both empires."""
+"""Polity properties (``eranshahr.state.polity``): the empires command all the state's
+grain (the crown's land tax and the levies of the landed nobility, who raised and fed
+the cavalry); a twentieth of the trade in dues; at most one person in a hundred under
+arms; a soldier costs 1.5 t of grain a year beyond his food (horse, remounts, kit).
+Assumptions of the order of magnitude, the same for both empires. The desert's grain is
+commanded by no one and exported."""
 
 WARS: Final = tuple(
     War(name, ce(a), ce(b), (ROME, SASANIANS), intensity=1.0, width=150_000.0)

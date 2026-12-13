@@ -6,10 +6,10 @@ Polity attributes are the partition faces' properties (floats; P4 borders are fi
 property               meaning                                                       default
 =====================  ============================================================  =======
 ``tech``               technology level, multiplies crop yields                       1.0
-``tax_rate``           share of the agricultural surplus taken as tax                 0.0
+``tax_rate``           share of the state's grain the polity commands (taxes, levies)  0.0
 ``trade_tax_rate``     share of its cities' trade volume taken as tolls and dues      0.0
 ``mobilization``       largest share of the population under arms                     0.0
-``soldier_cost``       grain equivalent (kg/yr) to keep one soldier in the field      1500
+``soldier_cost``       grain (kg/yr) a soldier costs beyond his food (horse, kit)     1500
 ``military_quality``   multiplies soldiers into military strength                     1.0
 =====================  ============================================================  =======
 

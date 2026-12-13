@@ -6,16 +6,25 @@ Polities are the faces of a :class:`~eranshahr.features.partition.PartitionLayer
 ``soldier_cost``, ``military_quality``). Each step, for each polity ``p`` (nodal
 quantities summed with the exact node shares, :class:`~eranshahr.state.polity.Membership`)::
 
-    tax_p      = tax_rate * surplus_p + trade_tax_rate * trade_p
-    soldiers_p = min(tax_p / soldier_cost, mobilization * population_p)
+    grain_p    = tax_rate * surplus_p
+    soldiers_p = min(grain_p / soldier_cost, mobilization * population_p)
     strength_p = military_quality * soldiers_p
+    exported_p = surplus_p - soldier_cost * soldiers_p
 
-with ``surplus_p`` the agricultural surplus (production; with ``collection_slope`` set,
-each node's surplus is weighted by the collection efficiency ``e_i = 1 / (1 + s_i /
+with ``surplus_p`` the state's grain handed over by production (the rent left after
+feeding the non-farm people, the cities and the granaries; with ``collection_slope``
+set, each node's share is weighted by the collection efficiency ``e_i = 1 / (1 + s_i /
 s_c)``, ``s_i`` the node slope: rugged mountain country, like Daylam under the
-Sasanians, yields its rulers less) and ``trade_p`` the trade volume
-(exports + imports) of the cities whose area lies mostly in ``p``. A ``polity`` table row
-per polity and step records population, food, surplus, the taxes, soldiers and strength.
+Sasanians, yields its rulers less). Soldiers are paid in grain: ``soldier_cost`` is
+what a soldier costs beyond his own food (fed with the non-farm people where he lives:
+horses, remounts, arms, pay in kind), so the soldiers are people of the population and
+their grain is eaten. What the soldiers do not take (and what the polity does not
+command, ``1 - tax_rate``, or does not collect) is **exported**: sold out of the
+region, so the food balance closes. Trade dues ``trade_tax_rate * trade_p`` (``trade_p``
+the trade volume of the cities whose area lies mostly in ``p``) are revenue in coin: they
+buy no soldiers, since the grain to feed them is the binding limit. A ``polity`` table
+row per polity and step records population, food, the grain, the dues, soldiers, their
+grain, the exported grain and strength.
 
 **War hooks** (:class:`WarSystem`, :class:`~eranshahr.state.polity.War`, a scenario
 assumption): while a war ``[start, end)`` is active, nodes of either side get the war
@@ -143,13 +152,14 @@ class PolitySystem(System):
         at_war = {f: bool(np.any(war[m.nodes_of(f)] > 0)) for f in m.ids}
         strength: dict[FeatureId, float] = {}
         for f in m.ids:
-            tax_s = polity_property(layer, f, "tax_rate") * taxable[f]
-            tax_t = polity_property(layer, f, "trade_tax_rate") * trade[f]
-            tax = tax_s + tax_t
+            grain = polity_property(layer, f, "tax_rate") * taxable[f]
+            dues = polity_property(layer, f, "trade_tax_rate") * trade[f]
             cost = polity_property(layer, f, "soldier_cost")
             soldiers = min(
-                tax / cost if cost > 0 else 0.0, polity_property(layer, f, "mobilization") * pop[f]
+                grain / cost if cost > 0 else 0.0,
+                polity_property(layer, f, "mobilization") * pop[f],
             )
+            military_grain = soldiers * cost
             strength[f] = polity_property(layer, f, "military_quality") * soldiers
             ctx.record(
                 "polity",
@@ -158,10 +168,11 @@ class PolitySystem(System):
                 food=food[f],
                 surplus=surplus[f],
                 trade=trade[f],
-                tax_surplus=tax_s,
-                tax_trade=tax_t,
-                tax=tax,
+                tax=grain,
+                tax_trade=dues,
                 soldiers=soldiers,
+                military_grain=military_grain,
+                grain_exported=surplus[f] - military_grain,
                 military_strength=strength[f],
                 at_war=at_war[f],
             )

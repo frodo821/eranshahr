@@ -147,11 +147,11 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
 | `transhumant` 移牧（ヤイラク／キシュラク） | `H° =` 夏の牧地と冬の牧地の組が養う人数（下）、`Λ = q_P H°` | — | 0.85 |
 | `fish` 漁業 | `Λ = 0.3 Σ 漁獲 × 面積`、`H° = Λ / q_F` | — | 0.8 |
 
-- 冬作：`y_max = 0.02 kg/m²/年`（乾地の粗収量 500–600 kg/ha、半分休閑、5 分の 1 が種籾。播種量に対する収穫比 4–6 倍：
-  Halstead 2014、要確認）。`f_T` は年平均気温の台形（0 / 8 / 26 / 33 °C）、`f_W = clip((P − 150)/(550 − 150), 0, 1)`。
+- 冬作：`y_max = 0.02 kg/m²/年`（P4.3 から**粗収量**：乾地で播いた 1 ha あたり 400 kg、半分休閑。種籾・飼料・損失は下の
+  控除で引く。前近代の乾地の粗収量 400–700 kg/ha（Halstead 2014、要確認）の下の端。**較正値**、§5.0）。`f_T` は年平均気温の台形（0 / 8 / 26 / 33 °C）、`f_W = clip((P − 150)/(550 − 150), 0, 1)`。
   `ψ = 2`（灌漑は休閑の失敗がなく収穫比が高い：メソポタミアの灌漑地で播種の 10–20 倍、要確認）。`s` は層
   `irrigation_supply`（平年 1、干ばつで下がる）。`ι` は HYDE の灌漑割合（作用 `irrigation` が川の近くで引き上げる、§3.7）。
-- 夏作：`y_S = 0.04`（籾 1.5–2 t/ha、Bray 1986 要確認）、`f_S` は 10 °C の 0 から 16 °C の 1、`wet(P) = clip((P − 550)/(1000 − 550), 0, 1)`
+- 夏作：`y_S = 0.04`（粗収量、穀物換算。籾 1.5–2 t/ha、Bray 1986 要確認）、`f_S` は 10 °C の 0 から 16 °C の 1、`wet(P) = clip((P − 550)/(1000 − 550), 0, 1)`
   （夏の雨：カスピ海南岸の稲作の低地。P4.1 の作付け強度 `κ` に代わる）、`r_S = 0.2`（川の灌漑地のうち夏の水のある割合）。
 - ナツメヤシ：`y_D = 0.25`（生果 5 t/ha、穀物換算 0.8、若木を見込む）、`h` は 21 °C の 0 から 24 °C の 1、`δ = 0.1`（暑い灌漑地の
   うちヤシ林の割合）。ヤシは水のある所（大河の灌漑 `ι`、小川 `χ`、カナート・泉・オアシス `γ`）にしか育たない。P4.2 の最初は
@@ -165,7 +165,8 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
 - **牧畜**：基準の労働 `H°_P = max(L − C, 0) m · NPP · g(P, T) · a(P) · (1 − salt) · φ_past / F_person`
   （飼料が養う牧畜民の人数）。`NPP` はマイアミ・モデル（Lieth 1975）、`g` は閉じた森林（ヒルカニアの森：600 mm の 1 から 1000 mm の
   0.3、年平均気温 4 °C 以下の森林限界より上では森林なし、8 °C で満ちる）、`a(P)` は乾燥（50 mm の 0 から 200 mm の 1）、塩の平原では 0。
-  `φ_past = 0.015`（NPP のうち家畜が毎年使える割合：地上部 × 適正利用率 × 乾燥年の分。**較正値**、§5）、`F_person = 10,000 kg/年`
+  `φ_past = 0.011`（NPP のうち家畜が毎年使える割合：地上部 × 適正利用率 × 乾燥年の分。**較正値**、§5。P4.3 で 0.015 から
+  下げた：牧畜民の手元は地代の後 55% から 75% になった）、`F_person = 10,000 kg/年`
   （1 人を養う群れ、約 4 TLU × 2.3 t の乾物：Dahl & Hjort 1976、要確認）。`q_P = 400 kg/人/年`（基準の群れを持つ世帯の乳・肉・
   交換で得る穀物の穀物換算）。農耕より一人あたりが高く、労働がほとんど効かない。
 - **移牧（ヤイラク／キシュラク）**（所有者の指示）：飼料のうち割合 `u(T)`（年平均気温 `T_s0 = 5 °C` 以下で 1、`T_s1 = 10 °C`
@@ -179,6 +180,38 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
   分ける。
 - **漁業**：P4.1 と同じ漁獲（大陸棚 1 t/km²/年、深い所 0.2 倍、層 `fish_productivity`、川は水路 5 t/km²/年、陸揚げ地から 15 km 以内）、
   魚 1 kg = 穀物 0.3 kg。`q_F = 500 kg/人/年`。
+
+**種籾・飼料・損失**（P4.3、所有者の決定）：`Λ_k` は**粗収量**の潜在生産。平年の粗収量 `G_k` のうち、割合 `1/r_k` が種籾
+（`r_k` は播種量に対する収穫比）、`f_k` が犂を引く牛（と水を汲み上げる家畜）の飼料、`l_k` が脱穀・乾燥・貯蔵の損失で、残り
+`ν_k = 1 − 1/r_k − f_k − l_k` が**純収量**。労働の配分と `K*` は純の潜在生産 `ν_k Λ_k` を使う。収穫の係数 `ε` の年には損失は
+`l_k ε G_k`、種籾と飼料は平年の分（播く量と牛の数は収穫の前に決まる）なので、悪い年には純収量が収穫より大きく落ちる
+（そこまで取れなければ取れた分まで）。
+
+| 生計 | 収穫比 `r_k` | 飼料 `f_k` | 損失 `l_k` | 純の割合 `ν_k` | 出典（すべて要確認） |
+|---|---|---|---|---|---|
+| 天水の冬作 | 5 | 0.10 | 0.10 | 0.60 | 乾地の小麦・大麦 1:4–1:6（Halstead 2014、ローマ期パレスティナ 1:5 前後：Hopkins の概数、中世ヨーロッパ 1:3–1:5：Slicher van Bath 1963） |
+| 大河の灌漑 | 15 | 0.08 | 0.10 | 0.75 | メソポタミアの大麦 1:10–1:20（後期バビロニア：Jursa 2010、ウル第三王朝の 1:20–1:30 は Maekawa の値、Powell は低く見る） |
+| 小川の灌漑 | 10 | 0.05 | 0.10 | 0.75 | 灌漑の冬作の中間。段々畑は鍬が多く牛は少ない |
+| カナート | 10 | 0.08 | 0.10 | 0.72 | 同上 |
+| 夏作・稲 | 20 | 0.05 | 0.10 | 0.80 | 稲の播種 60–100 kg/ha に収量 1.5–2 t/ha |
+| ナツメヤシ | — | 0 | 0.10 | 0.90 | 播かない。乾燥と貯蔵の損失 |
+| 牧畜・移牧・漁業 | — | 0 | 0 | 1 | `q_P`、`q_F` は世帯の手元の値 |
+
+飼料：一対の牛が 5–10 ha の畑を耕し、藁・刈り株・休閑地の草に加えて耕す季節に大麦を 1 頭 1 日 1–2 kg（Halstead 2014 の
+「二頭の牛」、要確認）＝粗収量の 5–15%。損失：伝統的な脱穀・貯蔵の穀物の収穫後の損失 10–15%（FAO 2011、APHLIS、要確認）。
+最良の条件での粗収量と純収量（耕地 1 ha・1 年あたり、穀物換算 kg。冬作は播いた 1 ha あたりその 2 倍）：
+
+| 生計 | 粗 | 種籾 | 飼料 | 損失 | 純 |
+|---|---|---|---|---|---|
+| 天水（`y_max`） | 200 | 40 | 20 | 20 | 120 |
+| 大河の灌漑（`ψ y_max`） | 400 | 27 | 32 | 40 | 301 |
+| 小川の灌漑 | 400 | 40 | 20 | 40 | 300 |
+| カナート | 400 | 40 | 32 | 40 | 288 |
+| 夏作・稲（`y_S`） | 400 | 20 | 20 | 40 | 320 |
+| ナツメヤシ（`y_D`） | 2,500 | 0 | 0 | 250 | 2,250 |
+
+播いた 1 ha あたりの純収量は天水 240 kg、灌漑 600 kg で、前近代の乾地と灌漑地の手元に残る量として妥当な幅にある（要確認）。
+`scripts/p4_run.py` はこの表をパラメータから出す。
 
 **小川と雪解け水**（所有者の指示、アルボルズ）：大河の灌漑 `ι` は上流面積で間引いた後の川（1 万 km² 以上）だけなので、
 谷底と山麓を潤す小川の灌漑（ターレガーン・アラムートの谷、段々畑と果樹園、レイ〜ガズヴィーンの山麓帯）が抜けていた。
@@ -214,23 +247,27 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
 人を都市の目標（クテシフォン 30 万）まで町人にしていたので、クテシフォンの 50 km（216 ノード）がすべて都市になってサワードに
 農民がいなかった（レビュー。`p42_capacity_vs_hyde_200.png` でメソポタミア中部が赤い理由）。
 
-**食料・地代・穀倉**（レビュー後。毎年、`kg` は作られも消えもしない）：その年の生産は `ε Y`（`ε` 収穫の係数：対数正規、平均 1、
-対数の標準偏差 0.15、一辺 200 km の気候セル）。割合 `θ`（**較正値**、§5）が**地代と税** `R = θ ε Y` として取られ、生産者は残りを
-食べる。地代はまず取られた所の非農業の人（町人と農村の非農業、`N`）を養う：`R_loc = min(R, need N)`。そこで養えない町人が
+**食料・地代・穀倉**（レビュー後。毎年、`kg` は作られも消えもしない）：その年の粗収量は `ε G`（`ε` 収穫の係数：対数正規、平均 1、
+対数の標準偏差 0.15、一辺 200 km の気候セル）、種籾・飼料・損失を引いた純収量が `Y`。割合 `θ = 0.25`（P4.3、所有者の決定）が
+**地代と税** `R = θ Y` として取られ、生産者は残りを食べる。ホスロー 1 世の改革の後のサーサーン朝の地租は土地の質と作物で
+収穫の 1/6–1/3 にあたる定額（Tabari、Nöldeke 1879 訳。Rubin 1995、要確認）、改革の前は 1/6–1/2 の分益。人頭税と雑税が加わり、
+地主（デフカーン）の取り分は地租の中から出る形も多い（要確認）。`θ` は較正しない。地代はまず取られた所の非農業の人（町人と農村の非農業、`N`）を養う：`R_loc = min(R, need N)`。そこで養えない町人が
 都市 c の**需要** `D_c` になり、周りの残りの地代 `R' = R − R_loc` から、到達のしやすさ `a_ic = exp(−c_ic / λ_g)`
 （経路グラフの最安の費用、`λ_g = 150 km 相当`）、都市の間は引力 `D_c a_ic` で：
 
     o_ic = R'_i a_ic · D_c a_ic / Σ_c' D_c' a_ic',   I_c = min(D_c, Σ_i o_ic)
 
 輸出 `X_i` は取られた分に比例して縮めた申し出。輸入は都市のノードに養えない町人の数で分ける。残り `G = R − R_loc − X` が
-**国家の穀物**（兵・宮廷・貴族・聖職。政体の課税の基 `surplus`、§3.6）。`G` はまずノードの**穀倉**を `κ need P` まで満たし
-（`κ = 0.25`：3 か月分。在庫 `S` は毎年 `δ_g = 0.1` が傷む）、残りは国家の人々が食べる（`state_consumption`）。食料が
+**国家の穀物**。`G` はまずノードの**穀倉**を `κ need P` まで満たし（`κ = 0.25`：3 か月分。在庫 `S` は毎年 `δ_g = 0.1` が傷む）、
+残り `G_s`（`surplus`）は政体に渡り、政体は兵を穀物で養い、残りを輸出する（§3.6）。宮廷・役人・貴族・聖職者は非農業の人
+（`σ_nf` と町人）に含まれ、上の `R_loc` と都市の糧食で養われる。人口に数えない人が食べる行き先はない（P4.2 の `state_consumption`
+は生産の 35% で、所有者の決定でなくした）。食料が
 `φ_r need P`（`φ_r` = 飢饉の閾値 0.8）を下回ると穀倉を開き、その水準まで配る（飢饉の救済）。ノードの食料は
-`F = (1 − θ) ε Y + R_loc + I + 放出`、食料比 `φ = F / (need P)`（`need = 250 kg/人/年`）。**収支**：
+`F = (1 − θ) Y + R_loc + I + 放出`、食料比 `φ = F / (need P)`（`need = 250 kg/人/年`）。**収支**：
 
-    ε Y = F + 国家の消費 + ΔS + 傷み + X − I          （全体で X = I）
+    ε G = 種籾 + 飼料 + 損失 + F + ΔS + 傷み + (X − I) + G_s，   G_s = 兵の穀物 + 輸出     （全体で X = I）
 
-（テスト `test_the_food_balance_closes`、`scripts/p4_run.py` は毎年の残差を表示する）。P4.2 の最初は都市に送られない地代
+（テスト `test_the_food_balance_closes` は生産と政体の系を一緒に回して毎年確かめる。`scripts/p4_run.py` は毎年の残差を表示する）。P4.2 の最初は都市に送られない地代
 （生産の約 35%）を誰も食べずに消え、必要を超える食料を `food` と `surplus` の両方に数えていた（レビュー）。経路が切れたり
 高くなったりすると都市が飢える。
 
@@ -245,12 +282,12 @@ P4.2（所有者の決定）：一人あたりの生産性は**生計**（農耕
 「農民すら養えない」枝（`K* = ((1 − θ) Y + I)/need`：いない農民の生産を数えた、全体で 1.05 M）はなくなった。
 `P/K* > 1` は一人あたりの食料が必要量を下回ることと同じ（局所交換と移住の圧力、§3.3–3.4 はこれを使う）。
 
-**出力**：`carrying_capacity`（`K*`）、`food`、`food_ratio`、`surplus`（国家の穀物 `G`）、`granary`（在庫 `S`）、`livelihoods`
-（`Livelihoods`：生計ごとの `Λ`、`H°`、`a`、労働、生産、ノードごとの賃金 `w`、町人（`urban`）、農村の非農業、`K*`、輸出入。
+**出力**：`carrying_capacity`（`K*`）、`food`、`food_ratio`、`surplus`（政体に渡る国家の穀物 `G_s`）、`granary`（在庫 `S`）、`livelihoods`
+（`Livelihoods`：生計ごとの純の `ν Λ`、`H°`、`a`、労働、平年の純生産、ノードごとの賃金 `w`、町人（`urban`）、農村の非農業、`K*`、輸出入。
 `capacity_by()` は `K*` を生産の割合で生計に分ける）、`harvest`。表 `production`（`capacity`、`population`、`urban`（町人）、
-`city_dwellers`、`farm_share`、`food_per_person`、`harvest_factor`、収支：`production`、`eaten_by_producers`、`eaten_nonfarm_local`、
-`exports`、`imports`、`granary_drawn`、`food`、`state_consumption`、`granary_in`、`granary_spoiled`、`granary_stock`、`surplus`、
-生計ごとの `output_<k>` と `labour_<k>`）、`provisioning`（都市ごと：`dwellers`、`demand`、`imports`）。
+`city_dwellers`、`farm_share`、`food_per_person`、`harvest_factor`、収支：`production`（粗）、`seed`、`fodder`、`losses`、`net_production`、
+`eaten_by_producers`、`eaten_nonfarm_local`、`exports`、`imports`、`granary_drawn`、`food`、`granary_in`、`granary_spoiled`、
+`granary_stock`、`state_grain`、`to_state`、生計ごとの `output_<k>`（純）、`gross_<k>` と `labour_<k>`）、`provisioning`（都市ごと：`dwellers`、`demand`、`imports`）。
 
 **干ばつ**は気候に依る生計すべてに効く：天水（`f_W`）、夏作（`wet`）、小川の流出、地下水の涵養、牧畜と移牧（NPP）、
 川の灌漑と夏の水・ヤシ（`s`）。
@@ -346,14 +383,22 @@ sha256 を固定）か `latest`。変数 `places`：代表点が bbox 内の場�
 `PartitionLayer`（地物名 `polities`）の面。性質（`state.polity.POLITY_DEFAULTS`）：`tech`、`tax_rate`、`trade_tax_rate`、
 `mobilization`、`soldier_cost`、`military_quality`。面への集計は切断積分による厳密な割合（`Membership`）。
 
-    tax       = tax_rate · surplus + trade_tax_rate · trade
-    soldiers  = min(tax / soldier_cost, mobilization · population)
+    grain     = tax_rate · surplus                       （政体が動かせる国家の穀物）
+    soldiers  = min(grain / soldier_cost, mobilization · population)
     strength  = military_quality · soldiers
+    exported  = surplus − soldier_cost · soldiers         （輸出、地域の外へ売る）
+
+（P4.3、所有者の決定）兵は穀物で養う。兵は人口の人（非農業として住む所で `need` を食べる）で、`soldier_cost = 1500 kg/年`
+はそれを超える分（馬と替え馬の大麦、武具、現物の給与。重装騎兵の馬は大麦 1 日 3–4 kg、要確認）。兵の穀物は兵とその馬が
+食べる。兵に回らない国家の穀物（動員の上限を超える分、政体が動かさない `1 − tax_rate`、徴税の効率で取れない分）は
+**輸出**され、地域の外に出る（収支が閉じる）。`tax_rate` は政体が動かせる国家の穀物の割合（サーサーン朝・ローマは 1：王の地租と、
+騎兵を出し養った貴族の分。砂漠は 0）。交易の税 `trade_tax_rate · trade` は貨幣の収入として記録するが、兵は買わない（兵を
+養う穀物が限りで、穀物が余れば動員の上限が先に効く）。
 
 `trade` は面積の最大の部分がその政体にある都市の交易量。表 `polity` に政体・年ごとに記録（`at_war`：その年に戦争の
-圧力のかかるノードを持つか）。出力は政体ごとの兵力 `military_strength`。`surplus` はレビュー後、生産の**国家の穀物** `G`
-（地代のうち非農業の人と都市を養った後の残り、§3.1）。兵は穀物で養うので、兵力は国家の穀物 / 兵の糧（`soldier_cost`）で
-頭打ちになる（課税できるのはその一部 `tax_rate`）。穀倉に入る分もここに含めて数える（穀倉は国家のもの）。
+圧力のかかるノードを持つか）。出力は政体ごとの兵力 `military_strength`。`surplus` は生産が渡す国家の穀物 `G_s`
+（地代のうち非農業の人・都市・穀倉の後の残り、§3.1）。表 `polity` の列：`surplus`、`tax`（= grain）、`tax_trade`、`soldiers`、
+`military_grain`、`grain_exported`、`military_strength`、`at_war`。
 
 **徴税の効率**（P4.2、所有者の指示の設計メモ）：山の民（ダイラムなど）はサーサーン朝の下で半ば自立していた。
 `PolityParams.collection_slope = s_c` を与えると、ノードの余剰に徴税の効率 `e_i = 1/(1 + s_i/s_c)`（`s_i` はノードの勾配）を
@@ -483,7 +528,8 @@ HYDE の生ファイルなしでキャッシュから読めた）。
   ストラタ・ディオクレティアナ沿い（パルミラはローマ）→ 西端。砂漠との境はユーフラテス沿い（アナ、ヒート、アンバールは
   東岸）→ ヒーラ（ラフム朝、サーサーン側）→ 湾奥 → 南端。出典の目安は Dodgeon & Lieu 1991、Barrington Atlas（地図
   67、89–91）。別の `PartitionLayer` で差し替えられる。性質：両帝国とも `tax_rate 0.2`、`trade_tax_rate 0.05`、
-  `mobilization 0.01`、`soldier_cost 1500 kg`、`military_quality 1`。砂漠は課税なし、`tech 0.8`。
+  `mobilization 0.01`、`soldier_cost 1500 kg`、`military_quality 1`。P4.3 から `tax_rate 1`（国家の穀物をすべて動かす、§3.6）。
+  砂漠は `tax_rate 0`（穀物は輸出される）、`tech 0.8`。
 - **都市**：`scenarios/sasanian_cities.py` の 43 都市（クテシフォン＝マダーインはセレウキアとヴェー・アルダシールを含む
   1 都市、ハトラは 241 年まで、ドゥラ・エウロポスは 257 年まで、グンデーシャープールは 260 年から、ビーシャープールは 266
   年から、ダラは 505 年から。ヒーラは Pleiades に集落の項がないので座標を手で与えた。バビロンは除外、メルヴは領域外）。
@@ -499,7 +545,82 @@ HYDE の生ファイルなしでキャッシュから読めた）。
 
 ## 5. 較正と検証（実データ、seed 1、2026-12-13）
 
-### 5.0 P4.2：生計と生存人口（レビュー後）
+### 5.0 P4.3：種籾・飼料・損失、`θ = 0.25`、兵と輸出（所有者の決定。いまの既定値）
+
+**較正**（物理的な意味のある 2 つだけ。`θ` は史料から 0.25 に固定）：控除と `θ = 0.25` を入れた直後は `K*` = 13.43 M
+（目標 8.89 M の 1.51 倍：牧畜民の手元が 55% から 75% に、灌漑の純収量が乾地の 2.5 倍になった）。乾地の粗収量
+`y_max` 0.025 → 0.02（播いた 1 ha あたり 400 kg、文献の幅 400–700 の下の端）と牧畜の利用率 `φ_past` 0.015 → 0.011 で
+`K*` = 10.00 M（1.12 倍）。`ψ = 2` などほかは動かしていない（`ψ = 1.75` も 9.02 M に下がるが要らない）。
+
+**総人口**（百万人。3 seed の中央値）：
+
+| 年 | P4.3 | 干ばつ | P4.2 レビュー後 | HYDE | lower | upper |
+|---|---|---|---|---|---|---|
+| 200 | 8.00 | 8.00 | 8.00 | 8.00 | 2.47 | 13.53 |
+| 300 | 9.34 | 9.34 | 9.25 | 8.44 | 2.86 | 14.03 |
+| 400 | 9.30 | 9.25 | 9.33 | 8.41 | 3.09 | 13.73 |
+| 500 | 9.44 | 9.37 | 9.43 | 8.40 | 3.33 | 13.46 |
+| 600 | 8.21 | 8.01 | 8.28 | 8.43 | 3.60 | 13.27 |
+| 700 | 9.00 | 8.94 | 9.08 | 8.70 | 3.97 | 13.43 |
+
+300–500 年に HYDE の 1.11–1.12 倍、600 年 0.97 倍、700 年 1.03 倍。seed の幅 ±0.5%。干ばつ（500–530 年）の人口の減りは
+レビュー後の 1.5 倍（530 年に −0.78 M、前 −0.55 M）：種籾と飼料は平年の分を取るので悪い年の純収量が大きく落ちる。
+スピンアップなしでは初年の飢饉 29.5 万人、200–240 年に 59.1 万人。20 年のスピンアップでは 0 と 5.8 万人。
+
+**食料の収支**（基準の実行、Gkg/年、世紀の平均。毎年の残差は相対 7e-16 以下。「兵」と「輸出」は政体の表から）：
+
+| 年 | 粗収量 | 種籾 | 飼料 | 損失 | 食料 | うち生産者 | うち地元の非農 | うち輸入 | うち穀倉 | 穀倉へ | 傷み | 政体へ | 兵 | 輸出（外へ） | 在庫 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 200 | 3.535 | 0.287 | 0.199 | 0.296 | 2.364 | 2.065 | 0.225 | 0.063 | 0.011 | 0.064 | 0.048 | 0.336 | 0.120 | 0.217 | 0.535 |
+| 300 | 3.550 | 0.289 | 0.202 | 0.299 | 2.403 | 2.070 | 0.241 | 0.083 | 0.009 | 0.062 | 0.053 | 0.304 | 0.130 | 0.174 | 0.523 |
+| 400 | 3.517 | 0.285 | 0.201 | 0.297 | 2.382 | 2.050 | 0.242 | 0.080 | 0.010 | 0.063 | 0.053 | 0.299 | 0.131 | 0.168 | 0.532 |
+| 500 | 3.342 | 0.270 | 0.190 | 0.282 | 2.264 | 1.951 | 0.218 | 0.089 | 0.006 | 0.053 | 0.048 | 0.290 | 0.119 | 0.171 | 0.463 |
+| 600 | 3.360 | 0.270 | 0.190 | 0.283 | 2.276 | 1.963 | 0.221 | 0.087 | 0.006 | 0.055 | 0.048 | 0.292 | 0.120 | 0.173 | 0.497 |
+| 700 | 3.413 | 0.279 | 0.196 | 0.289 | 2.316 | 1.987 | 0.233 | 0.080 | 0.016 | 0.065 | 0.050 | 0.285 | 0.126 | 0.159 | 0.496 |
+
+（都市への輸出は輸入に等しく、表から省いた。）粗収量の 22% が種籾・飼料・損失、67% が食料、8% が政体へ（兵 3.6%、外への
+輸出 4.9%）。輸出は動員の上限（人口の 1%）を超える国家の穀物と砂漠の穀物で、年 0.16–0.22 Gkg（ほぼ 65–90 万人分）。
+P4.2 の「国家の消費」（1.3 Gkg/年）はなくなったが、輸出はまだ小さくない（未決、§7）。
+
+**政体の兵**（世紀の初め）：サーサーン朝 5.3 万（200 年、穀倉を満たす最初の年）、以後 6.1–6.7 万。ローマ（研究領域の東方属州）
+1.5–2.1 万。どちらも 300 年から動員の上限 1% で頭打ちで、穀物が限りになるのは 200 年だけ。兵の穀物はサーサーン朝 0.09–0.10
+Gkg/年、交易の税（貨幣）は 0.011–0.015 Gkg 相当。
+
+**都市の大きさ**（500 年、市域に住む人。括弧は事前の値）：クテシフォン 7.7 万（30 万）、グンデーシャープール・レイ 4 万（4 万、
+頭打ち）、アミダ 3.3 万、ニシビス 3.0 万、ハマダーン 1.9 万（各 4 万）、モースル・ホルミズド・アルダシール・スーサ・シューシュタル
+1.5 万（1.5 万）、ニーシャープール 1.5 万（4 万）。都市の計 53 万人。クテシフォンは 6 万人分を外から運ぶ。
+
+**地域ごとの `K*`**（200 年、`K*`/目標。目標 = HYDE / 0.9）：
+
+| 地域 | HYDE | `K*` | `K*`/目標（P4.3） | （レビュー後） |
+|---|---|---|---|---|
+| サワード（中部） | 0.28 | 0.36 | 1.15 | 1.01 |
+| メソポタミア（残り） | 0.44 | 0.54 | 1.11 | 0.98 |
+| メソポタミアの計 | 0.72 | 0.90 | 1.13 | 0.99 |
+| フーゼスターン | 0.16 | 0.49 | 2.72 | 2.42 |
+| イラン高原の中央 | 1.02 | 0.78 | 0.69 | 0.71 |
+| カスピ海南岸（< 400 m） | 0.25 | 0.55 | 1.96 | 1.99 |
+| アルメニア・アゼルバイジャン | 1.34 | 1.65 | 1.11 | 1.14 |
+| ジャズィーラ | 0.91 | 1.30 | 1.28 | 1.34 |
+| ザグロス | 0.91 | 1.05 | 1.04 | 1.07 |
+| ファールス・ケルマーン | 0.51 | 0.81 | 1.43 | 1.37 |
+| ホラーサーン | 0.37 | 0.58 | 1.41 | 1.40 |
+| シリア・アラビアの砂漠 | 0.38 | 0.34 | 0.81 | 0.74 |
+| 計 | 8.00 | 10.00 | 1.12 | 1.11 |
+| アルボルズの南の斜面* | 0.29 | 0.20 | 0.61 | 0.63 |
+| アルボルズの北の斜面* | 0.24 | 0.05 | 0.20 | 0.20 |
+
+ノードの `Σ|K* − 目標|` 6.30 M（アルボルズを除くと 5.91 M）、rms log 0.81（0.78）。控除は灌漑地（収穫比が高い）に軽く乾地に
+重いので、灌漑の多いメソポタミアとフーゼスターンが少し上がり、乾地の高原は変わらない。
+
+**生計ごとの労働**（HYDE の人口で 1 ステップ、200 年。kg/人は平年の純生産を労働で割ったもの）：天水 0.15（291 kg）、大河の灌漑
+0.11（435）、小川 0.22（265）、カナート 0.27（290）、夏作 0.04（286）、ヤシ 0.04（960）、牧畜 0.13（512）、移牧 0.04（341）、
+漁業 0.01（341）。全員あたりの純生産 312 kg（200 年）、281 kg（500 年）。
+
+**時間**：生産の系は 1 年あたり約 0.17 秒（500 年の実行 132 秒のうち 83 秒）。`make check` 762 passed、`pytest -m data`
+6 passed・4 skipped。
+
+### 5.0.1 P4.2：生計と生存人口（レビュー後、P4.3 の前：記録）
 
 **レビューの後の変更**（§3.1、§3.2）：都市の人は市域に住む、`K*` から幻の分を除く、固定の割合の `K*`、飢饉の閾値の共有、
 地代が非農を養い穀倉に入る食料の収支、20 年のスピンアップ、ヤシの弾力性 0.85、小川の流出係数 0.03 / 0.3。
@@ -840,13 +961,13 @@ HYDE の耕地は 0.1–4% しかない）で、森林の減少は効いてい�
 | 移動の質量保存・非負 | `tests/systems/test_movement.py`：`test_exchange_conserves_mass_and_stays_non_negative`（hypothesis）、`test_local_exchange_system_conserves_population`、`test_migration_conserves_population_and_follows_room_and_cost`、`test_fem_diffusion_option_conserves_population`、`test_fem_diffusion_stays_non_negative_on_an_obtuse_mesh` |
 | 経路グラフの長い弧 | `tests/space/test_long_arcs.py`：`test_long_arcs_bring_paths_close_to_the_straight_line`（格子・粗密のあるメッシュ）、`test_long_arcs_are_the_two_ring_and_priced_by_the_exact_cost_integral`（決定性も）、`test_a_long_arc_never_leaves_the_domain`、`test_a_long_arc_never_jumps_a_wall`、`test_a_long_arc_crossing_a_river_pays_the_crossing`、`test_long_arcs_along_a_river_or_road_are_no_shortcut`、`test_exchange_costs_ignore_long_arcs` |
 | 移動と地理 | `test_a_mountain_barrier_slows_exchange`、`test_no_exchange_with_nodes_that_support_nobody`、`test_a_road_speeds_exchange`、`test_rivers_make_exchange_directional`、`test_exchange_moves_from_high_to_low_pressure_and_equalises`、`test_wall_detours_do_not_depend_on_chunking_or_extra_nodes` |
-| 生産（生計ごと、解析解。P4.2） | `tests/systems/test_production.py`：`test_suitability_factors`（台形・傾斜・マイアミ）、`test_production_function`（基準で `Y = Λ`、一次同次、逓減、0）、`test_allocation_equalises_marginal_products`（総和、限界生産が等しい、ずらすと減る、単独の生計、固定の割合）、`test_subsistence_population`（地代が非農を養うときの閉じた形の `K*`、輸入、市域の町人と都市の農民、固定の割合、土地のないノード）、`test_rainfed_potential_labour_and_food`（`Λ`、`H°`、農の割合、地代が非農を養う、食料、国家の穀物、穀倉、`K*` で食料 = 必要量）、`test_summer_crops_and_dates_need_warmth_and_water`、`test_irrigation_supply_and_tech`、`test_groundwater_routing_down_a_chain`、`test_closed_basins_and_salt_flats`、`test_salt_flats_have_no_pasture_nor_qanats`、`test_downslope_receivers_on_a_tilted_plane`、`test_groundwater_irrigates_the_piedmont_from_the_mountain_rain`（水収支、干ばつ）、`test_streams_irrigate_the_valley_floor_from_the_mountain_snowmelt`（雪解け、水収支、天水と重ならない、干ばつ、大河が水を取る、夏に雨のある所は稲）、`test_transhumance_pairs_summer_and_winter_pastures`（解析解）、`test_transhumance_through_the_system`（`min(S, ω W)`、届かなければ 0）、`test_pastoral_potential`（乾燥・森林・雪に閉ざされる牧地・`L − C`）、`test_herders_live_better_than_farmers_on_poor_land`、`test_fish_are_landed_within_range`、`test_cities_are_fed_from_the_rent_of_their_hinterland`（都市の人は市域のノードにだけ住み、遠くの人を吸わない、2 割が農、地代はまず地元の非農を養い、輸出 = 輸入）、`test_the_food_balance_closes`（毎年 生産 = 食料 + 国家の消費 + 在庫の変化 + 傷み + 輸出 − 輸入、穀倉が飢饉を救う）、`test_a_dearer_route_starves_the_city`、`test_harvest_noise_has_mean_one_and_is_shared_by_cells` |
+| 生産（生計ごと、解析解。P4.2） | `tests/systems/test_production.py`：`test_suitability_factors`（台形・傾斜・マイアミ）、`test_production_function`（基準で `Y = Λ`、一次同次、逓減、0）、`test_allocation_equalises_marginal_products`（総和、限界生産が等しい、ずらすと減る、単独の生計、固定の割合）、`test_subsistence_population`（地代が非農を養うときの閉じた形の `K*`、輸入、市域の町人と都市の農民、固定の割合、土地のないノード）、`test_rainfed_potential_labour_and_food`（`Λ`、`H°`、農の割合、地代が非農を養う、食料、国家の穀物、穀倉、`K*` で食料 = 必要量）、`test_summer_crops_and_dates_need_warmth_and_water`、`test_irrigation_supply_and_tech`、`test_groundwater_routing_down_a_chain`、`test_closed_basins_and_salt_flats`、`test_salt_flats_have_no_pasture_nor_qanats`、`test_downslope_receivers_on_a_tilted_plane`、`test_groundwater_irrigates_the_piedmont_from_the_mountain_rain`（水収支、干ばつ）、`test_streams_irrigate_the_valley_floor_from_the_mountain_snowmelt`（雪解け、水収支、天水と重ならない、干ばつ、大河が水を取る、夏に雨のある所は稲）、`test_transhumance_pairs_summer_and_winter_pastures`（解析解）、`test_transhumance_through_the_system`（`min(S, ω W)`、届かなければ 0）、`test_pastoral_potential`（乾燥・森林・雪に閉ざされる牧地・`L − C`）、`test_herders_live_better_than_farmers_on_poor_land`、`test_fish_are_landed_within_range`、`test_cities_are_fed_from_the_rent_of_their_hinterland`（都市の人は市域のノードにだけ住み、遠くの人を吸わない、2 割が農、地代はまず地元の非農を養い、輸出 = 輸入）、`test_seed_fodder_and_losses_come_off_the_gross_harvest`（純の潜在生産、平年の控除、控除が収穫を超えれば誤り）、`test_the_food_balance_closes`（生産と政体の系で毎年 粗収量 = 種籾 + 飼料 + 損失 + 食料 + 在庫の変化 + 傷み + 輸出 − 輸入 + 政体へ、政体へ = 兵の穀物 + 輸出、穀倉が飢饉を救う）、`test_a_dearer_route_starves_the_city`、`test_harvest_noise_has_mean_one_and_is_shared_by_cells` |
 | 川の水理と船 | `tests/data/test_rivers.py`：`test_depth_and_velocity_by_continuity`、`test_rivers_grwl_does_not_see_are_capped`。`tests/features/test_river_effect.py`：`test_downstream_is_cheaper_than_upstream_on_an_embedded_stem`（時間の式）、`test_navigability_follows_depth_and_boats_follow_the_current`、`test_boat_arcs_cost_travel_time_whatever_the_banks`、`test_a_narrow_reach_has_no_boats_but_still_costs_to_cross`（水深が喫水に届く所から） |
 | 水域・水位・派生層 | `tests/data/test_water.py`：`test_bodies_fill_from_their_seeds_only`（海面下でもつながらない窪地は陸、干上がり、合流）、`test_land_fraction_and_depth_follow_level_overrides`（キャッシュも）、`test_a_flat_dem_lake_gets_a_bed_of_its_mean_depth`、`test_disconnected_bodies_are_not_crossable_by_water`、`test_water_cost_by_depth`。`tests/layers/test_derived.py` |
 | 人口動態（解析解。P4.2） | `tests/systems/test_demography.py`：`test_vital_rates`（`φ = 1` で定常、上で増え下で減る、飽和と床）、`test_growth_through_the_engine`、`test_population_settles_at_the_subsistence_population`（上下から `K*` へ、生産と一緒に）、`test_famine_mortality`、`test_spin_up_holds_the_vital_rates`、`test_the_famine_threshold_is_shared`、`test_war_and_epidemic_mortality` |
 | 飢饉を因果ログで説明 | `test_the_event_log_explains_a_famine`、`tests/engine/test_events.py::test_queries_chains_and_why` |
 | 交易の重力モデル | `tests/systems/test_trade_polity.py`：`test_gravity_flows_grow_with_mass_and_fall_with_cost`、`test_closer_and_bigger_cities_trade_more_and_a_road_raises_flow`、`test_trade_system_records_flows_routes_and_respects_dates`、`test_cities_at_the_same_node_trade_at_their_distance_not_for_free` |
-| 政体の税と兵力 | `test_polity_tax_and_military_bookkeeping`、`test_rugged_country_yields_less_tax`、`test_trade_is_taxed_by_the_polity_holding_the_city`、`test_war_pressure_is_highest_at_the_frontier_during_the_war`、`test_a_war_kills_in_its_own_years_only` |
+| 政体の穀物と兵力 | `test_polity_tax_and_military_bookkeeping`（兵の穀物 + 輸出 = 渡された穀物）、`test_rugged_country_yields_less_tax`、`test_trade_is_taxed_by_the_polity_holding_the_city`、`test_war_pressure_is_highest_at_the_frontier_during_the_war`、`test_a_war_kills_in_its_own_years_only` |
 | 都市・Pleiades | `tests/data/test_cities.py`：`test_pleiades_extract`、`test_locate_and_auto_selection`、`test_city_extents` |
 | 灌漑の作用・地形のコスト | `tests/features/test_irrigation.py`、`tests/space/test_cost.py` |
 | 分析 | `tests/engine/test_analysis.py`：`test_seed_sweep_quantiles`、`test_differences`、`test_series_difference_sorts_times_numerically` |
@@ -875,6 +996,12 @@ HYDE の耕地は 0.1–4% しかない）で、森林の減少は効いてい�
   （0.13–0.95、湖の面積と水深は保存される）。湖の岸をメッシュに埋め込めば直る（未決）。
 - 時間だけによる水位の変化（カスピ海の −32 → −29 m）は層（`land_fraction`、`water_depth`）には効くが、経路グラフは
   作り直さない（干ばつと同じ扱い）。移動のコストに入れたいときは水位の介入にする（世界が変わるのでグラフも変わる）。
+- **種籾・飼料・損失と `θ = 0.25`**（P4.3、所有者の決定）：生産関数は粗収量、控除は文献の値（要確認）、`θ` は史料の地租から
+  決めて較正しない。較正は乾地の粗収量 `y_max` と牧畜の利用率 `φ_past` だけ（§5.0）。国家の穀物は人口に数える人（非農業、
+  町人、兵）だけが食べ、残りは穀倉か輸出（§3.1、§3.6）。穀倉は兵より先に満たす（生産の系の中で、人口動態の前に放出を決める
+  ため。満ちた後は傷みの分しか入らない）。未決：動員の上限を超える国家の穀物の輸出（年 0.16–0.22 Gkg、粗収量の 5%）。
+  上限 1% を上げる、貴族の家中（騎兵の従者と馬）を非農業に数える、穀物の売り先（ローマ・湾岸）を交易に入れる、のどれかで
+  減らせるが、所有者の判断を待つ。
 - **都市・地代・穀倉**（P4.2 のレビュー後）：都市の人は市域に住み、大きさは結果（文献の値は事前の値）。地代はまず非農業の
   人を養い、残りが都市への糧食と国家の穀物（兵・宮廷・貴族と穀倉）。食料の収支は毎年閉じる。`θ` はこれで「農民の手を離れる
   割合」の意味になった（§5）。穀倉はノードごと（国家の倉を地域で融通しない）、救済は飢饉の閾値まで。

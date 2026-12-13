@@ -115,9 +115,17 @@ common ``w``, ``H_k(w) = H°_k ((1 - a_k) q_k / w)^(1/a_k)``, and ``Σ_k H_k(w) 
 solved by bisection on ``log w`` (:func:`allocate`). ``w`` is the marginal product of
 labour, a wage. A scenario may fix the shares instead (``labour_shares``).
 
-**Food.** This year's output is ``ε Y`` (``ε`` the harvest factor: lognormal, mean 1,
-log-sd ``σ_h``, shared by the nodes of a climate cell). A share ``θ`` is taken as rent
-and tax (``R_i = θ ε Y_i``); the producers keep the rest. The rent first feeds the
+**Seed, fodder and losses.** ``Λ_k`` is the gross harvest potential. Of an average
+gross harvest a share ``1/r_k`` is seed (``r_k`` the yield/seed ratio), ``f_k`` feeds
+the plough oxen and ``l_k`` is lost in threshing and storage, leaving the net share
+``nu_k = 1 - 1/r_k - f_k - l_k``; the allocation and ``K*`` use the net potential ``nu_k
+Λ_k``. In a year with harvest factor ``ε`` (lognormal, mean 1, log-sd ``σ_h``, shared
+by the nodes of a climate cell) the losses are ``l_k ε G_k`` but the seed and fodder are
+those of an average year (``G_k`` the average gross output), so a bad year cuts the net
+harder than the harvest.
+
+**Food.** A share ``θ`` of the net harvest ``Y`` is taken as rent and tax (``R_i = θ
+Y_i``); the producers keep the rest. The rent first feeds the
 non-farm people where it is raised (``R_loc = min(R, need N)``, ``N`` the townsfolk
 and rural non-farm); the townsfolk it cannot feed there are each city's demand, met
 from the rest of the rent around it, reaching city ``c`` with the accessibility ``a_ic
@@ -128,11 +136,13 @@ from the rest of the rent around it, reaching city ``c`` with the accessibility 
 and the exports ``X_i`` are the offers scaled to what was taken. What is left, ``G = R
 - R_loc - X``, is the **state's grain** (the polities' tax base: soldiers, court,
 elites): it first fills the node's **granary** up to ``κ need P`` (stock ``S``, losing
-``δ_g S`` a year), and the rest is eaten by the state's people. When food falls below
+``δ_g S`` a year), and the rest is handed to the polity (``surplus``), which pays its
+soldiers in grain and exports the remainder (:mod:`eranshahr.systems.polity`). When food falls below
 ``φ_r need P`` the granary is opened, up to that level (famine relief). Food is ``F =
-(1 - θ) ε Y + R_loc + I + drawn``, the food ratio ``φ = F / (need P)``. No kg is made or
-lost: ``ε Y = F + state + ΔS + spoiled + X - I`` (``X = I`` in total). A broken or dearer
-route cuts a city's imports and starves it.
+(1 - θ) Y + R_loc + I + drawn``, the food ratio ``φ = F / (need P)``. No kg is made or
+lost: ``ε G = seed + fodder + losses + F + to the state + ΔS + spoiled + X - I`` (``X =
+I`` in total), and the polity splits what it gets into its soldiers' grain and exports.
+A broken or dearer route cuts a city's imports and starves it.
 
 **Subsistence population** (the carrying capacity, a diagnostic): the population ``K*``
 at which food per person is exactly ``need`` in an average year (``ε = 1``), with this
@@ -157,6 +167,7 @@ import dataclasses
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from math import inf
 from typing import Any, Final
 
 import numpy as np
@@ -243,13 +254,14 @@ class ProductionParams:
 
     # crops
     yield_max: Param = 0.02
-    """``y_max`` (kg m-2 yr-1 of cropland): net dry-farming yield in optimal conditions
-    (500-600 kg/ha gross, half the land fallow each year, a fifth kept as seed)."""
+    """``y_max`` (kg m-2 yr-1 of cropland): gross dry-farming yield in optimal conditions
+    (400 kg/ha sown, half the land fallow each year; seed, fodder and losses are
+    deducted after, see ``seed_ratio``). Calibrated within the range 400-600 kg/ha."""
     irrigated_ratio: Param = 2.0
     """``ψ``: irrigated over the best dry-farming yield (no fallow failure, higher seed
     returns)."""
     summer_yield: Param = 0.04
-    """``y_S`` (kg m-2 yr-1): net yield of rice and summer crops (paddy 1.5-2 t/ha)."""
+    """``y_S`` (kg m-2 yr-1 of cropland, gross, grain-eq): rice and summer crops."""
     summer_temp: tuple[float, float] = (10.0, 16.0)
     """``f_S``: 0 below the first, 1 above the second mean temperature (°C)."""
     summer_irrigated: Param = 0.2
@@ -263,6 +275,16 @@ class ProductionParams:
     """``δ``: share of hot irrigated land under palms."""
     need: Param = 250.0
     """Grain equivalent a person needs per year (kg)."""
+    # deductions from the gross harvest (NAMES order)
+    seed_ratio: tuple[float, ...] = (5.0, 15.0, 10.0, 10.0, 20.0, inf, inf, inf, inf)
+    """``r_k``: yield over seed (``inf``: nothing sown). Dry farming 1:4-1:6, irrigated
+    Mesopotamian barley 1:10-1:20, rice 1:20 (``docs/p4-engine.md`` §3.1)."""
+    fodder_share: tuple[float, ...] = (0.1, 0.08, 0.05, 0.08, 0.05, 0.0, 0.0, 0.0, 0.0)
+    """``f_k``: share of an average gross harvest fed to the plough oxen (and the
+    water-lifting animals)."""
+    post_harvest_loss: tuple[float, ...] = (0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.0, 0.0, 0.0)
+    """``l_k``: share of the harvest lost in threshing, drying and storage (pests,
+    damp)."""
     precip_min: Param = 150.0
     precip_opt: Param = 550.0
     precip_wet: Param = 1000.0
@@ -322,7 +344,7 @@ class ProductionParams:
     winter_share: Param = 0.5
     """``ω``: share of a winter pasture's forage the transhumant herds may use."""
     # pastoralism
-    pastoral_offtake: Param = 0.015
+    pastoral_offtake: Param = 0.011
     """``φ_past``: share of NPP the herds use year in, year out."""
     forage_per_person: Param = 10_000.0
     """``F_person`` (kg DM/yr): forage of the herd a person lives from (~4 TLU)."""
@@ -360,11 +382,12 @@ class ProductionParams:
     town_farmers: Param = 0.2
     """``σ_pu``: share of a city's people who farm the land outside the walls
     (peri-urban farmers living in the city)."""
-    rent_share: Param = 0.45
-    """``θ``: share of the harvest taken from the producers as rent and tax (landlords,
-    temples, the state). It feeds the non-farm people (rural non-farm, townsfolk); what
-    is left is the state's and the elites' (the tax base: army, court, retinues, horses,
-    and the granaries)."""
+    rent_share: Param = 0.25
+    """``θ``: share of the net harvest taken from the producers as rent and tax
+    (landlords, temples, the state; the Sasanian land tax after Khosrow I's reform was
+    1/6-1/3 of the crop by land quality, plus dues). It feeds the non-farm people
+    (rural non-farm, townsfolk); what is left is the state's grain: the granaries,
+    then the polity (soldiers), then exported."""
     granary_size: Param = 0.25
     """``κ``: granary capacity in years of the node's need."""
     granary_spoilage: Param = 0.1
@@ -401,12 +424,13 @@ class Harvest:
 
 @dataclass(frozen=True, eq=False)
 class Livelihoods:
-    """Livelihoods at every node (``(K, N)`` arrays, ``K = len(names)``): land potential
-    ``potential`` (``Λ``, kg/yr), reference labour ``reference`` (``H°``, persons),
-    ``alpha`` (``(K,)``), ``labour`` (``H_k``, persons) and average-year ``output``
-    (``Y_k``, kg/yr); per node the marginal product ``wage`` (kg per person a year),
-    ``urban`` and rural ``nonfarm`` persons, the subsistence population ``capacity``
-    (``K*``), ``exports`` and ``imports`` (kg/yr); ``city_imports`` (kg/yr) per city."""
+    """Livelihoods at every node (``(K, N)`` arrays, ``K = len(names)``): net land
+    potential ``potential`` (``nu Λ``, kg/yr: net of seed, fodder and losses), reference
+    labour ``reference`` (``H°``, persons), ``alpha`` (``(K,)``), ``labour`` (``H_k``,
+    persons) and average-year net ``output`` (``Y_k``, kg/yr); per node the marginal
+    product ``wage`` (kg per person a year), ``urban`` and rural ``nonfarm`` persons,
+    the subsistence population ``capacity`` (``K*``), ``exports`` and ``imports``
+    (kg/yr); ``city_imports`` (kg/yr) per city."""
 
     names: tuple[str, ...]
     potential: NDArray[np.float64]
@@ -847,6 +871,31 @@ class ProductionSystem(System):
         self.step = 1.0
 
     @property
+    def deductions(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """``(1 / r_k, f_k, l_k)``: seed, fodder and loss shares of the average gross
+        harvest (``NAMES`` order)."""
+        p = self.params
+        r = np.array(p.seed_ratio, dtype=np.float64)
+        f = np.array(p.fodder_share, dtype=np.float64)
+        loss = np.array(p.post_harvest_loss, dtype=np.float64)
+        k = len(NAMES)
+        if r.shape != (k,) or f.shape != (k,) or loss.shape != (k,):
+            raise ValueError(f"need {k} seed ratios, fodder shares and losses")
+        if np.any(r <= 1) or np.any(f < 0) or np.any(loss < 0) or np.any(loss >= 1):
+            raise ValueError("need seed ratios > 1, fodder >= 0 and losses in [0, 1)")
+        seed = 1.0 / r
+        if np.any(seed + f + loss >= 1):
+            raise ValueError("seed, fodder and losses take the whole harvest")
+        return seed, f, loss
+
+    @property
+    def net_share(self) -> NDArray[np.float64]:
+        """``nu_k = 1 - 1/r_k - f_k - l_k``: the net share of an average gross harvest."""
+        seed, f, loss = self.deductions
+        out: NDArray[np.float64] = 1.0 - seed - f - loss
+        return out
+
+    @property
     def alpha(self) -> NDArray[np.float64]:
         a = np.array([float(param(x)) for x in self.params.elasticity], dtype=np.float64)
         if a.shape != (len(NAMES),) or not np.all((a > 0) & (a < 1)):
@@ -1255,8 +1304,11 @@ class ProductionSystem(System):
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
-        lam, ref, harvest, prov = self.land(ctx)
+        gross_lam, ref, harvest, prov = self.land(ctx)
         alpha = self.alpha
+        seed_s, fodder_s, loss_s = self.deductions
+        nu = 1.0 - seed_s - fodder_s - loss_s
+        lam = nu[:, None] * gross_lam  # net of seed, fodder and losses in an average year
         pop = np.clip(np.asarray(ctx.state[POPULATION], dtype=np.float64), 0.0, None)
         n = len(pop)
         need = param(p.need)
@@ -1276,9 +1328,16 @@ class ProductionSystem(System):
         nonfarm = townsfolk + sigma * rural
         farm = s_pu * dwellers + (1.0 - sigma) * rural
         labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares)
-        y = output(lam, ref, alpha, labour)
+        y = output(lam, ref, alpha, labour)  # average-year net output
         eps = self._harvest_factor(ctx)
-        produced = eps * y.sum(axis=0)
+        y_gross = y / nu[:, None]
+        gross = eps[None, :] * y_gross
+        # losses scale with this year's harvest; seed and fodder are what an average
+        # year needs, taken before the producers eat (a bad year hits the net harder)
+        lost = loss_s[:, None] * gross
+        seed = np.minimum(seed_s[:, None] * y_gross, gross - lost)
+        fodder = np.minimum(fodder_s[:, None] * y_gross, gross - lost - seed)
+        produced = (gross - lost - seed - fodder).sum(axis=0)
         # rent: feeds the non-farm people here first, then the cities, then the state
         rent = theta * produced
         local = np.minimum(rent, need * nonfarm)
@@ -1297,7 +1356,8 @@ class ProductionSystem(System):
         got = np.where(demand > 0, city_imports / np.maximum(demand, 1e-300), 0.0)
         imports = (want * got[:, None]).sum(axis=0) if len(ids) else np.zeros(n)
         state_grain = rent - local - exports  # the tax base
-        # granaries: spoil, fill from the state's grain up to capacity, relieve shortfalls
+        # granaries: spoil, fill from the state's grain up to capacity, relieve shortfalls;
+        # the rest is handed to the polity (soldiers; the remainder is exported)
         stock0 = (
             np.asarray(ctx.state[GRANARY], dtype=np.float64)
             if GRANARY in ctx.state
@@ -1316,7 +1376,7 @@ class ProductionSystem(System):
         stock = stock - drawn
         food = eaten + drawn
         ratio = np.where(demand_food > 0, food / np.maximum(demand_food, 1e-300), 1e9)
-        consumed_by_state = state_grain - stored
+        to_state = state_grain - stored
         k_star = subsistence_population(
             lam,
             ref,
@@ -1363,30 +1423,36 @@ class ProductionSystem(System):
             "city_dwellers": float(dwellers.sum()),
             "farm_share": float(labour.sum()) / max(total_pop, 1e-300),
             "food_per_person": float(food.sum()) / max(total_pop, 1e-300),
-            "harvest_factor": float(produced.sum() / max(y.sum(), 1e-300)),
-            # the food balance (kg): production = eaten + state + stored + spoiled + net export
-            "production": float(produced.sum()),
+            "harvest_factor": float(gross.sum() / max(y_gross.sum(), 1e-300)),
+            # the food balance (kg): production = seed + fodder + losses + food + to the
+            # state + stock change + spoiled + exports - imports
+            "production": float(gross.sum()),
+            "seed": float(seed.sum()),
+            "fodder": float(fodder.sum()),
+            "losses": float(lost.sum()),
+            "net_production": float(produced.sum()),
             "eaten_by_producers": float(((1.0 - theta) * produced).sum()),
             "eaten_nonfarm_local": float(local.sum()),
             "exports": float(exports.sum()),
             "imports": float(imports.sum()),
             "granary_drawn": float(drawn.sum()),
             "food": float(food.sum()),
-            "state_consumption": float(consumed_by_state.sum()),
+            "to_state": float(to_state.sum()),
             "granary_in": float(stored.sum()),
             "granary_spoiled": float(spoiled.sum()),
             "granary_stock": float(stock.sum()),
-            "surplus": float(state_grain.sum()),
+            "state_grain": float(state_grain.sum()),
         }
         for k, name in enumerate(NAMES):
             row[f"output_{name}"] = float(y[k].sum())
+            row[f"gross_{name}"] = float(y_gross[k].sum())
             row[f"labour_{name}"] = float(labour[k].sum())
         ctx.record("production", **row)
         return {
             CARRYING_CAPACITY: Update(k_star, prov),
             FOOD: Update(food, prov),
             FOOD_RATIO: Update(ratio, prov),
-            SURPLUS: Update(state_grain, prov),
+            SURPLUS: Update(to_state, prov),
             GRANARY: stock,
             HARVEST: harvest,
             LIVELIHOODS: live,
