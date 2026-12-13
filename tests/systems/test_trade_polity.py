@@ -2,6 +2,7 @@
 soldiers, war pressure)."""
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -13,11 +14,13 @@ from eranshahr.features.ids import feature_id
 from eranshahr.features.network import NetworkEdge, NetworkLayer, RoadEffect
 from eranshahr.features.partition import PartitionLayer
 from eranshahr.features.spline import Polyline
+from eranshahr.layers import FunctionLayer
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import rectangle_mesh
 from eranshahr.space.routing import RoutingGraph
 from eranshahr.state.polity import Membership, War
 from eranshahr.systems import (
+    PolityParams,
     PolitySystem,
     TradeParams,
     TradeSystem,
@@ -157,6 +160,25 @@ def test_polity_tax_and_military_bookkeeping() -> None:
     assert sum(r["population"] for r in rows.values()) == pytest.approx(pop.sum())
 
 
+def test_rugged_country_yields_less_tax() -> None:
+    """With ``collection_slope`` the surplus of a node with slope ``s`` is taxed at
+    ``1 / (1 + s / s_c)``: a uniform 10% slope with ``s_c = 0.1`` halves the tax."""
+    layer = two_polities()
+    n = MESH.n_nodes
+    surplus = np.full(n, 5000.0)
+    tilt = FunctionLayer("elevation", lambda t, p: 0.1 * p[:, 0])
+    w = make_world(MESH, layers=[tilt], features={"polities": layer})
+    init = {"population": np.full(n, 100.0), "food": surplus * 2, "surplus": surplus}
+
+    def tax(**kw: Any) -> float:
+        sim = run(w, [PolitySystem(PolityParams(**kw))], init)
+        return float(
+            next(r["tax_surplus"] for r in sim.recorder.rows("polity") if r["polity"] == "polity:w")
+        )
+
+    assert tax(collection_slope=0.1) == pytest.approx(0.5 * tax(), rel=1e-6)
+
+
 def test_trade_is_taxed_by_the_polity_holding_the_city() -> None:
     layer = two_polities()
     towns = cities(("a", (20_000.0, 50_000.0), 1e4), ("b", (80_000.0, 50_000.0), 1e4))
@@ -218,7 +240,7 @@ def test_a_war_kills_in_its_own_years_only() -> None:
         "harvest": Harvest(ones, ones, 0 * ones, ones, {}),
     }
     systems = [
-        DemographySystem(DemographyParams(growth_rate=0.0)),
+        DemographySystem(DemographyParams(birth_rate=0.0)),
         PolitySystem(),
         WarSystem(WarParams(wars=(war,))),
     ]

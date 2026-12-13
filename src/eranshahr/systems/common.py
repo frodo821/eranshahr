@@ -13,12 +13,14 @@ from eranshahr.engine.system import SystemContext
 from eranshahr.state.polity import Membership
 
 __all__ = [
-    "CAPACITY_SOURCES",
     "CARRYING_CAPACITY",
     "CITY_REFERENCE",
+    "FAMINE_THRESHOLD",
     "FOOD",
     "FOOD_RATIO",
+    "GRANARY",
     "HARVEST",
+    "LIVELIHOODS",
     "MILITARY_STRENGTH",
     "POLITIES",
     "POPULATION",
@@ -35,16 +37,23 @@ POPULATION: Final = "population"
 """Persons per mesh node, ``(N,)`` (the population density field is ``population /
 mass``)."""
 CARRYING_CAPACITY: Final = "carrying_capacity"
-"""Persons per node the land supports in an average year, ``(N,)``."""
-CAPACITY_SOURCES: Final = "capacity_sources"
-"""The carrying capacity by source (a ``CapacitySources``: rain-fed, irrigated,
-groundwater, pastoral, fish, urban exports and imports, persons per node)."""
+"""The subsistence population ``K*`` per node: the persons whose food per head is the
+need in an average year (a diagnostic of production), ``(N,)``."""
+LIVELIHOODS: Final = "livelihoods"
+"""Production by livelihood (a ``Livelihoods``: land potential, labour, output, wage,
+urban and non-farm persons, the subsistence population, exports and imports)."""
 FOOD: Final = "food"
-"""Grain equivalent produced this year per node, kg/yr, ``(N,)``."""
+"""Grain equivalent eaten this year by the people of each node, kg/yr, ``(N,)``."""
 FOOD_RATIO: Final = "food_ratio"
 """``food / (need * population)`` per node, ``(N,)`` (large where nobody lives)."""
 SURPLUS: Final = "surplus"
-"""``max(0, food - need * population)`` per node, kg/yr, ``(N,)``."""
+"""The state's grain per node (the tax base): the rent not needed to feed the non-farm
+people and the cities, kg/yr, ``(N,)``."""
+GRANARY: Final = "granary"
+"""Grain in store per node (state and temple granaries), kg, ``(N,)``."""
+FAMINE_THRESHOLD: Final = 0.8
+"""The food ratio below which people starve and flee (demography and migration share
+it; a scenario passes one ``Param`` to both)."""
 HARVEST: Final = "harvest"
 """The drivers of this year's harvest (:class:`~eranshahr.systems.production.Harvest`)."""
 MILITARY_STRENGTH: Final = "military_strength"

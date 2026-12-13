@@ -164,7 +164,7 @@ def test_migration_conserves_population_and_follows_room_and_cost() -> None:
     east, middle = gain[X > 80_000.0].sum(), gain[(X > 40_000.0) & (X < 60_000.0)].sum()
     assert east > middle > 0
     (row,) = sim.recorder.rows("migration")
-    rate = 0.5 * (1 - 0.3 / 0.9)
+    rate = 0.5 * (1 - 0.3 / 0.8)  # the shared famine threshold
     assert row["migrants"] == pytest.approx((X < 20_000.0).sum() * 500.0 * (1 - np.exp(-rate)))
 
 

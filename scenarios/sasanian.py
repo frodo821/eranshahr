@@ -34,7 +34,8 @@ states what the engine runs (``eranshahr.engine.build.simulation``; see
   ``roads`` (the Great Khorasan Road, :data:`KHORASAN_ROAD`);
 - effects: ``rivers`` (crossings, boats), ``roads`` and ``irrigation`` (river
   irrigation potential);
-- systems: production, demography (with the Justinianic plague, 541-544), local
+- systems: production, demography (with the Justinianic plague, 541-544, and a
+  :data:`SPIN_UP` of people moving before the vital rates start), local
   exchange, migration, trade (every 5 years), polity and war (the Roman-Persian wars
   :data:`WARS` as war hooks), with the defaults of their parameter classes unless a
   parameter below changes them;
@@ -100,6 +101,7 @@ from eranshahr.systems import (
     WarParams,
     WarSystem,
 )
+from eranshahr.systems.common import FAMINE_THRESHOLD
 from eranshahr.systems.production import FISH_PRODUCTIVITY
 from scenarios.sasanian_cities import CITIES
 
@@ -338,6 +340,11 @@ PLAGUE: Final = MortalityShock(
     detail="first wave 541-544; ~20% dead over four years (assumption, a mid estimate)",
 )
 
+SPIN_UP: Final = 20.0
+"""Years at the start in which people only move (exchange, migration) before births,
+deaths and famine: HYDE's map is not the model's equilibrium, and without the spin-up
+the first year starves the nodes HYDE fills beyond what they feed."""
+
 MESOPOTAMIA: Final = (38.0, 29.0, 48.0, 38.0)
 """(lon0, lat0, lon1, lat1) of the drought region of :class:`Drought`."""
 
@@ -485,11 +492,14 @@ class Baseline(Scenario):
     def system_params(self, p: Params) -> dict[str, Any]:
         """The parameter dataclasses of the systems (a variant changes one with
         ``dataclasses.replace`` on ``super().system_params(p)[name]``)."""
+        famine = FAMINE_THRESHOLD  # one threshold for starving and fleeing
         return {
             "production": ProductionParams(),
-            "demography": DemographyParams(shocks=(PLAGUE,)),
+            "demography": DemographyParams(
+                shocks=(PLAGUE,), famine_threshold=famine, spin_up=SPIN_UP
+            ),
             "local_exchange": LocalExchangeParams(),
-            "migration": MigrationParams(),
+            "migration": MigrationParams(famine_threshold=famine),
             "trade": TradeParams(),
             "polity": PolityParams(),
             "war": WarParams(wars=WARS),

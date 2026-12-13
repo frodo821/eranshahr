@@ -1,111 +1,163 @@
-"""Food production and carrying capacity, by source.
+"""Food production by livelihood: land potential, labour with diminishing returns, the
+allocation of labour, food per person and the subsistence population.
 
-Per mesh node ``i`` (area ``m_i``, its lumped mass) and year the capacity (persons fed
-in an average year) is the sum of what each source feeds, every one a documented model
-with scenario parameters (:class:`ProductionParams`); nothing is fitted per node::
+Per mesh node ``i`` (area ``m_i``, its lumped mass) and year, the people living there
+are city dwellers, rural non-farm and farm labour. A city's people live **in its
+extent** (its area feature, cut onto the nodes as area fractions ``w_ci / A_c``): node
+``i`` has room for ``Ū_i = Σ_c U_c w_ci / A_c`` dwellers (``U_c`` the curated size, a
+prior), and ``L_i = min(P_i, Ū_i)`` of its people live there; a share ``σ_t`` of them
+farm the fields outside the walls (peri-urban farmers), the rest are townsfolk. The
+other ``P - L`` people are rural, a share ``σ_nf`` of them non-farm (crafts, clergy,
+transport); farm labour is ``H = σ_t L + (1 - σ_nf)(P - L)`` (whole households). A
+city is as large as the people at its extent: its size is an outcome of what feeds
+them, not a target that draws people from the countryside.
+Farm labour is shared among the **livelihoods** ``k`` the land and water allow, each
+with a production function in land and labour (Cobb-Douglas, diminishing returns)::
 
-    K = K_rain + K_irr + K_gw + K_past + K_fish - X + I
+    Y_k = Λ_k (H_k / H°_k)^(1 - a_k)       (kg grain equivalent per year)
 
-**Cropland** (``C``, HYDE's cropland fraction held at the land-use year: the cultivated
-land is not an outcome of the run). Net yield (kg grain equivalent per m² of cropland
-per year, after fallow and seed)::
+- ``Λ_k`` the **land potential**: the output of the livelihood's land worked at the
+  reference labour intensity (climate, water and soil set it, as below);
+- ``H°_k`` the **reference labour**: the persons that intensity takes, from the labour
+  days a hectare needs ``ℓ_k`` and the days a person (dependants included) works a
+  year ``D``: ``H°_k = area_k ℓ_k / (10⁴ D)``. ``q_k = Λ_k / H°_k`` is the output per
+  person at the reference intensity (``Y = A Λ^a H^(1-a)`` with ``A = q^(1-a)``);
+- ``a_k`` the land elasticity: more hands raise output by ``(1 - a_k)`` per cent per
+  per cent, so output per person falls as people crowd the land.
 
-    y_rain = y_max * tech * soil * f_T(T) * f_W(P) * κ(P)          rain-fed
-    y_irr  = y_max * tech * soil * f_T(T) * ψ * s                  irrigated
+The livelihoods (``LIVELIHOODS``; ``C`` HYDE's cropland fraction at the land-use year,
+capped by the land fraction ``L``; ``ι`` its irrigated share, raised near rivers by the
+``irrigation`` effect; ``x_s`` the share irrigated from small streams, ``g_w`` from
+groundwater; ``f_T`` the
+temperature trapezoid, ``f_W = clip((P - P_min)/(P_opt - P_min), 0, 1)``; ``tech`` and
+``soil`` multiply every crop)::
 
-- ``f_T``: temperature trapezoid of the mean annual temperature ``T`` (°C): 0 below
-  ``T0``, 1 from ``T1`` to ``T2``, 0 above ``T3``;
-- ``f_W = clip((P - P_min) / (P_opt - P_min), 0, 1)``, ``P`` precipitation (mm/yr);
-- ``κ(P) = 1 + (κ_max - 1) clip((P - P_opt) / (P_wet - P_opt), 0, 1)``: **cropping
-  intensity**. ``y_max`` is the yield of dry farming with half the land in bare fallow
-  each year; where rain allows, land is cropped every year (and wet lowlands grow rice):
-  up to ``κ_max = 2`` crops per fallow cycle at ``P_wet``. This is why the humid Caspian
-  lowlands feed far more people per cropland than the dry-farmed plateau;
-- ``ψ``: irrigated yield over the best rain-fed (dry-farming) yield; ``s`` the
-  irrigation supply (layer ``irrigation_supply``, 1 normal; a drought lowers it).
+    rain      winter cereals, rain-fed:  Λ = y_max f_T f_W            · (1 - ι - x_s - g_w) C m
+    canal     winter cereals, river and canal irrigation:
+                                         Λ = y_max ψ s f_T            · ι C m (1 - δ h)
+    stream    valley floors, terraces and orchards watered from small streams and
+              snowmelt:                  Λ = y_max ψ f_T              · x_s C m (1 - δ h)
+    qanat     winter cereals, qanats and springs:
+                                         Λ = y_max ψ f_T              · g_w C m (1 - δ h)
+    summer    rice and summer crops (warm and watered: summer rain or rivers):
+                                         Λ = y_S f_S(T) · [wet(P) (1 - ι - x_s - g_w) + r_S s ι] C m
+    dates     date-palm groves of the hot irrigated lowlands:
+                                         Λ = y_D h(T) δ (s ι + x_s + g_w) C m
+    pastoral  herds on the land not under crops, all year: H° = the persons the
+              year-round forage carries (below) less those displaced by transhumants,
+              Λ = q_P H°
+    transhumant  herds summering on snow-bound mountain pasture and wintering on
+              lower pasture within reach (below), Λ = q_P H°
+    fish      landed catch: Λ = fish_grain Σ yield area, H° = Λ / q_F
 
-``K_rain = y_rain (1 - ι - g_w) C m / need`` and ``K_irr = y_irr ι C m / need``, with
-``ι`` the irrigated share of the cropland from HYDE (river and canal irrigation,
-raised near rivers by the ``irrigation`` effect) and ``g_w`` the share irrigated from
-groundwater:
+``wet(P) = clip((P - P_opt)/(P_wet - P_opt), 0, 1)`` (summer rain, the Caspian rice
+lowlands), ``f_S`` and ``h`` linear ramps of the mean temperature (``summer_temp``,
+``date_temp``), ``r_S`` the share of river-irrigated land with summer water, ``δ`` the
+share of hot irrigated land under palms, ``s`` the irrigation supply (layer
+``irrigation_supply``, 1 normally; a drought lowers it).
+
+**Small streams and snowmelt.** The large rivers (the river feature, thinned to large
+upland areas) irrigate through ``ι``; the valley floors and piedmonts are watered by
+small streams. Runoff ``Q_i = c(T) max(0, P_i - P_r) m_i L_i`` (m³/yr; ``c`` rises from
+``c_rain`` to ``c_snow`` as the mean temperature falls from ``T_rain`` to ``T_snow``:
+snowmelt-fed mountain streams) is routed down the same receivers as groundwater; what
+reaches a node on a large river joins the river (no double counting with ``ι``). At a
+node with cropland, slope below ``s_max,s`` (terraces) and not on a salt flat, weirs and
+channels divert ``min(η_s (1 - wet(P)) A_i, w (1 - ι) C_i m_i)`` (cereals are irrigated
+where summers are dry; summer-rain land grows rice); ``x_s`` is the diverted share of the
+cropland. A drought lowers the runoff at once.
 
 **Groundwater (qanats, springs, oases).** Precipitation recharges aquifers,
-``R_i = ρ max(0, P_i - P_r) m_i L_i`` (m³/yr, ``L`` the land fraction). Groundwater
-flows down the terrain: each node drains to its steepest-descent mesh neighbour (none
-at a pit or the domain edge), and the water arriving at a node is its recharge plus
-what its upslope neighbours passed on
-(``A_i = R_i + Σ_{j -> i} (A_j - E_j)``, computed in order of descending elevation).
-At a node with cropland, slope below ``s_max`` (alluvial fans and plains, where qanats
-and wells are dug; mountain slopes only recharge), and irrigation worth having
-(``ψ > f_W κ``: irrigated beats rain-fed at full supply) and not on a salt flat, the
-extraction is ``E_i = min(η A_i, w (1 - ι) C_i m_i)``, ``η`` the
-extraction efficiency (the share of the passing groundwater the qanats capture), ``w``
-the irrigation water duty (m/yr); ``g_w = E_i / (w C_i m_i)``. This is mountain-front
-recharge reaching piedmont qanats and the springs of desert oases (Yazd, Kerman,
-Tabas: their water falls on the mountains); it responds to the climate with the
-precipitation (no aquifer storage is modelled: a drought lowers it at once).
-``K_gw = y_irr g_w C m / need`` (with ``s = 1``: rivers do not feed qanats).
+``R_i = ρ max(0, P_i - P_r) m_i L_i`` (m³/yr). Groundwater flows down the terrain: each
+node drains to its steepest-descent mesh neighbour (none at a pit or the domain edge),
+and the water arriving at a node is its recharge plus what its upslope neighbours
+passed on (``A_i = R_i + Σ_{j -> i} (A_j - E_j)``, computed in order of descending
+elevation). At a node with cropland, slope below ``s_max``, irrigation worth having
+(``ψ > f_W``) and not on a salt flat, the extraction is
+``E_i = min(η (1 - wet(P)) A_i, w (1 - ι - x_s) C_i m_i)``; ``g_w = E_i / (w C_i
+m_i)``. No aquifer storage is modelled: a drought lowers it at once.
 
-**Pastoralism.** On the land not under crops, forage is the Miami-model net primary
-production ``NPP = min(3000 (1 - e^{-0.000664 P}), 3000 / (1 + e^{1.315 - 0.119 T}))``
-g m-2 yr-1 dry matter (Lieth 1975), less closed forest (``g`` falls linearly from 1
-at ``P_forest`` to ``g_min`` at ``P_closed``: the Hyrcanian forests; no forest below
-``T_tree``, above the treeline), times the usable share ``a(P)`` (0 at ``P_a0``, 1 at
-``P_a1``: aridity) and nothing on salt flats (``salt``: nodes within ``h_salt`` above
-the sink of an arid closed basin, :func:`salt_flats`; also no groundwater there)::
+**Pastoralism.** Forage is the Miami-model net primary production ``NPP = min(3000 (1 -
+e^{-0.000664 P}), 3000 / (1 + e^{1.315 - 0.119 T}))`` g m-2 yr-1 (Lieth 1975), less
+closed forest (``g`` falls from 1 at ``P_forest`` to ``g_min`` at ``P_closed``; no
+forest below ``T_tree``), times the usable share ``a(P)`` (0 at ``P_a0``, 1 at
+``P_a1``: aridity) and nothing on salt flats (nodes within ``h_salt`` above the sink of
+an arid closed basin, :func:`salt_flats`; no groundwater there either). ``φ_past`` is
+the share of NPP the herds can use year in, year out and ``F_person`` the forage of the
+herd one person lives from: the forage of a node carries ``S_i = forage φ_past /
+F_person`` persons.
 
-    K_past = max(L - C, 0) m * NPP * g(P, T) * a(P) * (1 - salt) * φ_past / F_person
-
-``φ_past`` the share of NPP turned into herders' food through livestock (above-ground
-share × proper use × offtake) and ``F_person`` the forage one pastoralist's herd eats
-(about 4 tropical livestock units of 2.3 t DM/yr each). Defaults give 0.5-3 persons/km²
-in desert to steppe, the order of nomad densities.
+**Transhumance (yaylaq / qishlaq).** A share ``u(T)`` of the forage (1 below ``T_s0``,
+0 above ``T_s1`` mean annual temperature) is snow-bound in winter and carries herds
+only in summer (``S_alp = u S``); the rest carries resident herds (``S_low = (1 - u)
+S``). Summer nodes form ranges by mesh adjacency; every node within the route cost
+``R_t`` of a range (cheapest path on the routing graph) can winter its herds
+(:func:`summer_ranges`). A range ``g`` keeps ``x_g = 2 min(S_g, ω W_g)`` transhumant
+persons (half a year on each pasture; ``S_g`` its summer forage persons, ``W_g`` the
+resident forage persons of its winter pastures, ``ω`` the share herds may take): a
+mountain pasture adds people only if there is winter pasture for them, and the
+transhumants displace ``x_g / 2`` residents of the winter pastures. The population of a
+node is the **seasonal average**: a transhumant household counts half at its summer
+nodes (by their forage) and half at its winter nodes (by the forage it takes)
+(:func:`transhumance`). Mountain mixed economies (terraces and orchards with
+transhumance) are the livelihoods of a node together, the allocation below sharing its
+labour among them.
 
 **Fishing.** Open water within ``r_fish`` of a landing (the nearest node at least half
-land) yields fish landed there: ``y_fish`` (kg/m²/yr) on the shelf (depth up to
-``d_shelf``), ``deep_ratio`` of that beyond, times the layer ``fish_productivity``
-(1 if absent: a scenario sets 0 for hypersaline Urmia). Rivers yield ``y_river`` per
-m² of channel (width × length of the river layer, landed at the nearest node). Fish is
-converted to grain equivalent by ``fish_grain`` (energy of fresh fish / grain)::
+land) yields fish landed there: ``y_fish`` on the shelf (depth up to ``d_shelf``),
+``deep_ratio`` of that beyond, times the layer ``fish_productivity``; rivers yield
+``y_river`` per m² of channel.
 
-    K_fish = fish_grain * Σ yield * area / need
+**Allocation of labour.** ``H`` is shared so that the marginal products
+``MP_k = (1 - a_k) Y_k / H_k = (1 - a_k) q_k (H°_k / H_k)^a_k`` are equal (the
+output-maximising allocation, as households move to the better-paying livelihood): for a
+common ``w``, ``H_k(w) = H°_k ((1 - a_k) q_k / w)^(1/a_k)``, and ``Σ_k H_k(w) = H`` is
+solved by bisection on ``log w`` (:func:`allocate`). ``w`` is the marginal product of
+labour, a wage. A scenario may fix the shares instead (``labour_shares``).
 
-**Urban provisioning** (``cities`` feature layer present; the cities' ``population``
-property is their urban population ``U_c``, needing food grown elsewhere). A share
-``τ`` (rents, taxes, the market) of each node's food production (rain-fed, irrigated,
-groundwater, pastoral, fish) is available to cities, reaching city ``c`` with the
-accessibility ``a_ic = exp(-c_ic / λ_g)`` (``c_ic`` the cheapest route cost from the
-node to the city on the routing graph: roads, rivers downstream, the sea) split among
-cities by their pull ``U_c a_ic``::
+**Food.** This year's output is ``ε Y`` (``ε`` the harvest factor: lognormal, mean 1,
+log-sd ``σ_h``, shared by the nodes of a climate cell). A share ``θ`` is taken as rent
+and tax (``R_i = θ ε Y_i``); the producers keep the rest. The rent first feeds the
+non-farm people where it is raised (``R_loc = min(R, need N)``, ``N`` the townsfolk
+and rural non-farm); the townsfolk it cannot feed there are each city's demand, met
+from the rest of the rent around it, reaching city ``c`` with the accessibility ``a_ic
+= exp(-c_ic / λ_g)`` (``c_ic`` the cheapest route cost) split by the pull ``D_c a_ic``::
 
-    o_ic = τ K_i a_ic * U_c a_ic / Σ_c' U_c' a_ic'
-    I_c  = min(U_c, Σ_i o_ic)            imports of city c (persons fed)
-    X_i  = Σ_c o_ic I_c / Σ_j o_jc       exports of node i
+    o_ic = R'_i a_ic D_c a_ic / Σ_c' D_c' a_ic',   I_c = min(D_c, Σ_i o_ic)
 
-so total capacity is conserved, and a broken route (a war, a blocked river, a moved
-road) raises ``c_ic``, cuts the city's imports and starves it.
+and the exports ``X_i`` are the offers scaled to what was taken. What is left, ``G = R
+- R_loc - X``, is the **state's grain** (the polities' tax base: soldiers, court,
+elites): it first fills the node's **granary** up to ``κ need P`` (stock ``S``, losing
+``δ_g S`` a year), and the rest is eaten by the state's people. When food falls below
+``φ_r need P`` the granary is opened, up to that level (famine relief). Food is ``F =
+(1 - θ) ε Y + R_loc + I + drawn``, the food ratio ``φ = F / (need P)``. No kg is made or
+lost: ``ε Y = F + state + ΔS + spoiled + X - I`` (``X = I`` in total). A broken or dearer
+route cuts a city's imports and starves it.
 
-**This year's food.** The harvest varies around ``K`` by a factor ``ε`` (lognormal,
-mean 1, log-sd ``σ_h``) per climate cell; farming needs hands::
+**Subsistence population** (the carrying capacity, a diagnostic): the population ``K*``
+at which food per person is exactly ``need`` in an average year (``ε = 1``), with this
+year's town room and imports and the labour allocated as above (or the fixed labour
+shares, if given): ``(1 - θ) Y(H) + min(θ Y(H), need (P - H)) + I = need P`` with ``P``
+the people of labour ``H``. Townsfolk at a node count only up to its room, so land
+potential where extra people would not farm is not counted; a node with no land feeds
+only what it imports (``K* = I / need``). Bisection in the wage (equal marginal
+products) or in ``H`` (fixed shares).
 
-    F = need * [ε (K - I) min(1, P_pop / (ℓ (K - I))) + ε_I I]
-
-``ε_I`` the export-weighted harvest factor of a city's suppliers; ``food_ratio = F /
-(need P_pop)``, ``surplus = max(0, F - need P_pop)``.
-
-Outputs (state): ``carrying_capacity``, ``food``, ``food_ratio``, ``surplus`` (nodal,
-with the assumption sources of the layers behind them), ``capacity_sources`` (a
-:class:`CapacitySources`: the terms above per node) and ``harvest`` (a
-:class:`Harvest`, for explaining famines); table ``production`` (totals by source) and
-``provisioning`` (per city: demand, imports, mean supply cost). Defaults: see
-:class:`ProductionParams` and ``docs/p4-engine.md`` §2.1.
+Outputs (state): ``carrying_capacity`` (``K*``), ``food``, ``food_ratio``, ``surplus``
+(nodal, with the assumption sources of the layers behind them), ``livelihoods`` (a
+:class:`Livelihoods`) and ``harvest`` (a :class:`Harvest`, for explaining famines);
+``granary`` (the stock, kg); tables ``production`` (totals: output and labour by
+livelihood, farm share, the food balance, capacity) and ``provisioning`` (per city).
+Defaults and sources: :class:`ProductionParams` and ``docs/p4-engine.md`` §3.1.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import scipy.sparse
@@ -130,11 +182,13 @@ from eranshahr.layers.names import (
 )
 from eranshahr.state.variables import NodalProvenance, with_assumptions_of
 from eranshahr.systems.common import (
-    CAPACITY_SOURCES,
     CARRYING_CAPACITY,
+    FAMINE_THRESHOLD,
     FOOD,
     FOOD_RATIO,
+    GRANARY,
     HARVEST,
+    LIVELIHOODS,
     POLITIES,
     POPULATION,
     SURPLUS,
@@ -144,16 +198,23 @@ from eranshahr.systems.common import (
 
 __all__ = [
     "FISH_PRODUCTIVITY",
-    "SOURCES",
-    "CapacitySources",
+    "LIVELIHOODS",
     "Harvest",
+    "Livelihoods",
     "ProductionParams",
     "ProductionSystem",
+    "allocate",
     "closed_basins",
-    "cropping_intensity",
+    "downslope",
     "groundwater_extraction",
     "miami_npp",
+    "output",
+    "people_of_labour",
+    "ramp",
     "salt_flats",
+    "subsistence_population",
+    "summer_ranges",
+    "transhumance",
     "trapezoid",
     "water_factor",
 ]
@@ -161,29 +222,72 @@ __all__ = [
 FISH_PRODUCTIVITY = "fish_productivity"
 """Optional layer: fish yield of open water relative to the default (1)."""
 
-SOURCES = ("rainfed", "irrigated", "groundwater", "pastoral", "fish", "exports", "imports")
-"""The terms of :class:`CapacitySources`, in the order of the module docstring."""
+NAMES: Final = (
+    "rain",
+    "canal",
+    "stream",
+    "qanat",
+    "summer",
+    "dates",
+    "pastoral",
+    "transhumant",
+    "fish",
+)
+"""The livelihoods, in the order of the module docstring."""
 
 
 @dataclass(frozen=True)
 class ProductionParams:
-    """Parameters of :class:`ProductionSystem` (see the module docstring)."""
+    """Parameters of :class:`ProductionSystem` (see the module docstring; sources and
+    ranges in ``docs/p4-engine.md`` §3.1)."""
 
-    yield_max: Param = 0.015
-    """``y_max``: net dry-farming yield in optimal conditions, kg m-2 yr-1 (200 kg/ha/yr:
-    ~500-600 kg/ha gross, half the land fallow each year, a fifth kept as seed)."""
-    irrigated_ratio: Param = 1.6
-    """``ψ``: irrigated yield over the best dry-farming yield."""
+    # crops
+    yield_max: Param = 0.02
+    """``y_max`` (kg m-2 yr-1 of cropland): net dry-farming yield in optimal conditions
+    (500-600 kg/ha gross, half the land fallow each year, a fifth kept as seed)."""
+    irrigated_ratio: Param = 2.0
+    """``ψ``: irrigated over the best dry-farming yield (no fallow failure, higher seed
+    returns)."""
+    summer_yield: Param = 0.04
+    """``y_S`` (kg m-2 yr-1): net yield of rice and summer crops (paddy 1.5-2 t/ha)."""
+    summer_temp: tuple[float, float] = (10.0, 16.0)
+    """``f_S``: 0 below the first, 1 above the second mean temperature (°C)."""
+    summer_irrigated: Param = 0.2
+    """``r_S``: share of river-irrigated land with summer water."""
+    date_yield: Param = 0.25
+    """``y_D`` (kg grain-eq m-2 yr-1): dates (5 t/ha fresh, 0.8 grain-eq per kg,
+    allowing for young palms)."""
+    date_temp: tuple[float, float] = (21.0, 24.0)
+    """``h``: the date climate (mean temperature, °C)."""
+    date_share: Param = 0.1
+    """``δ``: share of hot irrigated land under palms."""
     need: Param = 250.0
     """Grain equivalent a person needs per year (kg)."""
     precip_min: Param = 150.0
     precip_opt: Param = 550.0
     precip_wet: Param = 1000.0
-    """``P_wet``: precipitation (mm/yr) of full cropping intensity."""
-    intensity_max: Param = 2.0
-    """``κ_max``: crops per dry-farming fallow cycle where rain is ample."""
+    """``P_wet``: precipitation (mm/yr) with ample summer rain."""
     temp: tuple[float, float, float, float] = (0.0, 8.0, 26.0, 33.0)
-    """``(T0, T1, T2, T3)`` of the temperature trapezoid (°C)."""
+    """``(T0, T1, T2, T3)`` of the temperature trapezoid of winter cereals (°C)."""
+    # labour
+    work_days: Param = 100.0
+    """``D``: days a person (dependants included) works the land a year (~0.4 workers
+    per person, 250 days)."""
+    labour_days: tuple[float, ...] = (40.0, 90.0, 120.0, 100.0, 200.0, 150.0)
+    """``ℓ_k`` (days per hectare a year) of the crops: rain, canal, stream, qanat,
+    summer, dates."""
+    elasticity: tuple[float, ...] = (0.7, 0.6, 0.6, 0.6, 0.5, 0.85, 0.85, 0.85, 0.8)
+    """``a_k``, the land elasticity of each livelihood (``NAMES`` order): tree crops
+    (dates) and herds yield what the trees and the forage give, whatever the hands."""
+    pastoral_output: Param = 400.0
+    """``q_P`` (kg grain-eq per person a year) of a household with the reference herd."""
+    fish_output: Param = 500.0
+    """``q_F`` (kg grain-eq per person a year) of a fishing household."""
+    rural_nonfarm: Param = 0.1
+    """``σ_nf``: share of the rural population not working the land or herds."""
+    labour_shares: tuple[float, ...] | None = None
+    """Fixed shares of farm labour per livelihood (``NAMES`` order, renormalised over
+    the livelihoods a node has); ``None``: equal marginal products."""
     # groundwater
     recharge_coefficient: Param = 0.1
     """``ρ``: share of precipitation above ``P_r`` recharging aquifers."""
@@ -195,25 +299,44 @@ class ProductionParams:
     """``w`` (m/yr): irrigation water per m² of irrigated cropland (8,000 m³/ha)."""
     qanat_max_slope: Param = 0.05
     """``s_max`` (m/m): steepest node slope where qanats are dug."""
+    # small streams and snowmelt (surface water not in the large rivers)
+    runoff_coefficient: tuple[float, float] = (0.03, 0.3)
+    """``(c_rain, c_snow)``: share of precipitation above ``P_r`` running off in
+    streams that flow long enough to irrigate, in a rain climate (most rain runoff in
+    dry lands comes in flash floods down ephemeral wadis) and where snowmelt feeds
+    perennial streams."""
+    snow_temp: tuple[float, float] = (4.0, 12.0)
+    """``(T_snow, T_rain)`` (°C mean annual): snowmelt-dominated below the first, rain
+    above the second (the runoff coefficient is interpolated)."""
+    stream_efficiency: Param = 0.3
+    """``η_s``: share of the passing stream water weirs and channels divert."""
+    stream_max_slope: Param = 0.15
+    """``s_max,s`` (m/m): steepest node slope irrigated from streams (terraces)."""
+    # transhumance (yaylaq / qishlaq)
+    winter_temp: tuple[float, float] = (5.0, 10.0)
+    """``(T_s0, T_s1)`` (°C mean annual): the share of the forage usable only in summer
+    (snow-bound in winter) falls from 1 at the first to 0 at the second."""
+    transhumance_range: Param = 200_000.0
+    """``R_t`` (route cost, metre-equivalents): farthest winter pasture from a summer
+    pasture."""
+    winter_share: Param = 0.5
+    """``ω``: share of a winter pasture's forage the transhumant herds may use."""
     # pastoralism
-    pastoral_offtake: Param = 0.025
-    """``φ_past``: share of NPP becoming herders' food."""
+    pastoral_offtake: Param = 0.015
+    """``φ_past``: share of NPP the herds use year in, year out."""
     forage_per_person: Param = 10_000.0
-    """``F_person`` (kg DM/yr)."""
+    """``F_person`` (kg DM/yr): forage of the herd a person lives from (~4 TLU)."""
     forest_precip: tuple[float, float] = (600.0, 1000.0)
     """``(P_forest, P_closed)`` (mm/yr)."""
     forest_grazing: Param = 0.3
     """``g_min``: grazing under closed forest relative to open land."""
     forest_temp: tuple[float, float] = (4.0, 8.0)
-    """``(T_tree, T_forest)`` (°C): no closed forest below ``T_tree`` (above the treeline:
-    alpine summer pastures), full forest effect from ``T_forest``."""
+    """``(T_tree, T_forest)`` (°C): no closed forest below ``T_tree``."""
     pastoral_precip: tuple[float, float] = (50.0, 200.0)
-    """``(P_a0, P_a1)`` (mm/yr): the usable share of the forage rises from 0 to 1 between
-    them (aridity: below ~200 mm grazing is ephemeral and tied to scarce wells)."""
+    """``(P_a0, P_a1)`` (mm/yr): the usable share of the forage rises from 0 to 1."""
     # salt flats (playas and kavirs)
     salt_relief: Param = 50.0
-    """``h_salt`` (m): nodes this close above the terminal sink of an arid closed basin
-    are salt flats (no pasture, saline groundwater)."""
+    """``h_salt`` (m)."""
     salt_precip: Param = 200.0
     """``P_salt`` (mm/yr): a closed basin is arid if its sink gets less."""
     salt_basin: Param = 2.0e9
@@ -233,14 +356,25 @@ class ProductionParams:
     rivers: str = "rivers"
     # urban provisioning
     cities: str = "cities"
-    """The city feature layer (no provisioning if absent)."""
-    marketed_share: Param = 0.2
-    """``τ``."""
+    """The city feature layer (no urban population nor provisioning if absent)."""
+    town_farmers: Param = 0.2
+    """``σ_pu``: share of a city's people who farm the land outside the walls
+    (peri-urban farmers living in the city)."""
+    rent_share: Param = 0.45
+    """``θ``: share of the harvest taken from the producers as rent and tax (landlords,
+    temples, the state). It feeds the non-farm people (rural non-farm, townsfolk); what
+    is left is the state's and the elites' (the tax base: army, court, retinues, horses,
+    and the granaries)."""
+    granary_size: Param = 0.25
+    """``κ``: granary capacity in years of the node's need."""
+    granary_spoilage: Param = 0.1
+    """``δ_g``: share of the granary stock lost each year (pests, damp)."""
+    relief_threshold: Param = FAMINE_THRESHOLD
+    """``φ_r``: granaries are opened when food per person falls below this share of the
+    need (famine relief), and only up to it."""
     supply_scale: Param = 150_000.0
     """``λ_g`` (route cost, metre-equivalents)."""
     # the year's harvest
-    labour_share: Param = 0.25
-    """``ℓ``."""
     harvest_sd: Param = 0.15
     """``σ_h``: log-sd of the yearly harvest factor."""
     harvest_cell: Param = 200_000.0
@@ -262,35 +396,267 @@ class Harvest:
     harvest_factor: NDArray[np.float64]
     samples: Mapping[str, Sample] = field(default_factory=dict)
     groundwater_share: NDArray[np.float64] | None = None
+    stream_share: NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True, eq=False)
-class CapacitySources:
-    """The capacity terms (persons per node) of the module docstring: ``rainfed``,
-    ``irrigated``, ``groundwater``, ``pastoral``, ``fish``, ``exports`` (>= 0, taken
-    away) and ``imports`` (>= 0, at city nodes); ``city_imports`` per city id."""
+class Livelihoods:
+    """Livelihoods at every node (``(K, N)`` arrays, ``K = len(names)``): land potential
+    ``potential`` (``Λ``, kg/yr), reference labour ``reference`` (``H°``, persons),
+    ``alpha`` (``(K,)``), ``labour`` (``H_k``, persons) and average-year ``output``
+    (``Y_k``, kg/yr); per node the marginal product ``wage`` (kg per person a year),
+    ``urban`` and rural ``nonfarm`` persons, the subsistence population ``capacity``
+    (``K*``), ``exports`` and ``imports`` (kg/yr); ``city_imports`` (kg/yr) per city."""
 
-    rainfed: NDArray[np.float64]
-    irrigated: NDArray[np.float64]
-    groundwater: NDArray[np.float64]
-    pastoral: NDArray[np.float64]
-    fish: NDArray[np.float64]
+    names: tuple[str, ...]
+    potential: NDArray[np.float64]
+    reference: NDArray[np.float64]
+    alpha: NDArray[np.float64]
+    labour: NDArray[np.float64]
+    output: NDArray[np.float64]
+    wage: NDArray[np.float64]
+    urban: NDArray[np.float64]
+    nonfarm: NDArray[np.float64]
+    capacity: NDArray[np.float64]
     exports: NDArray[np.float64]
     imports: NDArray[np.float64]
     city_imports: Mapping[Any, float] = field(default_factory=dict)
 
-    @property
-    def local(self) -> NDArray[np.float64]:
-        """What the node's own land and water feed."""
-        out: NDArray[np.float64] = (
-            self.rainfed + self.irrigated + self.groundwater + self.pastoral + self.fish
-        )
+    def index(self, name: str) -> int:
+        return self.names.index(name)
+
+    def __getitem__(self, name: str) -> NDArray[np.float64]:
+        """Average-year output (kg/yr) of the livelihood ``name``."""
+        out: NDArray[np.float64] = self.output[self.index(name)]
         return out
 
     @property
-    def total(self) -> NDArray[np.float64]:
-        out: NDArray[np.float64] = self.local - self.exports + self.imports
+    def farm(self) -> NDArray[np.float64]:
+        """Farm (and herding, fishing) labour per node, persons."""
+        out: NDArray[np.float64] = self.labour.sum(axis=0)
         return out
+
+    def capacity_by(self) -> dict[str, NDArray[np.float64]]:
+        """``K*`` split by livelihood in proportion to this year's output (persons):
+        what each livelihood feeds of the subsistence population."""
+        tot = self.output.sum(axis=0)
+        share = np.where(tot > 0, self.output / np.where(tot > 0, tot, 1.0), 0.0)
+        return {n: self.capacity * share[k] for k, n in enumerate(self.names)}
+
+
+def ramp(x: NDArray[np.float64], lo: float, hi: float) -> NDArray[np.float64]:
+    """0 below ``lo``, linear to 1 at ``hi``."""
+    out: NDArray[np.float64] = np.clip((x - lo) / max(hi - lo, 1e-12), 0.0, 1.0)
+    return out
+
+
+def output(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: NDArray[np.float64],
+    labour: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """``Y = Λ (H / H°)^(1 - a)`` elementwise (``alpha`` broadcast along the first axis
+    of ``(K, N)`` arrays); 0 without land or labour."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    h = np.asarray(labour, dtype=np.float64)
+    a = np.asarray(alpha, dtype=np.float64)
+    if a.ndim == 1 and lam.ndim == 2:
+        a = a[:, None]
+    ok = (lam > 0) & (ref > 0) & (h > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        y = lam * np.power(np.where(ok, h / np.where(ok, ref, 1.0), 1.0), 1.0 - a)
+    out: NDArray[np.float64] = np.where(ok, y, 0.0)
+    return out
+
+
+@dataclass(frozen=True, eq=False)
+class _Pairs:
+    """The (livelihood, node) pairs with land and reference labour, flattened."""
+
+    k: NDArray[np.intp]
+    node: NDArray[np.intp]
+    n: int
+    log_ref: NDArray[np.float64]
+    log_lam: NDArray[np.float64]
+    log_c: NDArray[np.float64]
+    alpha: NDArray[np.float64]
+
+    @classmethod
+    def of(cls, potential: Any, reference: Any, alpha: Any) -> _Pairs:
+        lam = np.asarray(potential, dtype=np.float64)
+        ref = np.asarray(reference, dtype=np.float64)
+        k, node = np.nonzero((lam > 0) & (ref > 0))
+        a = np.asarray(alpha, dtype=np.float64)[k]
+        lam_p, ref_p = lam[k, node], ref[k, node]
+        return cls(
+            k.astype(np.intp),
+            node.astype(np.intp),
+            lam.shape[1],
+            np.log(ref_p),
+            np.log(lam_p),
+            np.log((1.0 - a) * lam_p / ref_p),
+            a,
+        )
+
+    def at(self, log_w: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Labour ``H_k(w) = H°_k (c_k / w)^(1/a_k)`` and output per pair at the node
+        wages ``exp(log_w)``."""
+        lr = np.minimum((self.log_c - log_w[self.node]) / self.alpha, 700.0)
+        h = np.exp(np.minimum(self.log_ref + lr, 700.0))
+        y = np.exp(np.minimum(self.log_lam + (1.0 - self.alpha) * lr, 700.0))
+        return h, y
+
+    def per_node(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        out: NDArray[np.float64] = np.bincount(self.node, weights=values, minlength=self.n)
+        return out
+
+    def unflatten(self, values: NDArray[np.float64], shape: tuple[int, int]) -> NDArray[np.float64]:
+        out = np.zeros(shape)
+        out[self.k, self.node] = values
+        return out
+
+
+def allocate(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    labour: NDArray[np.float64],
+    shares: Any = None,
+    iterations: int = 50,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Share ``labour`` (``(N,)``) among the livelihoods (``(K, N)`` potentials and
+    reference labour, ``(K,)`` elasticities) so that their marginal products are equal
+    (module docstring); returns the labour ``(K, N)`` and the common marginal product
+    ``w`` (``(N,)``; 0 where there is no labour or no livelihood). With ``shares``
+    (``(K,)``) the labour is split in those proportions over the livelihoods a node has
+    and ``w`` is the labour-weighted marginal product."""
+    lam = np.asarray(potential, dtype=np.float64)
+    shape = lam.shape
+    a_k = np.asarray(alpha, dtype=np.float64)
+    h_tot = np.asarray(labour, dtype=np.float64)
+    pairs = _Pairs.of(potential, reference, alpha)
+    has = pairs.per_node(np.ones(len(pairs.k))) > 0
+    run = (h_tot > 0) & has
+    if not run.any():
+        return np.zeros(shape), np.zeros(shape[1])
+    if shares is not None:
+        s = np.asarray(shares, dtype=np.float64)[pairs.k]
+        tot = pairs.per_node(s)
+        h_p = np.where(tot[pairs.node] > 0, s / np.maximum(tot[pairs.node], 1e-300), 0.0)
+        h_p = h_p * h_tot[pairs.node]
+        out = pairs.unflatten(h_p, shape)
+        y = output(potential, reference, a_k, out)
+        mp = np.where(out > 0, (1.0 - a_k[:, None]) * y / np.where(out > 0, out, 1.0), 0.0)
+        w = np.where(h_tot > 0, (mp * out).sum(axis=0) / np.where(h_tot > 0, h_tot, 1.0), 0.0)
+        return out, w
+    log_h = np.log(np.where(run, h_tot, 1.0))[pairs.node]
+    kk = float(shape[0])
+    hi = np.full(pairs.n, -np.inf)
+    lo = np.full(pairs.n, np.inf)
+    np.maximum.at(hi, pairs.node, pairs.log_c + pairs.alpha * (pairs.log_ref - log_h + np.log(kk)))
+    np.minimum.at(lo, pairs.node, pairs.log_c + pairs.alpha * (pairs.log_ref - log_h))
+    hi = np.where(run, hi, 0.0)
+    lo = np.where(run, lo, 0.0)
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        h, _ = pairs.at(mid)
+        more = pairs.per_node(h) > h_tot  # too much labour demanded: the wage must rise
+        lo = np.where(more, mid, lo)
+        hi = np.where(more, hi, mid)
+    mid = 0.5 * (lo + hi)
+    h, _ = pairs.at(mid)
+    tot = pairs.per_node(h)
+    scale = np.where(run & (tot > 0), h_tot / np.where(tot > 0, tot, 1.0), 0.0)
+    return pairs.unflatten(h * scale[pairs.node], shape), np.where(run, np.exp(mid), 0.0)
+
+
+def people_of_labour(
+    labour: NDArray[np.float64], nonfarm: float, town: Any = 0.0, town_farmers: float = 1.0
+) -> NDArray[np.float64]:
+    """The population ``P`` whose farm labour is ``labour``: at a node with room for
+    ``town`` city dwellers (``Ū``), of whom a share ``town_farmers`` farm, and a rural
+    non-farm share ``nonfarm`` of the others, ``H = σ_pu min(P, Ū) + (1 - σ_nf)(P -
+    min(P, Ū))``, inverted (module docstring)."""
+    h = np.asarray(labour, dtype=np.float64)
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), h.shape)
+    switch = town_farmers * u
+    with np.errstate(divide="ignore", invalid="ignore"):
+        inside = np.where(town_farmers > 0, h / max(town_farmers, 1e-300), np.inf)
+    out: NDArray[np.float64] = np.where(h < switch, inside, u + (h - switch) / (1.0 - nonfarm))
+    return out
+
+
+def subsistence_population(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    need: float,
+    imports: Any = 0.0,
+    *,
+    rent_share: float = 0.0,
+    nonfarm: float = 0.0,
+    town: Any = 0.0,
+    town_farmers: float = 1.0,
+    shares: Any = None,
+    iterations: int = 60,
+) -> NDArray[np.float64]:
+    """``K*``: the population whose food per person is ``need`` in an average year
+    (module docstring): farm labour ``H`` allocated by equal marginal products (or the
+    fixed ``shares``), ``P = people_of_labour(H)``, the producers keep ``(1 - θ) Y``,
+    the rent ``θ Y`` feeds the non-farm people ``P - H`` up to their need and the
+    ``imports`` (kg/yr) feed the townsfolk: ``(1 - θ) Y + min(θ Y, need (P - H)) + I =
+    need P``. Food falls short of need for every ``H`` beyond the root and exceeds it
+    before (the root is unique for a concave output), so the root is found by bisection
+    on a parameter that grows with ``H`` (``-log w`` for equal marginal products,
+    ``log H`` for fixed shares)."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    a_k = np.asarray(alpha, dtype=np.float64)
+    n = lam.shape[1]
+    imp = np.broadcast_to(np.asarray(imports, dtype=np.float64), (n,))
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
+    pairs = _Pairs.of(lam, ref, a_k)
+    has = pairs.per_node(np.ones(len(pairs.k))) > 0
+    if shares is not None:
+        s_p = np.asarray(shares, dtype=np.float64)[pairs.k]
+        tot = pairs.per_node(s_p)
+        s_p = np.where(tot[pairs.node] > 0, s_p / np.maximum(tot[pairs.node], 1e-300), 0.0)
+
+        def at(t: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+            h_tot = np.exp(t)
+            h_p = s_p * h_tot[pairs.node]
+            with np.errstate(divide="ignore"):
+                lr = np.where(h_p > 0, np.log(np.maximum(h_p, 1e-300)) - pairs.log_ref, -np.inf)
+            y_p = np.exp(np.minimum(pairs.log_lam + (1.0 - pairs.alpha) * lr, 700.0))
+            return h_tot, pairs.per_node(y_p)
+
+        lo, hi = np.full(n, -30.0), np.full(n, 40.0)
+    else:
+
+        def at(t: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+            h_p, y_p = pairs.at(-t)
+            return pairs.per_node(h_p), pairs.per_node(y_p)
+
+        mid0 = np.log(max(need, 1e-300))
+        lo, hi = np.full(n, -mid0 - 40.0), np.full(n, -mid0 + 40.0)
+
+    def gap(t: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        h, y = at(t)
+        pop = people_of_labour(h, nonfarm, u, town_farmers)
+        fed = (1.0 - rent_share) * y + np.minimum(rent_share * y, need * (pop - h)) + imp
+        return fed - need * pop, pop
+
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        g, _ = gap(mid)
+        ok = g >= 0  # still fed: more people fit
+        lo = np.where(ok, mid, lo)
+        hi = np.where(ok, hi, mid)
+    _, pop = gap(lo)
+    out: NDArray[np.float64] = np.where(has, pop, imp / max(need, 1e-300))
+    return out
 
 
 def trapezoid(
@@ -305,16 +671,6 @@ def trapezoid(
 
 def water_factor(p: NDArray[np.float64], p_min: float, p_opt: float) -> NDArray[np.float64]:
     out: NDArray[np.float64] = np.clip((p - p_min) / max(p_opt - p_min, 1e-12), 0.0, 1.0)
-    return out
-
-
-def cropping_intensity(
-    p: NDArray[np.float64], p_opt: float, p_wet: float, k_max: float
-) -> NDArray[np.float64]:
-    """``κ(P)``: 1 up to ``p_opt``, linear to ``k_max`` at ``p_wet``."""
-    out: NDArray[np.float64] = 1.0 + (k_max - 1.0) * np.clip(
-        (p - p_opt) / max(p_wet - p_opt, 1e-12), 0.0, 1.0
-    )
     return out
 
 
@@ -413,22 +769,94 @@ def groundwater_extraction(
     return np.array(arr), np.array(tk)
 
 
+def summer_ranges(
+    edges: NDArray[np.intp], summer: NDArray[np.bool_], graph: Any, reach: float
+) -> NDArray[np.intp]:
+    """The summer range each node belongs to (``-1``: none): the summer nodes (mask
+    ``summer``) form ranges by mesh adjacency (``edges``, ``(E, 2)``); every other node
+    joins the range of its cheapest summer node on ``graph`` (a CSR matrix of route costs
+    whose first ``len(summer)`` vertices are the mesh nodes) if within ``reach``."""
+    n = len(summer)
+    out = np.full(n, -1, dtype=np.intp)
+    idx = np.flatnonzero(summer)
+    if not len(idx):
+        return out
+    e = np.asarray(edges, dtype=np.intp)
+    both = summer[e[:, 0]] & summer[e[:, 1]]
+    adj = scipy.sparse.coo_matrix(
+        (np.ones(int(both.sum())), (e[both, 0], e[both, 1])), shape=(n, n)
+    ).tocsr()
+    _, comp = scipy.sparse.csgraph.connected_components(adj, directed=False)
+    dist, _, src = scipy.sparse.csgraph.dijkstra(
+        graph, directed=True, indices=idx, limit=reach, min_only=True, return_predecessors=True
+    )
+    dist, src = np.asarray(dist)[:n], np.asarray(src)[:n]
+    ok = np.isfinite(dist) & (src >= 0)
+    out[ok] = comp[src[ok]]
+    out[idx] = comp[idx]
+    return out
+
+
+def transhumance(
+    alpine: NDArray[np.float64],
+    lowland: NDArray[np.float64],
+    ranges: NDArray[np.intp],
+    winter_share: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Transhumant herders per node and the resident herders they displace (persons,
+    module docstring). ``alpine``: persons the summer-only forage of a node would carry
+    year-round; ``lowland``: persons its year-round forage carries; ``ranges``: from
+    :func:`summer_ranges`. Per range ``g`` the herds number ``x_g = 2 min(S_g, ω W_g)``
+    (half a year on each pasture); a transhumant household counts half at the summer
+    nodes (by their forage) and half at the winter nodes (by the forage it uses)."""
+    a = np.asarray(alpine, dtype=np.float64)
+    low = np.asarray(lowland, dtype=np.float64)
+    n = len(a)
+    ok = ranges >= 0
+    if not ok.any():
+        return np.zeros(n), np.zeros(n)
+    g = np.where(ok, ranges, 0)
+    m = int(g.max()) + 1
+    s_g = np.bincount(g[ok], weights=a[ok], minlength=m)
+    w_g = np.bincount(g[ok], weights=low[ok], minlength=m)
+    half = np.minimum(s_g, winter_share * w_g)  # x_g / 2
+    summer_part = np.where(s_g > 0, half / np.maximum(s_g, 1e-300), 0.0)
+    winter_part = np.where(w_g > 0, half / np.maximum(w_g, 1e-300), 0.0)
+    used = np.where(ok, winter_part[g] * low, 0.0)
+    herders = np.where(ok, summer_part[g] * a, 0.0) + used
+    return herders, used
+
+
 class ProductionSystem(System):
-    """Production and carrying capacity by source (see the module docstring)."""
+    """Production by livelihood, food and the subsistence population (see the module
+    docstring)."""
 
     def __init__(self, params: ProductionParams | None = None, *, name: str = "production"):
         self.params = params or ProductionParams()
         self.name = name
         self.lagged = (POPULATION,)
-        self.outputs = (CARRYING_CAPACITY, FOOD, FOOD_RATIO, SURPLUS, HARVEST, CAPACITY_SOURCES)
+        self.outputs = (
+            CARRYING_CAPACITY,
+            FOOD,
+            FOOD_RATIO,
+            SURPLUS,
+            GRANARY,
+            HARVEST,
+            LIVELIHOODS,
+        )
         self.step = 1.0
+
+    @property
+    def alpha(self) -> NDArray[np.float64]:
+        a = np.array([float(param(x)) for x in self.params.elasticity], dtype=np.float64)
+        if a.shape != (len(NAMES),) or not np.all((a > 0) & (a < 1)):
+            raise ValueError(f"need {len(NAMES)} elasticities in (0, 1), got {a}")
+        return a
 
     def _land_use(self, ctx: SystemContext) -> tuple[Sample, Sample]:
         year = self.params.land_use_year
         t = ctx.t0 if year is None else float(year)
         return ctx.sample(CROPLAND_FRACTION.name, t), ctx.sample(IRRIGATED_FRACTION.name, t)
-
-    # -- sources ----------------------------------------------------------------------
 
     def _terrain(self, ctx: SystemContext) -> tuple[NDArray[np.intp], NDArray[np.intp], Any]:
         """Receivers, upslope-first order and node slopes of the elevation at ``t0``."""
@@ -468,6 +896,21 @@ class ProductionSystem(System):
 
         key = ("basins", id(ctx.world.layers.get(ELEVATION.name)), ctx.t0)
         return cached(mesh, key, make)
+
+    def _summer_ranges(self, ctx: SystemContext, summer: NDArray[np.bool_]) -> NDArray[np.intp]:
+        """:func:`summer_ranges` on the routing graph, cached per graph and mask."""
+        n = ctx.mesh.n_nodes
+        if not summer.any():
+            return np.full(n, -1, dtype=np.intp)
+        graph = ctx.graph
+        reach = param(self.params.transhumance_range)
+
+        def make() -> NDArray[np.intp]:
+            return summer_ranges(np.asarray(ctx.mesh.edges), summer, graph.to_csgraph(), reach)
+
+        key = ("summer_ranges", reach, hashlib.sha1(np.packbits(summer).tobytes()).hexdigest())
+        out: NDArray[np.intp] = cached(graph, key, make)
+        return out
 
     def _fish_area(self, ctx: SystemContext, land: NDArray[np.float64]) -> Any:
         """Per node: water area (m²) landed there, split shelf / deep, and the river
@@ -520,12 +963,14 @@ class ProductionSystem(System):
         )
         return out
 
-    def capacity(self, ctx: SystemContext) -> tuple[CapacitySources, Harvest, NodalProvenance]:
-        """The local capacity by source and its drivers at ``ctx.t`` (no harvest noise,
-        no provisioning: ``exports`` and ``imports`` are 0)."""
+    def land(
+        self, ctx: SystemContext
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, NodalProvenance]:
+        """Land potential ``Λ`` (kg/yr) and reference labour ``H°`` (persons), ``(K, N)``
+        in ``NAMES`` order, the harvest drivers (no noise yet) and the provenance."""
         p = self.params
         n = ctx.mesh.n_nodes
-        mass = ctx.mass
+        mass = np.asarray(ctx.mass, dtype=np.float64)
         temp = ctx.sample(TEMPERATURE.name)
         prec = ctx.sample(PRECIPITATION.name)
         crop, irr = self._land_use(ctx)
@@ -554,18 +999,14 @@ class ProductionSystem(System):
         tmp = np.asarray(temp.values, dtype=np.float64)
         f_t = trapezoid(tmp, *p.temp)
         f_w = water_factor(prc, param(p.precip_min), param(p.precip_opt))
-        kappa = cropping_intensity(
-            prc, param(p.precip_opt), param(p.precip_wet), param(p.intensity_max)
-        )
         lf = np.clip(land_s.values, 0.0, 1.0) if land_s is not None else np.ones(n)
+        if land_s is not None:
+            samples[LAND_FRACTION.name] = land_s
         # cropland is a share of the node's whole area: never more than its land
         c = np.minimum(np.clip(crop.values, 0.0, 1.0), lf)
         iota = np.where(c > 0, np.clip(irr.values / np.maximum(c, 1e-300), 0.0, 1.0), 0.0)
-        base = param(p.yield_max) * tech * soil * f_t
         psi = param(p.irrigated_ratio)
-        need = param(p.need)
-        if land_s is not None:
-            samples[LAND_FRACTION.name] = land_s
+        crops = tech * soil
 
         # salt flats: no pasture, saline groundwater
         rec, order, slope = self._terrain(ctx)
@@ -581,7 +1022,34 @@ class ProductionSystem(System):
             param(p.salt_precip),
             param(p.salt_basin),
         )
-        fresh = (~salt).astype(np.float64)
+
+        # small streams and snowmelt: runoff routed down the terrain like groundwater;
+        # the large rivers (nodes with a river channel) take what reaches them
+        c_rain, c_snow = p.runoff_coefficient
+        snow = 1.0 - ramp(tmp, *p.snow_temp)
+        runoff = (
+            (param(c_rain) + (param(c_snow) - param(c_rain)) * snow)
+            * np.maximum(0.0, prc - param(p.recharge_threshold))
+            * 1e-3
+            * mass
+            * lf
+        )
+        _, _, river_area = self._fish_area(ctx, lf)
+        stream_rec = np.where(river_area > 0, -1, rec)
+        duty = param(p.water_duty)
+        # winter cereals are irrigated where summers are dry; in summer-rain lands (the
+        # Caspian lowland, the Hyrcanian slopes) the water goes to rice, under ``summer``
+        wet = ramp(prc, param(p.precip_opt), param(p.precip_wet))
+        eff_s = np.where(
+            (slope <= param(p.stream_max_slope)) & (c > 0) & (river_area <= 0) & ~salt,
+            param(p.stream_efficiency) * (1.0 - wet),
+            0.0,
+        )
+        _, diverted = groundwater_extraction(
+            runoff, stream_rec, order, eff_s, duty * (1.0 - iota) * c * mass
+        )
+        chi = np.where(c * mass > 0, diverted / np.maximum(duty * c * mass, 1e-300), 0.0)
+        chi = np.clip(chi, 0.0, 1.0 - iota)
 
         # groundwater
         recharge = (
@@ -591,41 +1059,73 @@ class ProductionSystem(System):
             * mass
             * lf
         )
-        worth = psi > f_w * kappa
         eff = np.where(
-            (slope <= param(p.qanat_max_slope)) & (c > 0) & worth & ~salt,
-            param(p.extraction_efficiency),
+            (slope <= param(p.qanat_max_slope)) & (c > 0) & (psi > f_w) & ~salt,
+            param(p.extraction_efficiency) * (1.0 - wet),
             0.0,
         )
-        duty = param(p.water_duty)
-        demand = duty * (1.0 - iota) * c * mass
+        demand = duty * (1.0 - iota - chi) * c * mass
         _, taken = groundwater_extraction(recharge, rec, order, eff, demand)
         gamma = np.where(c * mass > 0, taken / np.maximum(duty * c * mass, 1e-300), 0.0)
-        gamma = np.clip(gamma, 0.0, 1.0 - iota)
+        gamma = np.clip(gamma, 0.0, 1.0 - iota - chi)
 
-        k_rain = base * f_w * kappa * (1.0 - iota - gamma) * c * mass / need
-        k_irr = base * psi * supply * iota * c * mass / need
-        k_gw = base * psi * gamma * c * mass / need
+        # crop land (m²) and potentials (kg/yr)
+        cm = c * mass
+        dry = (1.0 - iota - chi - gamma) * cm
+        hot = ramp(tmp, *p.date_temp)
+        delta = param(p.date_share)
+        k = {name: i for i, name in enumerate(NAMES)}
+        area = np.zeros((len(NAMES), n))
+        lam = np.zeros((len(NAMES), n))
+        y_max = param(p.yield_max)
+        area[k["rain"]] = dry
+        lam[k["rain"]] = y_max * crops * f_t * f_w * dry
+        area[k["canal"]] = iota * cm * (1.0 - delta * hot)
+        lam[k["canal"]] = y_max * psi * crops * f_t * supply * area[k["canal"]]
+        area[k["stream"]] = chi * cm * (1.0 - delta * hot)
+        lam[k["stream"]] = y_max * psi * crops * f_t * area[k["stream"]]
+        area[k["qanat"]] = gamma * cm * (1.0 - delta * hot)
+        lam[k["qanat"]] = y_max * psi * crops * f_t * area[k["qanat"]]
+        area[k["summer"]] = wet * dry + param(p.summer_irrigated) * iota * cm
+        summer_land = wet * dry + param(p.summer_irrigated) * supply * iota * cm
+        lam[k["summer"]] = param(p.summer_yield) * crops * ramp(tmp, *p.summer_temp) * summer_land
+        area[k["dates"]] = delta * hot * (iota + chi + gamma) * cm
+        lam[k["dates"]] = (
+            param(p.date_yield) * crops * hot * delta * (supply * iota + chi + gamma) * cm
+        )
+        ref = np.zeros((len(NAMES), n))
+        n_crops = k["dates"] + 1
+        days = np.asarray([float(param(d)) for d in p.labour_days], dtype=np.float64)
+        if days.shape != (n_crops,) or np.any(days <= 0):
+            raise ValueError(f"need {n_crops} positive labour_days, got {days}")
+        ref[:n_crops] = area[:n_crops] * days[:, None] / (1e4 * param(p.work_days))
 
-        # pastoralism
+        # pastoralism: the persons the forage carries at the reference herd
         f0, f1 = p.forest_precip
         t0, t1 = p.forest_temp
-        forest = np.clip((prc - f0) / max(f1 - f0, 1e-12), 0, 1) * np.clip(
-            (tmp - t0) / max(t1 - t0, 1e-12), 0, 1
-        )
+        forest = ramp(prc, f0, f1) * ramp(tmp, t0, t1)
         g = 1.0 - (1.0 - param(p.forest_grazing)) * forest
-        a0, a1 = p.pastoral_precip
-        arid = np.clip((prc - a0) / max(a1 - a0, 1e-12), 0, 1)
-        k_past = (
-            np.maximum(lf - c, 0.0)  # the land not under crops
+        arid = ramp(prc, *p.pastoral_precip)
+        forage = (
+            np.maximum(lf - c, 0.0)
             * mass
             * miami_npp(prc, tmp)
             * g
             * arid
-            * fresh
+            * (~salt)
             * param(p.pastoral_offtake)
             / param(p.forage_per_person)
         )
+        # snow-bound pastures carry herds only in summer, paired with winter pastures
+        summer_only = 1.0 - ramp(tmp, *p.winter_temp)
+        alpine = summer_only * forage
+        lowland = forage - alpine
+        ranges = self._summer_ranges(ctx, (summer_only > 0) & (alpine > 0))
+        herders, displaced = transhumance(alpine, lowland, ranges, param(p.winter_share))
+        ref[k["pastoral"]] = lowland - displaced
+        lam[k["pastoral"]] = param(p.pastoral_output) * ref[k["pastoral"]]
+        ref[k["transhumant"]] = herders
+        lam[k["transhumant"]] = param(p.pastoral_output) * herders
 
         # fishing
         shelf, deep, river = self._fish_area(ctx, lf)
@@ -633,17 +1133,62 @@ class ProductionSystem(System):
             param(p.fish_yield) * (shelf + param(p.deep_ratio) * deep)
             + param(p.river_fish_yield) * river
         )
-        k_fish = param(p.fish_grain) * fish_kg / need
+        lam[k["fish"]] = param(p.fish_grain) * fish_kg
+        ref[k["fish"]] = lam[k["fish"]] / param(p.fish_output)
 
-        zero = np.zeros(n)
-        sources = CapacitySources(k_rain, k_irr, k_gw, k_past, k_fish, zero, zero.copy())
         prov = NodalProvenance.uniform(n, _model_origin(self.name))
         for s in samples.values():
             prov = with_assumptions_of(prov, NodalProvenance.of_sample(s))
-        harvest = Harvest(f_t, f_w, iota, np.ones(n), samples, gamma)
-        return sources, harvest, prov
+        harvest = Harvest(f_t, f_w, iota, np.ones(n), samples, gamma, chi)
+        return lam, ref, harvest, prov
 
-    # -- urban provisioning -----------------------------------------------------------
+    # -- people -----------------------------------------------------------------------
+
+    def towns(self, ctx: SystemContext) -> tuple[Any, NDArray[np.float64], NDArray[np.float64]]:
+        """City ids, the curated (prior) populations ``U_c`` of the cities standing at
+        ``t`` and the ``(C, N)`` room for city dwellers: ``U_c w_ci / A_c`` with ``w_ci``
+        the exact cut weights of the city's extent (its area in node ``i``'s share)."""
+        cities = ctx.world.features.get(self.params.cities)
+        n = ctx.mesh.n_nodes
+        if cities is None or not getattr(cities, "ids", ()):
+            return (), np.zeros(0), np.zeros((0, n))
+        ids = tuple(cities.ids)
+        u = np.zeros(len(ids))
+        for k, f in enumerate(ids):
+            props = cities.properties(f)
+            active = (
+                float(props.get("founded", -np.inf))
+                <= ctx.t
+                < float(props.get("abandoned", np.inf))
+            )
+            u[k] = float(props.get("population", 0.0)) if active else 0.0
+
+        def make() -> NDArray[np.float64]:
+            from eranshahr.features.cut import cut_matrix
+
+            w = cut_matrix(ctx.mesh, [cities.geometry(f) for f in ids]).toarray()
+            area = w.sum(axis=1, keepdims=True)
+            out: NDArray[np.float64] = np.where(area > 0, w / np.maximum(area, 1e-300), 0.0)
+            return out
+
+        share = cached(ctx.mesh, ("city_extents", id(cities)), make)
+        return ids, u, u[:, None] * share
+
+    def urban(
+        self, ctx: SystemContext, pop: NDArray[np.float64]
+    ) -> tuple[Any, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """City ids, the room per node ``Ū`` (``(N,)``), the city dwellers ``L = min(P,
+        Ū)`` per node and, per city, its dwellers at each node (``(C, N)``): the people at
+        the nodes of a city's extent live in it, up to its curated size (the prior);
+        a city grows or shrinks with the people there."""
+        ids, _, room = self.towns(ctx)
+        n = len(pop)
+        if not len(ids):
+            return ids, np.zeros(n), np.zeros(n), np.zeros((0, n))
+        cap = room.sum(axis=0)
+        dwellers = np.minimum(pop, cap)
+        frac = np.where(cap > 0, room / np.maximum(cap, 1e-300), 0.0)
+        return ids, cap, dwellers, frac * dwellers[None, :]
 
     def _supply_costs(self, ctx: SystemContext, cities: Any) -> tuple[Any, NDArray[np.intp], Any]:
         """City ids, city nodes, and ``(C, N)`` route costs from each mesh node to each
@@ -668,39 +1213,27 @@ class ProductionSystem(System):
         return out
 
     def provision(
-        self, ctx: SystemContext, local: NDArray[np.float64]
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], dict[Any, float]]:
-        """Exports per node, imports per node, the ``(C, N)`` export matrix and imports
-        per city, for the local capacity ``local`` (module docstring)."""
+        self, ctx: SystemContext, rent: NDArray[np.float64], demand: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """Exports per node (kg), imports per city (kg) and the ``(C, N)`` flows, for the
+        ``rent`` collected per node and each city's ``demand`` (kg; module docstring)."""
         p = self.params
-        n = len(local)
+        n = len(rent)
         cities = ctx.world.features.get(p.cities)
-        if cities is None or not getattr(cities, "ids", ()):
-            return np.zeros(n), np.zeros(n), np.zeros((0, n)), {}
-        ids, nodes, cost = self._supply_costs(ctx, cities)
-        u = np.zeros(len(ids))
-        for k, f in enumerate(ids):
-            props = cities.properties(f)
-            active = (
-                float(props.get("founded", -np.inf))
-                <= ctx.t
-                < float(props.get("abandoned", np.inf))
-            )
-            u[k] = float(props.get("population", 0.0)) if active else 0.0
+        if cities is None or not getattr(cities, "ids", ()) or not len(demand):
+            return np.zeros(n), np.zeros(len(demand)), np.zeros((len(demand), n))
+        _, _, cost = self._supply_costs(ctx, cities)
         with np.errstate(over="ignore", invalid="ignore"):
             a = np.where(np.isfinite(cost), np.exp(-cost / param(p.supply_scale)), 0.0)
-        pull = u[:, None] * a
+        pull = demand[:, None] * a
         tot = pull.sum(axis=0)
         split = np.where(tot > 0, pull / np.where(tot > 0, tot, 1.0), 0.0)
-        offer = param(p.marketed_share) * np.clip(local, 0.0, None)[None, :] * a * split
+        offer = np.clip(rent, 0.0, None)[None, :] * a * split
         offered = offer.sum(axis=1)
-        imports_c = np.minimum(u, offered)
-        scale = np.where(offered > 0, imports_c / np.where(offered > 0, offered, 1.0), 0.0)
+        taken = np.minimum(demand, offered)
+        scale = np.where(offered > 0, taken / np.where(offered > 0, offered, 1.0), 0.0)
         flow = offer * scale[:, None]
-        exports = flow.sum(axis=0)
-        imports = np.zeros(n)
-        np.add.at(imports, nodes, imports_c)
-        return exports, imports, flow, dict(zip(ids, imports_c.tolist(), strict=True))
+        return flow.sum(axis=0), taken, flow
 
     # -- the year -----------------------------------------------------------------------
 
@@ -721,76 +1254,142 @@ class ProductionSystem(System):
         return {}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
-        sources, harvest, prov = self.capacity(ctx)
-        local = sources.local
-        exports, imports, flow, city_imports = self.provision(ctx, local)
-        sources = CapacitySources(
-            sources.rainfed,
-            sources.irrigated,
-            sources.groundwater,
-            sources.pastoral,
-            sources.fish,
+        p = self.params
+        lam, ref, harvest, prov = self.land(ctx)
+        alpha = self.alpha
+        pop = np.clip(np.asarray(ctx.state[POPULATION], dtype=np.float64), 0.0, None)
+        n = len(pop)
+        need = param(p.need)
+        sigma = param(p.rural_nonfarm)
+        if not 0 <= sigma < 1:
+            raise ValueError(f"rural_nonfarm must be in [0, 1), got {sigma}")
+        s_pu = param(p.town_farmers)
+        if not 0 < s_pu <= 1:
+            raise ValueError(f"town_farmers must be in (0, 1], got {s_pu}")
+        theta = param(p.rent_share)
+        if not 0 <= theta < 1:
+            raise ValueError(f"rent_share must be in [0, 1), got {theta}")
+        # who lives where: city dwellers (some farm), rural non-farm, farm households
+        ids, room, dwellers, dwellers_of = self.urban(ctx, pop)
+        townsfolk = (1.0 - s_pu) * dwellers
+        rural = pop - dwellers
+        nonfarm = townsfolk + sigma * rural
+        farm = s_pu * dwellers + (1.0 - sigma) * rural
+        labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares)
+        y = output(lam, ref, alpha, labour)
+        eps = self._harvest_factor(ctx)
+        produced = eps * y.sum(axis=0)
+        # rent: feeds the non-farm people here first, then the cities, then the state
+        rent = theta * produced
+        local = np.minimum(rent, need * nonfarm)
+        unfed = need * nonfarm - local
+        town_unfed = np.where(nonfarm > 0, unfed * townsfolk / np.maximum(nonfarm, 1e-300), 0.0)
+        if len(ids):
+            of = np.where(
+                dwellers[None, :] > 0, dwellers_of / np.maximum(dwellers, 1e-300)[None, :], 0.0
+            )
+            want = of * town_unfed[None, :]  # (C, N): each city's unfed townsfolk (kg)
+            demand = want.sum(axis=1)
+        else:
+            want = np.zeros((0, n))
+            demand = np.zeros(0)
+        exports, city_imports, flow = self.provision(ctx, rent - local, demand)
+        got = np.where(demand > 0, city_imports / np.maximum(demand, 1e-300), 0.0)
+        imports = (want * got[:, None]).sum(axis=0) if len(ids) else np.zeros(n)
+        state_grain = rent - local - exports  # the tax base
+        # granaries: spoil, fill from the state's grain up to capacity, relieve shortfalls
+        stock0 = (
+            np.asarray(ctx.state[GRANARY], dtype=np.float64)
+            if GRANARY in ctx.state
+            else np.zeros(n)
+        )
+        spoiled = param(p.granary_spoilage) * stock0
+        stock = stock0 - spoiled
+        capacity = param(p.granary_size) * need * pop
+        stored = np.minimum(state_grain, np.maximum(0.0, capacity - stock))
+        stock = stock + stored
+        eaten = (1.0 - theta) * produced + local + imports
+        demand_food = need * pop
+        # relief only in famine: up to the famine threshold, not to the full need
+        relief = param(p.relief_threshold) * demand_food
+        drawn = np.minimum(stock, np.maximum(0.0, relief - eaten))
+        stock = stock - drawn
+        food = eaten + drawn
+        ratio = np.where(demand_food > 0, food / np.maximum(demand_food, 1e-300), 1e9)
+        consumed_by_state = state_grain - stored
+        k_star = subsistence_population(
+            lam,
+            ref,
+            alpha,
+            need,
+            imports,
+            rent_share=theta,
+            nonfarm=sigma,
+            town=room,
+            town_farmers=s_pu,
+            shares=p.labour_shares,
+        )
+        for c, f in enumerate(ids):
+            fl = flow[c]
+            ctx.record(
+                "provisioning",
+                city=str(f),
+                dwellers=float(dwellers_of[c].sum()),
+                demand=float(demand[c]),
+                imports=float(city_imports[c]),
+                harvest_factor=float((fl @ eps) / fl.sum()) if fl.sum() > 0 else 1.0,
+            )
+        live = Livelihoods(
+            NAMES,
+            lam,
+            ref,
+            alpha,
+            labour,
+            y,
+            wage,
+            townsfolk,
+            sigma * rural,
+            k_star,
             exports,
             imports,
-            city_imports,
+            dict(zip(ids, city_imports.tolist(), strict=True)),
         )
-        own = local - exports
-        k = own + imports
-        eps = self._harvest_factor(ctx)
-        harvest = Harvest(
-            harvest.temperature_factor,
-            harvest.water_factor,
-            harvest.irrigated_share,
-            eps,
-            harvest.samples,
-            harvest.groundwater_share,
-        )
-        pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
-        need = param(self.params.need)
-        ell = param(self.params.labour_share)
-        work = np.where(own > 0, np.minimum(1.0, pop / np.maximum(ell * own, 1e-300)), 0.0)
-        eps_imp = np.ones(len(k))
-        if flow.size:
-            got = flow.sum(axis=1)
-            mean_eps = np.where(got > 0, (flow @ eps) / np.where(got > 0, got, 1.0), 1.0)
-            ids, nodes, _ = self._supply_costs(ctx, ctx.world.features[self.params.cities])
-            w = np.zeros(len(k))
-            acc = np.zeros(len(k))
-            np.add.at(acc, nodes, mean_eps * got)
-            np.add.at(w, nodes, got)
-            eps_imp = np.where(w > 0, acc / np.where(w > 0, w, 1.0), 1.0)
-            for c, f in enumerate(ids):
-                ctx.record(
-                    "provisioning",
-                    city=str(f),
-                    imports=float(got[c]),
-                    harvest_factor=float(mean_eps[c]),
-                )
-        food = need * (eps * own * work + eps_imp * imports)
-        demand = need * pop
-        ratio = np.where(demand > 0, food / np.maximum(demand, 1e-300), 1e9)
-        surplus = np.maximum(0.0, food - demand)
-        ctx.record(
-            "production",
-            capacity=float(k.sum()),
-            rainfed=float(sources.rainfed.sum()),
-            irrigated=float(sources.irrigated.sum()),
-            groundwater=float(sources.groundwater.sum()),
-            pastoral=float(sources.pastoral.sum()),
-            fish=float(sources.fish.sum()),
-            urban_imports=float(imports.sum()),
-            food=float(food.sum()),
-            surplus=float(surplus.sum()),
-            population=float(pop.sum()),
-            harvest_factor=float((eps * k).sum() / max(k.sum(), 1e-300)),
-        )
+        harvest = dataclasses.replace(harvest, harvest_factor=eps)
+        total_pop = float(pop.sum())
+        row: dict[str, float] = {
+            "capacity": float(k_star.sum()),
+            "population": total_pop,
+            "urban": float(townsfolk.sum()),
+            "city_dwellers": float(dwellers.sum()),
+            "farm_share": float(labour.sum()) / max(total_pop, 1e-300),
+            "food_per_person": float(food.sum()) / max(total_pop, 1e-300),
+            "harvest_factor": float(produced.sum() / max(y.sum(), 1e-300)),
+            # the food balance (kg): production = eaten + state + stored + spoiled + net export
+            "production": float(produced.sum()),
+            "eaten_by_producers": float(((1.0 - theta) * produced).sum()),
+            "eaten_nonfarm_local": float(local.sum()),
+            "exports": float(exports.sum()),
+            "imports": float(imports.sum()),
+            "granary_drawn": float(drawn.sum()),
+            "food": float(food.sum()),
+            "state_consumption": float(consumed_by_state.sum()),
+            "granary_in": float(stored.sum()),
+            "granary_spoiled": float(spoiled.sum()),
+            "granary_stock": float(stock.sum()),
+            "surplus": float(state_grain.sum()),
+        }
+        for k, name in enumerate(NAMES):
+            row[f"output_{name}"] = float(y[k].sum())
+            row[f"labour_{name}"] = float(labour[k].sum())
+        ctx.record("production", **row)
         return {
-            CARRYING_CAPACITY: Update(k, prov),
+            CARRYING_CAPACITY: Update(k_star, prov),
             FOOD: Update(food, prov),
             FOOD_RATIO: Update(ratio, prov),
-            SURPLUS: Update(surplus, prov),
+            SURPLUS: Update(state_grain, prov),
+            GRANARY: stock,
             HARVEST: harvest,
-            CAPACITY_SOURCES: sources,
+            LIVELIHOODS: live,
         }
 
 

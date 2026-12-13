@@ -10,7 +10,10 @@ quantities summed with the exact node shares, :class:`~eranshahr.state.polity.Me
     soldiers_p = min(tax_p / soldier_cost, mobilization * population_p)
     strength_p = military_quality * soldiers_p
 
-with ``surplus_p`` the agricultural surplus (production) and ``trade_p`` the trade volume
+with ``surplus_p`` the agricultural surplus (production; with ``collection_slope`` set,
+each node's surplus is weighted by the collection efficiency ``e_i = 1 / (1 + s_i /
+s_c)``, ``s_i`` the node slope: rugged mountain country, like Daylam under the
+Sasanians, yields its rulers less) and ``trade_p`` the trade volume
 (exports + imports) of the cities whose area lies mostly in ``p``. A ``polity`` table row
 per polity and step records population, food, surplus, the taxes, soldiers and strength.
 
@@ -59,6 +62,10 @@ __all__ = ["PolityParams", "PolitySystem", "WarParams", "WarSystem"]
 class PolityParams:
     layer: str = POLITIES
     cities: str = "cities"
+    collection_slope: float | None = None
+    """``s_c`` (m/m): node slope at which half the surplus escapes the tax collector
+    (``None``: everywhere collected alike). A first step toward semi-autonomous
+    mountain peoples; remoteness and dynamic control belong to P6."""
 
 
 @dataclass(frozen=True)
@@ -90,6 +97,24 @@ class PolitySystem(System):
             lambda: {f: cities.primary_face(f, layer) for f in cities.ids},  # type: ignore[attr-defined]
         )
 
+    def _slopes(self, ctx: SystemContext) -> NDArray[np.float64]:
+        """Node slopes (m/m) of the elevation at the start, cached per mesh."""
+        from eranshahr.layers.names import ELEVATION
+        from eranshahr.mesh.fields import MeshField
+        from eranshahr.space.cost import node_slopes
+
+        if not ctx.has_layer(ELEVATION.name):
+            return np.zeros(ctx.mesh.n_nodes)
+        layer = ctx.world.layers.get(ELEVATION.name)
+        return cached(  # type: ignore[no-any-return]
+            ctx.mesh,
+            ("slopes", id(layer), ctx.t0),
+            lambda: np.asarray(
+                node_slopes(MeshField(ctx.mesh, ctx.values(ELEVATION.name, ctx.t0))),
+                dtype=np.float64,
+            ),
+        )
+
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         m = membership(ctx, self.params.layer)
         if m is None:
@@ -98,6 +123,11 @@ class PolitySystem(System):
         pop = m.totals(ctx.state[POPULATION])
         food = m.totals(ctx.state[FOOD])
         surplus = m.totals(ctx.state[SURPLUS])
+        taxable = surplus
+        s_c = self.params.collection_slope
+        if s_c is not None:
+            eff = 1.0 / (1.0 + self._slopes(ctx) / s_c)
+            taxable = m.totals(eff * np.asarray(ctx.state[SURPLUS], dtype=np.float64))
         trade: dict[FeatureId, float] = dict.fromkeys(m.ids, 0.0)
         if TRADE_INCOME in ctx.state:
             owner = self._city_polity(ctx)
@@ -113,7 +143,7 @@ class PolitySystem(System):
         at_war = {f: bool(np.any(war[m.nodes_of(f)] > 0)) for f in m.ids}
         strength: dict[FeatureId, float] = {}
         for f in m.ids:
-            tax_s = polity_property(layer, f, "tax_rate") * surplus[f]
+            tax_s = polity_property(layer, f, "tax_rate") * taxable[f]
             tax_t = polity_property(layer, f, "trade_tax_rate") * trade[f]
             tax = tax_s + tax_t
             cost = polity_property(layer, f, "soldier_cost")

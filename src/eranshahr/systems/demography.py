@@ -1,34 +1,43 @@
-"""Demography: logistic growth towards the carrying capacity, and mortality shocks.
+"""Demography: births and deaths driven by food per person (Malthusian), and mortality
+shocks.
 
-Per node and step ``dt`` (years), with population ``P``, carrying capacity ``K`` and food
-ratio ``φ`` from production, war pressure ``w`` from the war system (same year: it runs
-first):
+Per node and step ``dt`` (years), with population ``P`` and the food ratio ``φ = F /
+(need P)`` from production (food per person over the need), war pressure ``w`` from the
+war system (same year: it runs first):
 
-1. **famine**: shortfall ``d = max(0, 1 - φ / φ_c)`` (a ratio above ``φ_c`` is absorbed
+1. **famine**: shortfall ``d = max(0, 1 - φ / φ_f)`` (a ratio above ``φ_f`` is absorbed
    by stores and thinner rations); survivors ``s_f = exp(-μ_f d dt)``;
 2. **war**: ``s_w = exp(-μ_w w dt)``;
 3. **epidemics** (:class:`MortalityShock` hooks: a time window, an annual death rate and
    a region or a set of polities): ``s_e = Π (1 - rate)^dt`` over active shocks covering
    the node;
-4. **growth** of the survivors ``P' = P s_f s_w s_e`` below the capacity, by the exact
-   logistic solution (non-negative, stable for any ``dt``)::
+4. **births and deaths** of the survivors ``P' = P s_f s_w s_e`` respond to food per
+   person (:func:`vital_rates`)::
 
-       P'' = K P' e^{r dt} / (K + P' (e^{r dt} - 1))     if P' < K,   else  P'' = P'
+       b(φ) = b0 min(φ, φ_sat)^η_b,     d(φ) = d0 max(φ, φ_min)^(-η_d),
+       P'' = P' exp((b - d) dt)
 
-   (above ``K`` there is no growth; famine brings it down in bad years).
+   with ``b0 = d0``: the population is stationary when food per person is the need
+   (``φ = 1``), grows above it (faster up to ``φ_sat``) and shrinks below it. The
+   population therefore tends to the subsistence population ``K*`` that production
+   reports (``carrying_capacity``), which is not an input here.
 
-Deaths are attributed in that order (famine, war, epidemic). Per polity (the main face
-of each node) and step the system records a row of ``demography`` (population, growth,
-deaths by cause) and logs a ``famine`` event when famine deaths reach
-``famine_event_min``, explaining it with the food ratio, the harvest factors and the
-climate and land-use inputs (with their provenance) over the famine nodes, and an
-``epidemic`` event per active shock. The new population's provenance gains the
-assumption sources (overrides, interventions) of the carrying capacity it grew towards.
+During the first ``spin_up`` years (a scenario option) there are no famine deaths and
+births equal deaths: exchange and migration relax the initial population map toward
+what the land feeds before the vital rates start.
+
+Deaths are attributed in that order (famine, war, epidemic; the background balance of
+births and deaths is ``growth``). Per polity (the main face of each node) and step the
+system records a row of ``demography`` (population, growth, births, deaths by cause) and
+logs a ``famine`` event when famine deaths reach ``famine_event_min``, explaining it
+with the food ratio, the harvest factors and the climate and land-use inputs (with their
+provenance) over the famine nodes, and an ``epidemic`` event per active shock. The new
+population's provenance gains the assumption sources (overrides, interventions) of the
+food it lived on.
 """
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -46,6 +55,7 @@ from eranshahr.layers.names import IRRIGATION_SUPPLY, LAND_FRACTION, PRECIPITATI
 from eranshahr.state.variables import NodalProvenance, assumptions, with_assumptions_of
 from eranshahr.systems.common import (
     CARRYING_CAPACITY,
+    FAMINE_THRESHOLD,
     FOOD_RATIO,
     HARVEST,
     POLITIES,
@@ -56,7 +66,7 @@ from eranshahr.systems.common import (
 )
 from eranshahr.systems.production import Harvest
 
-__all__ = ["DemographyParams", "DemographySystem", "MortalityShock", "logistic"]
+__all__ = ["DemographyParams", "DemographySystem", "MortalityShock", "vital_rates"]
 
 
 @dataclass(frozen=True)
@@ -91,10 +101,21 @@ class MortalityShock:
 class DemographyParams:
     """Parameters of :class:`DemographySystem` (see the module docstring)."""
 
-    growth_rate: Param = 0.005
-    """``r`` (per year): intrinsic growth of a pre-modern population with room to grow."""
-    famine_threshold: Param = 0.9
-    """``φ_c``."""
+    birth_rate: Param = 0.04
+    """``b0 = d0`` (per year): crude birth (and death) rate at subsistence (pre-modern
+    agrarian populations: 35-45 per 1000)."""
+    fertility_elasticity: Param = 0.3
+    """``η_b``: births rise with food per person (late marriage, lactation)."""
+    mortality_elasticity: Param = 0.5
+    """``η_d``: deaths fall with food per person."""
+    food_saturation: Param = 1.5
+    """``φ_sat``: food per person above this does not raise births further."""
+    food_floor: Param = 0.2
+    """``φ_min``: the background mortality stops rising below this (famine takes over)."""
+    famine_threshold: Param = FAMINE_THRESHOLD
+    """``φ_f``."""
+    spin_up: Param = 0.0
+    """Years from the start without births, deaths or famine (people only move)."""
     famine_mortality: Param = 0.3
     """``μ_f`` (per year at a total failure)."""
     war_mortality: Param = 0.01
@@ -105,17 +126,17 @@ class DemographyParams:
     polities: str = POLITIES
 
 
-def logistic(
-    p: NDArray[np.float64], k: NDArray[np.float64], r: float, dt: float
-) -> NDArray[np.float64]:
-    """Exact logistic growth over ``dt`` where ``p < k`` (``p`` unchanged elsewhere)."""
-    g = math.exp(r * dt)
-    grow = (p < k) & (k > 0)
-    out = np.array(p, dtype=np.float64)
-    pk = p[grow]
-    kk = k[grow]
-    out[grow] = kk * pk * g / (kk + pk * (g - 1.0))
-    return out
+def vital_rates(
+    phi: NDArray[np.float64], params: DemographyParams
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Birth and death rates (per year) at the food ratios ``phi`` (module docstring)."""
+    b0 = param(params.birth_rate)
+    f = np.asarray(phi, dtype=np.float64)
+    births = b0 * np.minimum(np.maximum(f, 0.0), param(params.food_saturation)) ** param(
+        params.fertility_elasticity
+    )
+    deaths = b0 * np.maximum(f, param(params.food_floor)) ** (-param(params.mortality_elasticity))
+    return births, deaths
 
 
 class DemographySystem(System):
@@ -124,8 +145,8 @@ class DemographySystem(System):
     def __init__(self, params: DemographyParams | None = None, *, name: str = "demography"):
         self.params = params or DemographyParams()
         self.name = name
-        self.inputs = (CARRYING_CAPACITY, FOOD_RATIO, HARVEST)
-        self.optional = (WAR_PRESSURE,)
+        self.inputs = (FOOD_RATIO, HARVEST)
+        self.optional = (CARRYING_CAPACITY, WAR_PRESSURE)
         self.outputs = (POPULATION,)
         self.step = 1.0
         self._masks: dict[tuple[str, int], NDArray[np.bool_]] = {}
@@ -158,7 +179,11 @@ class DemographySystem(System):
         dt = ctx.dt
         pop_var = ctx.state.var(POPULATION)
         pop = np.asarray(pop_var.value, dtype=np.float64)
-        k = np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
+        k = (
+            np.asarray(ctx.state[CARRYING_CAPACITY], dtype=np.float64)
+            if CARRYING_CAPACITY in ctx.state
+            else np.zeros_like(pop)
+        )
         phi = np.asarray(ctx.state[FOOD_RATIO], dtype=np.float64)
         harvest: Harvest = ctx.state[HARVEST]
         war = (
@@ -167,7 +192,10 @@ class DemographySystem(System):
             else np.zeros_like(pop)
         )
         phi_c = param(p.famine_threshold)
-        deficit = np.maximum(0.0, 1.0 - phi / phi_c)
+        # spin-up: the first years only move people (exchange, migration), so the initial
+        # map relaxes toward what the land feeds before anyone is born or starves
+        relaxing = ctx.t < ctx.t0 + float(param(p.spin_up))
+        deficit = np.zeros_like(pop) if relaxing else np.maximum(0.0, 1.0 - phi / phi_c)
         s_f = np.exp(-param(p.famine_mortality) * deficit * dt)
         s_w = np.exp(-param(p.war_mortality) * np.clip(war, 0.0, 1.0) * dt)
         s_e = np.ones_like(pop)
@@ -181,7 +209,8 @@ class DemographySystem(System):
         famine_deaths = pop - after_f
         war_deaths = after_f - after_w
         epidemic_deaths = after_w - survivors
-        new = logistic(survivors, k, param(p.growth_rate), dt)
+        births, deaths = vital_rates(np.where((pop > 0) & (not relaxing), phi, 1.0), p)
+        new = survivors * np.exp((births - deaths) * dt)
         growth = new - survivors
 
         prov = pop_var.provenance
@@ -192,7 +221,7 @@ class DemographySystem(System):
                 len(pop), prov or Provenance.of(Source(SourceKind.MODEL, self.name))
             )
         )
-        k_prov = ctx.state.var(CARRYING_CAPACITY).provenance
+        k_prov = ctx.state.var(FOOD_RATIO).provenance
         if isinstance(k_prov, NodalProvenance):
             nodal = with_assumptions_of(nodal, k_prov)
         for shock in active:
@@ -204,6 +233,7 @@ class DemographySystem(System):
                 region=region,
                 population=float(new[nodes].sum()),
                 growth=float(growth[nodes].sum()),
+                births=float((survivors[nodes] * births[nodes]).sum() * dt),
                 famine_deaths=float(famine_deaths[nodes].sum()),
                 war_deaths=float(war_deaths[nodes].sum()),
                 epidemic_deaths=float(epidemic_deaths[nodes].sum()),

@@ -67,6 +67,7 @@ from eranshahr.mesh.spec import Mesh
 from eranshahr.space.routing import RoutingGraph
 from eranshahr.systems.common import (
     CARRYING_CAPACITY,
+    FAMINE_THRESHOLD,
     FOOD_RATIO,
     POLITIES,
     POPULATION,
@@ -302,7 +303,7 @@ class MigrationParams:
     """``m_f`` (per year at a total famine shortfall)."""
     war_emigration: Param = 0.05
     """``m_w`` (per year at war pressure 1)."""
-    famine_threshold: Param = 0.9
+    famine_threshold: Param = FAMINE_THRESHOLD
     """``φ_c``, as in demography."""
     distance_scale: Param = 150_000.0
     """``λ`` (route cost, metre-equivalents)."""

@@ -1,7 +1,9 @@
-"""Production: each capacity source against hand calculations (rain-fed with cropping
-intensity, irrigation, groundwater routing and extraction, pastoralism, fishing, urban
-provisioning), food and surplus."""
+"""Production by livelihood: land potentials against hand calculations (rain-fed,
+canal, qanat with groundwater routing, summer crops, dates, pastoralism, fishing), the
+production function, the allocation of labour, the subsistence population, food, rent
+and urban provisioning."""
 
+import itertools
 import math
 from typing import Any
 
@@ -10,33 +12,52 @@ import pytest
 from systems_support import MESH, make_world, run, uniform_population
 
 from eranshahr.data.cities import CityPosition, CitySpec, city_layer
+from eranshahr.features.ids import feature_id
+from eranshahr.features.river import RiverLayer
 from eranshahr.layers import FunctionLayer
 from eranshahr.systems import ProductionParams, ProductionSystem
 from eranshahr.systems.production import (
+    NAMES,
+    allocate,
     closed_basins,
-    cropping_intensity,
     downslope,
     groundwater_extraction,
     miami_npp,
+    output,
+    people_of_labour,
+    ramp,
     salt_flats,
+    subsistence_population,
+    transhumance,
     trapezoid,
     water_factor,
 )
 
-Y = 0.015  # the default y_max
+Y = 0.02  # the default y_max
+PSI = 2.0  # the default irrigated ratio
+NEED = 250.0
 ONLY_FARMS = {
     "harvest_sd": 0.0,
     "pastoral_offtake": 0.0,
     "extraction_efficiency": 0.0,
+    "stream_efficiency": 0.0,
+    "rent_share": 0.4,  # the tests' round number (the default is calibrated)
     "fish_yield": 0.0,
     "river_fish_yield": 0.0,
 }
+RAIN, CANAL, STREAM, QANAT, SUMMER, DATES, PASTORAL, TRANSHUMANT, FISH = (
+    NAMES.index(k) for k in NAMES
+)
 
 
-def capacity(world: Any, **params: float) -> Any:
-    p = ProductionParams(**{**ONLY_FARMS, **params})  # type: ignore[arg-type]
-    pop = uniform_population(world, 1e-6)
+def capacity(world: Any, density: float = 1e-6, **params: Any) -> Any:
+    p = ProductionParams(**{**ONLY_FARMS, **params})
+    pop = uniform_population(world, density)
     return run(world, [ProductionSystem(p)], {"population": pop})
+
+
+def live(sim: Any) -> Any:
+    return sim.state["livelihoods"].value
 
 
 def test_suitability_factors() -> None:
@@ -44,48 +65,154 @@ def test_suitability_factors() -> None:
     np.testing.assert_allclose(trapezoid(t, 0, 8, 26, 33), [0, 0.5, 1, 1, 1, 0.5, 0])
     p = np.array([100.0, 150.0, 350.0, 550.0, 900.0])
     np.testing.assert_allclose(water_factor(p, 150, 550), [0, 0, 0.5, 1, 1])
-    np.testing.assert_allclose(
-        cropping_intensity(np.array([300.0, 550.0, 775.0, 1000.0, 2000.0]), 550, 1000, 2.0),
-        [1.0, 1.0, 1.5, 2.0, 2.0],
-    )
+    np.testing.assert_allclose(ramp(np.array([0.0, 21.0, 22.5, 30.0]), 21, 24), [0, 0, 0.5, 1])
     # Miami model: 1000 mm and 30 degC limited by rain; 0 degC by temperature
     npp = miami_npp(np.array([1000.0, 1000.0]), np.array([30.0, 0.0]))
     assert npp[0] == pytest.approx(3.0 * (1 - math.exp(-0.664)))
     assert npp[1] == pytest.approx(3.0 / (1 + math.exp(1.315)))
 
 
-def test_rainfed_capacity_and_food() -> None:
+def test_production_function() -> None:
+    """``Y = Λ (H/H°)^(1-a)``: ``Λ`` at the reference labour, constant returns to land
+    and labour together, diminishing returns to labour alone, 0 without either."""
+    lam, ref, a = 100.0, 4.0, 0.6
+
+    def f(h: float) -> float:
+        return float(output(np.array([lam]), np.array([ref]), np.array([a]), np.array([h]))[0])
+
+    assert f(ref) == pytest.approx(lam)
+    assert f(2 * ref) == pytest.approx(lam * 2**0.4)
+    two = output(np.array([2 * lam]), np.array([2 * ref]), np.array([a]), np.array([2 * ref]))
+    assert two[0] == pytest.approx(2 * f(ref))  # homogeneous of degree one
+    per_head = [f(h) / h for h in (1.0, 2.0, 4.0, 8.0)]
+    assert all(x > y for x, y in itertools.pairwise(per_head))
+    assert f(0.0) == 0.0
+    assert output(np.array([0.0]), np.array([ref]), np.array([a]), np.array([1.0]))[0] == 0.0
+
+
+def test_allocation_equalises_marginal_products() -> None:
+    """Two livelihoods at each of three nodes: the allocation spends all the labour, the
+    marginal products are equal (to ``w``), and moving labour either way lowers output.
+    A node with one livelihood puts everyone there; no labour, no allocation."""
+    lam = np.array([[100.0, 50.0, 80.0, 10.0], [300.0, 0.0, 20.0, 10.0]])
+    ref = np.array([[2.0, 1.0, 4.0, 1.0], [5.0, 0.0, 1.0, 1.0]])
+    alpha = np.array([0.7, 0.4])
+    h_tot = np.array([6.0, 3.0, 2.0, 0.0])
+    h, w = allocate(lam, ref, alpha, h_tot)
+    np.testing.assert_allclose(h.sum(axis=0), h_tot, rtol=1e-9)
+    y = output(lam, ref, alpha, h)
+    mp = (1 - alpha)[:, None] * y / np.where(h > 0, h, 1.0)
+    np.testing.assert_allclose(mp[:, 0], w[0], rtol=1e-6)
+    np.testing.assert_allclose(mp[:, 2], w[2], rtol=1e-6)
+    assert h[1, 1] == 0.0
+    assert h[0, 1] == pytest.approx(3.0)
+    assert w[3] == 0.0
+    assert np.all(h[:, 3] == 0.0)
+    for shift in (-0.1, 0.1):
+        moved = h.copy()
+        moved[0, 0] += shift
+        moved[1, 0] -= shift
+        assert output(lam, ref, alpha, moved)[:, 0].sum() < y[:, 0].sum()
+    # fixed shares (scenario): split as told over the livelihoods a node has
+    hs, _ = allocate(lam, ref, alpha, h_tot, shares=(0.25, 0.75))
+    np.testing.assert_allclose(hs[:, 0], [1.5, 4.5])
+    np.testing.assert_allclose(hs[:, 1], [3.0, 0.0])
+
+
+def test_subsistence_population() -> None:
+    """One livelihood, no town: the rent feeds the rural non-farm people, so ``K*``
+    solves ``(1 - θ) Y(H) = need H`` with ``H = (1 - σ) P`` in closed form; imports raise
+    it by ``I / (a (1 - σ) need)`` at most; a town's dwellers farm only in part; fixed
+    labour shares are used; a node with no land feeds what it imports."""
+    lam, ref, a, need, sigma, theta = 1e5, 2.0, 0.6, 250.0, 0.1, 0.3
+    one = (np.array([[lam]]), np.array([[ref]]), [a], need)
+    k = subsistence_population(*one, rent_share=theta, nonfarm=sigma)[0]
+    h = ((1 - theta) * lam * ref ** (a - 1) / need) ** (1 / a)
+    assert k == pytest.approx(h / (1 - sigma), rel=1e-6)
+    y = float(output(np.array([lam]), np.array([ref]), np.array([a]), np.array([h]))[0])
+    assert theta * y >= need * sigma * k  # the rent covers the non-farm people
+    assert (1 - theta) * y + need * sigma * k == pytest.approx(need * k, rel=1e-6)
+    k2 = subsistence_population(*one, 100 * need, rent_share=theta, nonfarm=sigma)[0]
+    assert k + 100.0 < k2 <= k + 100.0 / (a * (1 - sigma)) * (1 + 1e-6)
+    # a town with room for 50 dwellers, a fifth of whom farm
+    kt = subsistence_population(*one, rent_share=theta, nonfarm=sigma, town=50.0, town_farmers=0.2)[
+        0
+    ]
+    ht = 0.2 * 50.0 + 0.9 * (kt - 50.0)
+    np.testing.assert_allclose(people_of_labour(np.array([ht]), sigma, 50.0, 0.2), [kt])
+    yt = float(output(np.array([lam]), np.array([ref]), np.array([a]), np.array([ht]))[0])
+    fed = (1 - theta) * yt + min(theta * yt, need * (kt - ht))
+    assert fed == pytest.approx(need * kt, rel=1e-6)
+    assert kt > k  # the rent feeds the town dwellers (without them the state takes it)
+    # fixed shares: all labour on the first of two livelihoods = that livelihood alone
+    two = (np.array([[lam], [5 * lam]]), np.array([[ref], [ref]]), [a, a], need)
+    ks = subsistence_population(*two, rent_share=theta, nonfarm=sigma, shares=(1.0, 0.0))[0]
+    assert ks == pytest.approx(k, rel=1e-6)
+    assert subsistence_population(*two, rent_share=theta, nonfarm=sigma)[0] > 3 * k
+    # no land: imports alone
+    k3 = subsistence_population(np.zeros((1, 1)), np.zeros((1, 1)), [a], need, 300 * need)[0]
+    assert k3 == pytest.approx(300.0)
+
+
+def test_rainfed_potential_labour_and_food() -> None:
+    """Rain-fed cereals only (550 mm, 18 degC): ``Λ = y_max C m``, ``H° = C m ℓ / (10⁴
+    D)``; all farm labour works it; food is what the producers keep."""
     w = make_world()
     sim = capacity(w)
     mass = np.asarray(w.mass)
-    k_expected = Y * 1.0 * 1.0 * 0.5 * mass / 250.0  # y_max f_T f_W C m / need
-    np.testing.assert_allclose(sim.state["carrying_capacity"].value, k_expected, rtol=1e-12)
+    lv = live(sim)
+    np.testing.assert_allclose(lv.potential[RAIN], Y * 0.5 * mass, rtol=1e-12)
+    np.testing.assert_allclose(lv.reference[RAIN], 0.5 * mass * 40.0 / (1e4 * 100.0), rtol=1e-12)
+    assert np.all(np.delete(lv.potential, RAIN, axis=0) == 0.0)
     pop = uniform_population(w, 1e-6)
-    # labour-limited: P / (l K) = 1e-6 / (0.25 * 3e-5): 2/15 of the land is worked
-    food = 250.0 * k_expected * np.minimum(1.0, pop / (0.25 * k_expected))
-    np.testing.assert_allclose(sim.state["food"].value, food, rtol=1e-12)
-    np.testing.assert_allclose(sim.state["food_ratio"].value, food / (250.0 * pop), rtol=1e-12)
-    np.testing.assert_allclose(sim.state["surplus"].value, food - 250.0 * pop, rtol=1e-12)
-    src = sim.state["capacity_sources"].value
-    np.testing.assert_allclose(src.rainfed, k_expected, rtol=1e-12)
-    np.testing.assert_allclose(src.total, k_expected, rtol=1e-12)
+    farm = 0.9 * pop  # rural non-farm 10 %
+    np.testing.assert_allclose(lv.labour[RAIN], farm, rtol=1e-9)
+    y = Y * 0.5 * mass * (farm / lv.reference[RAIN]) ** 0.3
+    np.testing.assert_allclose(lv.output[RAIN], y, rtol=1e-9)
+    local = np.minimum(0.4 * y, NEED * 0.1 * pop)  # the rent feeds the non-farm first
+    food = 0.6 * y + local
+    np.testing.assert_allclose(sim.state["food"].value, food, rtol=1e-9)
+    np.testing.assert_allclose(sim.state["food_ratio"].value, food / (NEED * pop), rtol=1e-9)
+    np.testing.assert_allclose(sim.state["surplus"].value, 0.4 * y - local, rtol=1e-9)
+    # the state's grain fills the granaries up to a quarter year of need
+    np.testing.assert_allclose(
+        sim.state["granary"].value, np.minimum(0.4 * y - local, 0.25 * NEED * pop), rtol=1e-9
+    )
+    # K*: food per person at the need
+    k = sim.state["carrying_capacity"].value
+    h = 0.9 * k
+    yk = Y * 0.5 * mass * (h / lv.reference[RAIN]) ** 0.3
+    np.testing.assert_allclose(0.6 * yk + np.minimum(0.4 * yk, NEED * 0.1 * k), NEED * k, rtol=1e-6)
+    rows = sim.recorder.rows("production")
+    assert rows[0]["farm_share"] == pytest.approx(0.9)
+    assert rows[0]["output_rain"] == pytest.approx(y.sum())
 
 
-def test_wet_lands_are_cropped_every_year() -> None:
-    dry = capacity(make_world(precipitation=550.0)).state["carrying_capacity"].value
-    wet = capacity(make_world(precipitation=1000.0)).state["carrying_capacity"].value
-    mid = capacity(make_world(precipitation=775.0)).state["carrying_capacity"].value
-    np.testing.assert_allclose(wet, 2.0 * dry, rtol=1e-12)
-    np.testing.assert_allclose(mid, 1.5 * dry, rtol=1e-12)
+def test_summer_crops_and_dates_need_warmth_and_water() -> None:
+    """Summer crops on the summer-rain share of the dry cropland and on the share of
+    river land with summer water; dates on a share of the hot irrigated land."""
+    mass = np.asarray(make_world().mass)
+    wet = live(capacity(make_world(precipitation=775.0)))  # half-way to P_wet
+    np.testing.assert_allclose(wet.potential[SUMMER], 0.04 * 0.5 * 0.5 * mass, rtol=1e-12)
+    cool = live(capacity(make_world(precipitation=775.0, temperature=13.0)))
+    np.testing.assert_allclose(cool.potential[SUMMER], 0.5 * wet.potential[SUMMER], rtol=1e-12)
+    hot = live(capacity(make_world(precipitation=100.0, temperature=25.0, irrigated_fraction=0.5)))
+    # all cropland irrigated (f_T = 1 at 25 degC); a tenth under palms
+    np.testing.assert_allclose(hot.potential[DATES], 0.25 * 0.1 * 0.5 * mass, rtol=1e-12)
+    np.testing.assert_allclose(hot.potential[CANAL], Y * PSI * 0.9 * 0.5 * mass, rtol=1e-12)
+    np.testing.assert_allclose(hot.potential[SUMMER], 0.04 * 0.2 * 0.5 * mass, rtol=1e-12)
+    assert np.all(hot.potential[RAIN] == 0.0)  # f_W = 0 at 100 mm
 
 
 def test_irrigation_supply_and_tech() -> None:
     # dry (f_W = 0): only the irrigated half of the cropland yields, psi * supply
     w = make_world(precipitation=100.0, irrigated_fraction=0.25, irrigation_supply=0.5)
     sim = capacity(w)
-    y = Y * (0.5 * 0.0 + 0.5 * 1.6 * 0.5)
-    expected = y * 0.5 * np.asarray(w.mass) / 250.0
-    np.testing.assert_allclose(sim.state["carrying_capacity"].value, expected, rtol=1e-12)
+    lv = live(sim)
+    np.testing.assert_allclose(
+        lv.potential[CANAL], Y * PSI * 0.5 * 0.25 * np.asarray(w.mass), rtol=1e-12
+    )
+    assert np.all(lv.potential[RAIN] == 0.0)
     harvest = sim.state["harvest"].value
     np.testing.assert_allclose(harvest.irrigated_share, 0.5)
     np.testing.assert_allclose(harvest.water_factor, 0.0)
@@ -140,21 +267,19 @@ def test_salt_flats_have_no_pasture_nor_qanats() -> None:
         lambda t, p: 500.0 + 0.01 * np.hypot(p[:, 0] - 50_000.0, p[:, 1] - 25_000.0),
     )
     w = make_world(layers=[bowl], cropland_fraction=0.0, precipitation=100.0)
-    src = capacity(w, pastoral_offtake=0.05, salt_basin=1e8).state["capacity_sources"].value
+    past = live(capacity(w, pastoral_offtake=0.05, salt_basin=1e8)).potential[PASTORAL]
     floor = r <= 5_000.0 - 1e-6  # within 50 m of the sink at 0.01 m/m
     assert floor.any()
-    assert np.all(src.pastoral[floor] == 0.0)
-    assert np.all(src.pastoral[r > 6_000.0] > 0.0)
-    wet = (
+    assert np.all(past[floor] == 0.0)
+    assert np.all(past[r > 6_000.0] > 0.0)
+    wet = live(
         capacity(
             make_world(layers=[bowl], cropland_fraction=0.0, precipitation=300.0),
             pastoral_offtake=0.05,
             salt_basin=1e8,
         )
-        .state["capacity_sources"]
-        .value
-    )
-    assert np.all(wet.pastoral > 0.0)
+    ).potential[PASTORAL]
+    assert np.all(wet > 0.0)
 
 
 def test_downslope_receivers_on_a_tilted_plane() -> None:
@@ -179,70 +304,185 @@ def test_groundwater_irrigates_the_piedmont_from_the_mountain_rain() -> None:
         return make_world(layers=[elev, r])
 
     sim = capacity(world(), extraction_efficiency=0.3)
-    src = sim.state["capacity_sources"].value
+    lam = live(sim).potential
     plain = x >= 30_000.0
-    assert src.rainfed[plain].sum() == 0.0
-    assert src.groundwater[plain].sum() > 0.0
+    assert lam[RAIN][plain].sum() == 0.0
+    assert lam[QANAT][plain].sum() > 0.0
     # water balance: what is taken never exceeds the recharge
     mass = np.asarray(sim.world.mass)
     recharge = 0.1 * np.maximum(0.0, rain.values(0.0, MESH.nodes) - 100.0) * 1e-3 * mass
     gamma = sim.state["harvest"].value.groundwater_share
     taken = gamma * 0.8 * 0.5 * mass
     assert taken.sum() <= recharge.sum() * (1 + 1e-12)
-    k_gw = Y * 1.6 * gamma * 0.5 * mass / 250.0
-    np.testing.assert_allclose(src.groundwater, k_gw, rtol=1e-12)
-    drought = capacity(world(0.7), extraction_efficiency=0.3).state["capacity_sources"].value
+    np.testing.assert_allclose(lam[QANAT], Y * PSI * gamma * 0.5 * mass, rtol=1e-12)
+    drought = live(capacity(world(0.7), extraction_efficiency=0.3)).potential[QANAT]
     # recharge falls from 0.1 * 500 to 0.1 * 320 mm (plain: none either way)
-    assert drought.groundwater.sum() == pytest.approx(src.groundwater.sum() * 320 / 500, rel=0.05)
+    assert drought.sum() == pytest.approx(lam[QANAT].sum() * 320 / 500, rel=0.05)
 
 
-def test_pastoral_capacity() -> None:
+def test_streams_irrigate_the_valley_floor_from_the_mountain_snowmelt() -> None:
+    """A snowy mountain (west, 600 mm at 2 degC) above a dry plain (300 mm, 18 degC):
+    snowmelt runoff (``c_snow = 0.4``) reaches the plain's weirs and irrigates part of its
+    cropland; the water diverted never exceeds the runoff; a drought lowers it; summer-rain
+    land (1000 mm) grows rice, not stream-irrigated cereals."""
+    x = MESH.nodes[:, 0]
+    elev = FunctionLayer("elevation", lambda t, p: 2000.0 - 0.019 * p[:, 0])
+
+    def mountain(p: Any) -> Any:
+        return p[:, 0] < 30_000.0
+
+    def world(scale: float = 1.0, plain_rain: float = 300.0, **kw: Any) -> Any:
+        rain = FunctionLayer(
+            "precipitation", lambda t, p: scale * np.where(mountain(p), 600.0, plain_rain)
+        )
+        temp = FunctionLayer("temperature", lambda t, p: np.where(mountain(p), 2.0, 18.0))
+        return make_world(layers=[elev, rain, temp], **kw)
+
+    sim = capacity(world(), stream_efficiency=0.3)
+    lv = live(sim)
+    plain = x >= 30_000.0
+    assert lv.potential[STREAM][plain].sum() > 0.0
+    chi = sim.state["harvest"].value.stream_share
+    mass = np.asarray(sim.world.mass)
+    np.testing.assert_allclose(
+        lv.potential[STREAM], Y * PSI * np.where(plain, 1.0, 0.25) * chi * 0.5 * mass, rtol=1e-12
+    )
+    p = np.where(x < 30_000.0, 600.0, 300.0)
+    c = np.where(x < 30_000.0, 0.4, 0.1)
+    runoff = c * (p - 100.0) * 1e-3 * mass
+    assert (chi * 0.8 * 0.5 * mass).sum() <= runoff.sum() * (1 + 1e-12)
+    # the rain-fed and stream-irrigated cropland never overlap
+    f_t = np.where(x < 30_000.0, 0.25, 1.0)  # 2 degC on the trapezoid (0, 8, ...)
+    f_w = np.clip((p - 150) / 400, 0, 1)
+    np.testing.assert_allclose(
+        lv.potential[RAIN], Y * f_t * f_w * (1 - chi) * 0.5 * mass, rtol=1e-12
+    )
+    drought = live(capacity(world(0.7), stream_efficiency=0.3)).potential[STREAM]
+    assert drought.sum() < 0.8 * lv.potential[STREAM].sum()
+    # a large river across the plain (x = 60 km) takes the snowmelt that reaches it:
+    # the cropland beyond gets only the plain's own runoff
+    ys = np.arange(50_000.0, -1.0, -2_500.0)
+    ends = {feature_id("node", f"n{q}"): (60_000.0, y) for q, y in enumerate(ys)}
+    river = RiverLayer(ends, tol=1.0, widths={})
+    for q in range(len(ys) - 1):
+        river = river.add_edge(
+            feature_id("river", f"r{q}"),
+            feature_id("node", f"n{q}"),
+            feature_id("node", f"n{q + 1}"),
+            width=200.0,
+        )
+    crossed = live(capacity(world(features={"rivers": river}), stream_efficiency=0.3)).potential[
+        STREAM
+    ]
+    beyond = x > 62_000.0
+    assert crossed[beyond].sum() < 0.7 * lv.potential[STREAM][beyond].sum()
+    np.testing.assert_allclose(crossed[x < 55_000.0], lv.potential[STREAM][x < 55_000.0])
+    wet = live(capacity(world(plain_rain=1000.0), stream_efficiency=0.3)).potential[STREAM]
+    assert wet[plain].sum() == 0.0
+
+
+def test_transhumance_pairs_summer_and_winter_pastures() -> None:
+    """``transhumance``: a range with summer forage for 100 and winter pastures for 300
+    (``ω = 0.5``): herds of ``2 min(100, 150) = 200``, half counted on each pasture, and
+    the winter herders displace 100 residents; a node out of reach takes no part."""
+    alpine = np.array([60.0, 40.0, 0.0, 0.0, 0.0])
+    lowland = np.array([0.0, 0.0, 200.0, 100.0, 50.0])
+    ranges = np.array([0, 0, 0, 0, -1])
+    herders, displaced = transhumance(alpine, lowland, ranges, 0.5)
+    np.testing.assert_allclose(herders, [60.0, 40.0, 200 / 3, 100 / 3, 0.0])
+    np.testing.assert_allclose(displaced, [0.0, 0.0, 200 / 3, 100 / 3, 0.0])
+    assert herders.sum() == pytest.approx(200.0)
+    # little winter pasture: it limits the herds
+    h2, d2 = transhumance(alpine, lowland / 10, ranges, 0.5)
+    assert h2.sum() == pytest.approx(2 * 0.5 * 30.0)
+    assert d2.sum() == pytest.approx(15.0)
+
+
+def test_transhumance_through_the_system() -> None:
+    """Snow-bound mountain pasture (west, 2 degC) and a warm steppe (east): the herds
+    summer in the mountains and winter on the steppe within reach; the mountain adds
+    ``min(S, ω W)`` herders in all; out of reach, the mountain carries none."""
+    x = MESH.nodes[:, 0]
+    temp = FunctionLayer("temperature", lambda t, p: np.where(p[:, 0] < 30_000.0, 2.0, 18.0))
+    w = make_world(layers=[temp], cropland_fraction=0.0, precipitation=300.0)
+    lv = live(capacity(w, pastoral_offtake=0.05))
+    mountain = x < 30_000.0
+    assert np.all(lv.reference[PASTORAL][mountain] == 0.0)
+    assert np.all(lv.reference[TRANSHUMANT][mountain] > 0.0)
+    assert lv.reference[TRANSHUMANT][~mountain].sum() > 0.0
+    flat = live(
+        capacity(make_world(cropland_fraction=0.0, precipitation=300.0), pastoral_offtake=0.05)
+    )
+    npp_m = min(3.0 * (1 - math.exp(-0.000664 * 300.0)), 3.0 / (1 + math.exp(1.315 - 0.119 * 2.0)))
+    mass = np.asarray(w.mass)
+    s_alp = (mass * npp_m * 0.05 / 1e4)[mountain].sum()
+    w_low = flat.reference[PASTORAL][~mountain].sum()
+    gain = min(s_alp, 0.5 * w_low)
+    total = lv.reference[[PASTORAL, TRANSHUMANT]].sum()
+    assert total == pytest.approx(w_low + gain, rel=1e-9)
+    assert lv.reference[TRANSHUMANT].sum() == pytest.approx(2 * gain, rel=1e-9)
+    near = live(capacity(w, pastoral_offtake=0.05, transhumance_range=1.0))
+    # with no reach only the mountain nodes themselves (no winter forage) form ranges
+    assert near.reference[TRANSHUMANT].sum() == 0.0
+
+
+def test_pastoral_potential() -> None:
+    """The reference labour of herding is the persons the usable forage carries
+    (``H° = area NPP g a φ_past / F_person``) and ``Λ = q_P H°``."""
     w = make_world(cropland_fraction=0.0, precipitation=175.0, land_fraction=0.5)
-    sim = capacity(w, pastoral_offtake=0.05)
+    mass = np.asarray(w.mass)
+    ref = live(capacity(w, pastoral_offtake=0.05)).reference[PASTORAL]
     npp = 3.0 * (1 - math.exp(-0.000664 * 175.0))  # kg/m2/yr, rain-limited at 18 degC
     arid = (175.0 - 50.0) / (200.0 - 50.0)  # usable share of the forage at 175 mm
-    npp *= arid
-    expected = 0.5 * np.asarray(w.mass) * npp * 0.05 / 10_000.0
-    np.testing.assert_allclose(sim.state["carrying_capacity"].value, expected, rtol=1e-12)
-    density = expected.sum() / np.asarray(w.mass).sum() * 1e6 / 0.5
+    expected = 0.5 * mass * npp * arid * 0.05 / 10_000.0
+    np.testing.assert_allclose(ref, expected, rtol=1e-12)
+    pot = live(capacity(w, pastoral_offtake=0.05)).potential[PASTORAL]
+    np.testing.assert_allclose(pot, 400.0 * expected, rtol=1e-12)
+    density = expected.sum() / mass.sum() * 1e6 / 0.5
     assert 0.5 < density < 3.0  # persons per km2 of land: a nomad density
-    # no usable forage at 50 mm and below (hyper-arid)
-    dry = capacity(make_world(cropland_fraction=0.0, precipitation=50.0), pastoral_offtake=0.05)
-    assert np.all(dry.state["carrying_capacity"].value == 0.0)
-    # closed forest: grazing at 0.3 at 1000 mm
-    forest = capacity(
-        make_world(cropland_fraction=0.0, precipitation=1000.0), pastoral_offtake=0.05
+    dry = live(
+        capacity(make_world(cropland_fraction=0.0, precipitation=50.0), pastoral_offtake=0.05)
     )
+    assert np.all(dry.reference[PASTORAL] == 0.0)  # hyper-arid
     npp_f = 3.0 * (1 - math.exp(-0.664))
+    forest = live(
+        capacity(make_world(cropland_fraction=0.0, precipitation=1000.0), pastoral_offtake=0.05)
+    )
     np.testing.assert_allclose(
-        forest.state["carrying_capacity"].value,
-        np.asarray(w.mass) * npp_f * 0.3 * 0.05 / 10_000.0,
-        rtol=1e-12,
+        forest.reference[PASTORAL], mass * npp_f * 0.3 * 0.05 / 1e4, rtol=1e-12
     )
-    # above the treeline (below 4 degC) the same rain feeds open alpine pasture: no forest
-    cold = capacity(
-        make_world(cropland_fraction=0.0, precipitation=1000.0, temperature=3.0),
-        pastoral_offtake=0.05,
+    # snow-bound pastures (3 degC) with no winter pasture in reach carry no herds
+    cold = live(
+        capacity(
+            make_world(cropland_fraction=0.0, precipitation=1000.0, temperature=3.0),
+            pastoral_offtake=0.05,
+        )
     )
-    npp_c = min(npp_f, 3.0 / (1 + math.exp(1.315 - 0.119 * 3.0)))
-    np.testing.assert_allclose(
-        cold.state["carrying_capacity"].value,
-        np.asarray(w.mass) * npp_c * 0.05 / 10_000.0,
-        rtol=1e-12,
-    )
-    # regression (P4.1 review): the pasture is the land not under crops, L - C (cropland
-    # is a share of the whole node), not (1 - C) L; cropland beyond the land is capped
+    assert np.all(cold.reference[[PASTORAL, TRANSHUMANT]] == 0.0)
+    # the pasture is the land not under crops, L - C; cropland beyond the land is capped
     for crop, pasture in ((0.3, 0.2), (0.8, 0.0)):
         mixed = make_world(cropland_fraction=crop, precipitation=175.0, land_fraction=0.5)
-        src = capacity(mixed, pastoral_offtake=0.05).state["capacity_sources"].value
-        np.testing.assert_allclose(
-            src.pastoral, pasture * np.asarray(w.mass) * npp * 0.05 / 10_000.0, rtol=1e-12
-        )
-    capped = capacity(make_world(cropland_fraction=0.8, precipitation=400.0, land_fraction=0.5))
-    half = capacity(make_world(cropland_fraction=0.5, precipitation=400.0, land_fraction=0.5))
-    np.testing.assert_allclose(
-        capped.state["carrying_capacity"].value, half.state["carrying_capacity"].value
+        r = live(capacity(mixed, pastoral_offtake=0.05)).reference[PASTORAL]
+        np.testing.assert_allclose(r, pasture * mass * npp * arid * 0.05 / 1e4, rtol=1e-12)
+    capped = live(
+        capacity(make_world(cropland_fraction=0.8, precipitation=400.0, land_fraction=0.5))
     )
+    half = live(capacity(make_world(cropland_fraction=0.5, precipitation=400.0, land_fraction=0.5)))
+    np.testing.assert_allclose(capped.potential, half.potential)
+
+
+def test_herders_live_better_than_farmers_on_poor_land() -> None:
+    """Steppe with some cropland: herding has a high land elasticity and output per
+    person, so labour goes to it until the marginal products match, and herders' output
+    per head exceeds the farmers'."""
+    w = make_world(precipitation=300.0, cropland_fraction=0.1)
+    lv = live(capacity(w, density=3e-6, pastoral_offtake=0.05))
+    assert np.all(lv.labour[PASTORAL] > 0)
+    assert np.all(lv.labour[RAIN] > 0)
+    per_head = lv.output / np.where(lv.labour > 0, lv.labour, 1.0)
+    assert np.all(per_head[PASTORAL] > per_head[RAIN])
+    mp = (1 - lv.alpha)[:, None] * per_head
+    np.testing.assert_allclose(mp[RAIN], mp[PASTORAL], rtol=1e-6)
 
 
 def test_fish_are_landed_within_range() -> None:
@@ -251,18 +491,17 @@ def test_fish_are_landed_within_range() -> None:
     land = FunctionLayer("land_fraction", lambda t, p: (p[:, 0] >= 50_000.0).astype(float))
     depth = FunctionLayer("water_depth", lambda t, p: np.where(p[:, 0] < 50_000.0, 20.0, 0.0))
     w = make_world(layers=[land, depth], cropland_fraction=0.0)
-    sim = capacity(w, fish_yield=0.001)
-    src = sim.state["capacity_sources"].value
+    fish = live(capacity(w, fish_yield=0.001)).potential[FISH]
     x = MESH.nodes[:, 0]
     mass = np.asarray(w.mass)
     water = (x < 50_000.0) & (x >= 50_000.0 - 15_000.0 - 1e-6)
-    expected = 0.3 * 0.001 * mass[water].sum() / 250.0
-    assert src.fish.sum() == pytest.approx(expected, rel=1e-12)
-    assert np.all(src.fish[x < 50_000.0] == 0.0)  # landed on land nodes only
-    assert src.fish[x == 50_000.0].sum() == pytest.approx(expected, rel=1e-12)
+    expected = 0.3 * 0.001 * mass[water].sum()  # kg grain-eq
+    assert fish.sum() == pytest.approx(expected, rel=1e-12)
+    assert np.all(fish[x < 50_000.0] == 0.0)  # landed on land nodes only
+    assert fish[x == 50_000.0].sum() == pytest.approx(expected, rel=1e-12)
     deep = FunctionLayer("water_depth", lambda t, p: np.where(p[:, 0] < 50_000.0, 200.0, 0.0))
     sim2 = capacity(make_world(layers=[land, deep], cropland_fraction=0.0), fish_yield=0.001)
-    assert sim2.state["capacity_sources"].value.fish.sum() == pytest.approx(0.2 * expected)
+    assert live(sim2).potential[FISH].sum() == pytest.approx(0.2 * expected)
 
 
 class _Identity:
@@ -278,44 +517,93 @@ def cities(*specs: tuple[str, tuple[float, float], float]):  # type: ignore[no-u
     return city_layer(located, _Identity())  # type: ignore[arg-type]
 
 
-def test_cities_are_fed_from_their_hinterland_and_capacity_is_conserved() -> None:
-    town = cities(("town", (50_000.0, 25_000.0), 300.0))
-    w = make_world(features={"cities": town})
-    alone = capacity(make_world()).state["carrying_capacity"].value
-    sim = capacity(w, marketed_share=0.2, supply_scale=50_000.0)
-    k = sim.state["carrying_capacity"].value
-    src = sim.state["capacity_sources"].value
-    assert k.sum() == pytest.approx(alone.sum(), rel=1e-12)  # moved, not made
+def test_cities_are_fed_from_the_rent_of_their_hinterland() -> None:
+    """A town of 1000 (its extent covers parts of a few nodes of 2500 people): its people
+    live at those nodes, a fifth of them farm; the rent feeds the non-farm people where
+    it is raised, then the town from the land around it, more from near than far;
+    exports equal imports; the town takes no one from farther away."""
+    density = 1e-4  # 2500 persons per 5 km cell: the land barely feeds them
+    town = cities(("town", (50_000.0, 25_000.0), 1000.0))
+    sim = capacity(
+        make_world(features={"cities": town}),
+        density,
+        supply_scale=50_000.0,
+        relief_threshold=0.0,  # granaries shut: food is what was grown and sent
+    )
+    lv = live(sim)
+    pop = uniform_population(sim.world, density)
+    dwellers = lv.urban / 0.8
+    assert dwellers.sum() == pytest.approx(1000.0)
+    assert np.count_nonzero(dwellers) <= 6  # the nodes of its extent only
+    np.testing.assert_allclose(lv.farm, 0.2 * dwellers + 0.9 * (pop - dwellers), rtol=1e-9)
+    assert lv.exports.sum() == pytest.approx(lv.imports.sum())  # moved, not made
+    assert lv.imports.sum() > 0
+    assert np.all(lv.imports[dwellers == 0] == 0.0)
     node = int(np.argmin(np.hypot(*(MESH.nodes - (50_000.0, 25_000.0)).T)))
-    assert src.imports[node] == pytest.approx(300.0)  # demand met
-    assert src.exports.sum() == pytest.approx(300.0)
-    assert k[node] == pytest.approx(alone[node] - src.exports[node] + 300.0)
-    # exports fall with route cost: the near nodes give more per capacity
     d = np.hypot(*(MESH.nodes - MESH.nodes[node]).T)
-    share = src.exports / alone
+    rent = 0.4 * lv.output.sum(axis=0)
+    share = np.where(rent > 0, lv.exports / np.where(rent > 0, rent, 1.0), 0.0)
     assert share[(d > 0) & (d < 6_000)].mean() > share[d > 40_000].mean()
-    # a city too large for its reach: imports are capped by the marketed share
-    big = cities(("town", (50_000.0, 25_000.0), 1e9))
-    sim = capacity(make_world(features={"cities": big}), marketed_share=0.2)
-    got = sim.state["capacity_sources"].value.imports.sum()
-    assert got < 0.2 * alone.sum()
+    nonfarm = lv.urban + lv.nonfarm
+    local = np.minimum(rent, NEED * nonfarm)
+    food = sim.state["food"].value
+    np.testing.assert_allclose(food, 0.6 * lv.output.sum(axis=0) + local + lv.imports, rtol=1e-9)
     rows = sim.recorder.rows("provisioning")
-    assert rows
-    assert rows[0]["imports"] == pytest.approx(got)
+    assert rows[0]["imports"] == pytest.approx(lv.imports.sum())
+    assert rows[0]["dwellers"] == pytest.approx(1000.0)
+    # a town larger than the people at its extent: they all live in it, and no more
+    big = cities(("town", (50_000.0, 25_000.0), 20_000.0))
+    lb = live(capacity(make_world(features={"cities": big}), density))
+    dw = lb.urban / 0.8
+    assert dw.sum() < 20_000.0
+    assert np.all(dw <= pop * (1 + 1e-12))
+    assert dw[node] == pytest.approx(pop[node])
+
+
+def test_the_food_balance_closes() -> None:
+    """Every kg produced is eaten, consumed by the state, stored, spoiled or exported:
+    ``production = food + state + Δstock + spoiled + exports - imports`` every year, in
+    a world with a town and harvests bad enough to open the granaries."""
+    town = cities(("town", (50_000.0, 25_000.0), 2_000.0))
+    w = make_world(features={"cities": town}, precipitation=300.0)
+    params = ProductionParams(harvest_sd=0.6, harvest_cell=20_000.0, granary_size=1.0)
+    sim = run(
+        w, [ProductionSystem(params)], {"population": uniform_population(w, 3e-6)}, years=40.0
+    )
+    rows = sim.recorder.rows("production")
+    stock = 0.0
+    drawn = 0.0
+    for r in rows:
+        delta = r["granary_stock"] - stock
+        stock = r["granary_stock"]
+        drawn += r["granary_drawn"]
+        balance = (
+            r["food"]
+            + r["state_consumption"]
+            + delta
+            + r["granary_spoiled"]
+            + r["exports"]
+            - r["imports"]
+        )
+        assert balance == pytest.approx(r["production"], rel=1e-9)
+        assert r["exports"] == pytest.approx(r["imports"], rel=1e-9)
+    assert drawn > 0  # the granaries relieved some famine
 
 
 def test_a_dearer_route_starves_the_city() -> None:
-    town = cities(("town", (50_000.0, 25_000.0), 1e9))
-    cheap = capacity(make_world(features={"cities": town}), marketed_share=0.2)
+    town = cities(("town", (50_000.0, 25_000.0), 20_000.0))
+    cheap = capacity(make_world(features={"cities": town}), 1e-4, supply_scale=10_000.0)
     dear = capacity(
         make_world(
-            features={"cities": town}, layers=[FunctionLayer("movement_cost", lambda t, p: 3.0)]
+            features={"cities": town}, layers=[FunctionLayer("movement_cost", lambda t, p: 10.0)]
         ),
-        marketed_share=0.2,
+        1e-4,
+        supply_scale=10_000.0,
     )
-    a = cheap.state["capacity_sources"].value.imports.sum()
-    b = dear.state["capacity_sources"].value.imports.sum()
+    a = live(cheap).imports.sum()
+    b = live(dear).imports.sum()
     assert b < 0.7 * a
+    assert cheap.state["food_ratio"].value.min() > dear.state["food_ratio"].value.min()
 
 
 def test_harvest_noise_has_mean_one_and_is_shared_by_cells() -> None:

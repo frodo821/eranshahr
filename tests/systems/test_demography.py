@@ -1,5 +1,6 @@
-"""Demography: exact logistic growth, famine/war/epidemic mortality, and the famine
-event that explains itself."""
+"""Demography: births and deaths driven by food per person (the Malthusian equilibrium
+at the subsistence population), famine/war/epidemic mortality, and the famine event
+that explains itself."""
 
 import math
 
@@ -15,11 +16,13 @@ from eranshahr.state.variables import NodalProvenance
 from eranshahr.systems import (
     DemographyParams,
     DemographySystem,
+    MigrationParams,
     MortalityShock,
     ProductionParams,
     ProductionSystem,
 )
-from eranshahr.systems.demography import logistic
+from eranshahr.systems.common import FAMINE_THRESHOLD
+from eranshahr.systems.demography import vital_rates
 
 N = 10
 
@@ -38,18 +41,19 @@ def fixed_inputs(n: int, k: float, phi: float, war: float | None = None) -> dict
     return out
 
 
-def test_logistic_is_exact_and_never_overshoots() -> None:
-    p, k, r = np.array([10.0, 50.0, 100.0, 150.0]), np.full(4, 100.0), 0.02
-    one = logistic(p, k, r, 30.0)
-    expected = k * p * math.exp(r * 30) / (k + p * (math.exp(r * 30) - 1))
-    np.testing.assert_allclose(one[:3], expected[:3])
-    assert one[3] == 150.0  # above K: no growth
-    # thirty one-year steps equal one thirty-year step (the exact solution)
-    many = p[:3].copy()
-    for _ in range(30):
-        many = logistic(many, k[:3], r, 1.0)
-    np.testing.assert_allclose(many, one[:3], rtol=1e-12)
-    assert np.all(one <= np.maximum(k, p))
+def test_vital_rates() -> None:
+    """``b = b0 min(φ, φ_sat)^η_b``, ``d = b0 max(φ, φ_min)^(-η_d)``: stationary at the
+    need, growing above, shrinking below; births saturate, deaths stop at the floor."""
+    p = DemographyParams()
+    phi = np.array([0.1, 0.5, 1.0, 1.2, 1.5, 3.0])
+    b, d = vital_rates(phi, p)
+    np.testing.assert_allclose(b, 0.04 * np.minimum(phi, 1.5) ** 0.3)
+    np.testing.assert_allclose(d, 0.04 * np.maximum(phi, 0.2) ** -0.5)
+    assert b[2] == pytest.approx(d[2])
+    r = b - d
+    assert r[0] < r[1] < 0.0 < r[3] < r[4] < r[5] < 0.03  # births saturate, deaths fall
+    assert 0.004 < r[3] < 0.01  # 0.6 %/yr with a fifth more food than needed
+    assert r[4] < 0.015  # pre-modern growth stays near 1 %/yr with ample food
 
 
 def test_growth_through_the_engine() -> None:
@@ -58,18 +62,40 @@ def test_growth_through_the_engine() -> None:
     sim = run(
         w,
         [DemographySystem()],
-        {"population": pop, **fixed_inputs(w.n_nodes, 1000.0, 2.0)},
+        {"population": pop, **fixed_inputs(w.n_nodes, 1000.0, 1.2)},
         years=10.0,
     )
-    expected = logistic(pop, np.full(w.n_nodes, 1000.0), 0.005, 10.0)
-    np.testing.assert_allclose(sim.state["population"].value, expected, rtol=1e-12)
+    b, d = vital_rates(np.array([1.2]), DemographyParams())
+    np.testing.assert_allclose(
+        sim.state["population"].value, 100.0 * np.exp(10 * float((b - d)[0])), rtol=1e-12
+    )
+
+
+def test_population_settles_at_the_subsistence_population() -> None:
+    """Production and demography together on a uniform world: from above and below the
+    population tends to ``K*`` (food per person at the need), where it is stationary."""
+    w = make_world()
+    params = ProductionParams(harvest_sd=0.0, pastoral_offtake=0.0, extraction_efficiency=0.0)
+    probe = run(w, [ProductionSystem(params)], {"population": np.full(w.n_nodes, 1.0)}, years=1.0)
+    k = np.asarray(probe.state["carrying_capacity"].value)
+    for start in (0.5, 2.0):
+        sim = run(
+            w,
+            [ProductionSystem(params), DemographySystem()],
+            {"population": start * k},
+            years=600.0,
+        )
+        pop = np.asarray(sim.state["population"].value)
+        np.testing.assert_allclose(pop, k, rtol=0.02)
+        phi = np.asarray(sim.state["food_ratio"].value)
+        np.testing.assert_allclose(phi, 1.0, atol=0.02)
 
 
 def test_famine_mortality() -> None:
     w = make_world()
     n = w.n_nodes
     pop = np.full(n, 1000.0)
-    params = DemographyParams(growth_rate=0.0, famine_event_min=1.0)
+    params = DemographyParams(birth_rate=0.0, famine_threshold=0.9, famine_event_min=1.0)
     sim = run(w, [DemographySystem(params)], {"population": pop, **fixed_inputs(n, 900.0, 0.45)})
     # shortfall 1 - 0.45 / 0.9 = 0.5; survivors exp(-0.3 * 0.5)
     np.testing.assert_allclose(sim.state["population"].value, 1000.0 * math.exp(-0.15))
@@ -79,11 +105,34 @@ def test_famine_mortality() -> None:
     assert famine.magnitude == pytest.approx(row["famine_deaths"])
 
 
+def test_spin_up_holds_the_vital_rates() -> None:
+    """During the spin-up (the first ``spin_up`` years) a hungry population neither
+    starves nor grows; afterwards the famine strikes."""
+    w = make_world()
+    n = w.n_nodes
+    params = DemographyParams(famine_event_min=1.0, spin_up=3.0)
+    sim = run(
+        w,
+        [DemographySystem(params)],
+        {"population": np.full(n, 1000.0), **fixed_inputs(n, 900.0, 0.45)},
+        years=5.0,
+    )
+    rows = sim.recorder.rows("demography")
+    assert [r["famine_deaths"] > 0 for r in rows] == [False, False, False, True, True]
+    assert all(r["growth"] == pytest.approx(0.0, abs=1e-9) for r in rows[:3])
+    assert len(sim.log.query(kind="famine")) == 2
+
+
+def test_the_famine_threshold_is_shared() -> None:
+    assert DemographyParams().famine_threshold == MigrationParams().famine_threshold
+    assert DemographyParams().famine_threshold == FAMINE_THRESHOLD
+
+
 def test_war_and_epidemic_mortality() -> None:
     w = make_world()
     n = w.n_nodes
     plague = MortalityShock("plague", 2.0, 4.0, 0.1, detail="test")
-    params = DemographyParams(growth_rate=0.0, shocks=(plague,), war_mortality=0.02)
+    params = DemographyParams(birth_rate=0.0, shocks=(plague,), war_mortality=0.02)
     sim = run(
         w,
         [DemographySystem(params)],
@@ -110,7 +159,8 @@ def test_the_event_log_explains_a_famine() -> None:
     w = type(w)(w.mesh, w.layers.override("precipitation", drought))
     params = ProductionParams(harvest_sd=0.0, pastoral_offtake=0.0, extraction_efficiency=0.0)
     production = ProductionSystem(params)
-    k0 = 0.015 * 0.625 * 0.5 * np.asarray(w.mass) / 250.0  # default y_max; f_W(400) = 0.625
+    probe = run(w, [production], {"population": np.full(w.n_nodes, 1.0)}, years=1.0)
+    k0 = np.asarray(probe.state["carrying_capacity"].value)  # the subsistence population
     sim = run(
         w,
         [production, DemographySystem(DemographyParams(famine_event_min=1.0))],

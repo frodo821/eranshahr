@@ -8,7 +8,9 @@ downloaded with ``--download`` if absent)::
 
 Prints the total population per century against HYDE (base, lower, upper), taxes and
 military strength per polity, the busiest trade routes, the largest famine and why, and
-the drought's effect, the carrying capacity by source against HYDE per region (P4.1);
+the drought's effect, the subsistence population ``K*`` by livelihood against HYDE per
+region with the farm share, labour shares and output per head by livelihood (P4.2; the
+Alborz slopes, north and south faces, shown apart);
 writes run outputs (Parquet tables, events, snapshots, run.json)
 to ``<data>/cache/runs/p4/<scenario>/`` and figures to ``<data>/cache/figures/``.
 """
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
 import sys
 import time
 from pathlib import Path
@@ -42,7 +45,15 @@ from eranshahr.data.study_area import POPULATION_LOWER, POPULATION_UPPER  # noqa
 from eranshahr.engine.simulation import Simulation  # noqa: E402
 from eranshahr.layers.names import POPULATION_DENSITY  # noqa: E402
 from eranshahr.mesh.fields import MeshField  # noqa: E402
-from scenarios.sasanian import MESOPOTAMIA, Baseline, Drought, build, places, simulate  # noqa: E402
+from scenarios.sasanian import (  # noqa: E402
+    MESOPOTAMIA,
+    SPIN_UP,
+    Baseline,
+    Drought,
+    build,
+    places,
+    simulate,
+)
 
 CENTURIES = (200.0, 300.0, 400.0, 500.0, 600.0, 700.0)
 MAP_YEARS = (300.0, 500.0, 700.0)
@@ -64,6 +75,15 @@ def hyde_totals(area: Any) -> dict[str, list[float]]:
     return out
 
 
+class NoSpinUp(Baseline):
+    """The baseline without the spin-up (vital rates from the first year)."""
+
+    def system_params(self, p: Any) -> dict[str, Any]:
+        sp = super().system_params(p)
+        sp["demography"] = dataclasses.replace(sp["demography"], spin_up=0.0)
+        return sp
+
+
 def totals(sim: Simulation) -> tuple[list[float], list[float]]:
     """(years, total population) per year from the production table (start of year)."""
     rows = sim.recorder.rows("production")
@@ -81,10 +101,24 @@ def density_field(sim: Simulation, values: np.ndarray) -> MeshField:
     return MeshField(sim.world.mesh, values / sim.world.mass * 1e6)
 
 
+ALBORZ = "Alborz slopes*"
+"""The Alborz above 500 m between the Caspian lowland and the plateau, reported apart
+(split into the wet northern, Hyrcanian, face and the dry southern face): HYDE puts many
+people there on little cropland (valley irrigation, orchards, transhumance)."""
+ALBORZ_N, ALBORZ_S = "Alborz north*", "Alborz south*"
+
 REGIONS: tuple[tuple[str, Any], ...] = (
+    (
+        ALBORZ,
+        lambda lon, lat, z: (lat > 35.8) & (lat < 37.6) & (lon > 48.8) & (lon < 56.0) & (z >= 500),
+    ),
     ("Caspian coast", lambda lon, lat, z: (lat > 36.0) & (lon > 48.5) & (lon < 56.5) & (z < 400)),
     (
-        "Mesopotamia",
+        "Sawad (central)",
+        lambda lon, lat, z: (lon > 43.6) & (lon < 45.8) & (lat > 32.0) & (lat < 34.3) & (z < 120),
+    ),
+    (
+        "Mesopotamia (rest)",
         lambda lon, lat, z: (lon > 43.0) & (lon < 48.2) & (lat > 29.8) & (lat < 34.3) & (z < 120),
     ),
     (
@@ -121,15 +155,36 @@ def region_of_nodes(area: Any) -> np.ndarray:
     out = np.full(area.mesh.n_nodes, "other", dtype=object)
     for name, test in REGIONS[::-1]:
         out[test(ll[:, 0], ll[:, 1], z)] = name
+    # the faces by where the water goes: the Caspian (north) or the plateau (south)
+    from eranshahr.systems.production import closed_basins, downslope
+
+    rec = downslope(area.mesh, z)
+    term, _ = closed_basins(rec, np.argsort(-z, kind="stable"), np.ones(len(z)))
+    north = z[term] < -10.0
+    alborz = out == ALBORZ
+    out[alborz & north] = ALBORZ_N
+    out[alborz & ~north] = ALBORZ_S
     return out
 
 
-def capacity_at(area: Any, gazetteer: Any, t: float) -> tuple[Any, np.ndarray]:
-    """The capacity by source and HYDE's population at year ``t`` (one-step run)."""
+def _register(registry: Any, cmap: Any) -> str:
+    if cmap.name not in registry:
+        registry.register(cmap)
+    return str(cmap.name)
+
+
+def livelihoods_at(
+    area: Any, gazetteer: Any, t: float
+) -> tuple[Any, np.ndarray, np.ndarray, np.ndarray]:
+    """Livelihoods, ``K*`` and food (kg/yr) on HYDE's population at year ``t``
+    (one-step run), with that population."""
     sim = simulate(area, Baseline, seed=0, t0=t, t1=t, places=gazetteer)
     pop0 = np.array(sim.state["population"].value, dtype=np.float64)
     sim.run(until=t + 0.5)
-    return sim.state["capacity_sources"].value, pop0
+    live = sim.state["livelihoods"].value
+    k = np.array(sim.state["carrying_capacity"].value, dtype=np.float64)
+    food = np.array(sim.state["food"].value, dtype=np.float64)
+    return live, k, food, pop0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -215,6 +270,66 @@ def main(argv: list[str] | None = None) -> int:
     print("route usage by kind of arc (t km/yr):")
     for lab, f in sorted(by_label.items(), key=lambda kv: -kv[1]):
         print(f"  {lab:<10} {f / 1e3:12.0f}")
+
+    # -- the food balance ----------------------------------------------------------------
+    rows = base.recorder.rows("production")
+    keys = (
+        "production",
+        "food",
+        "eaten_by_producers",
+        "eaten_nonfarm_local",
+        "imports",
+        "granary_drawn",
+        "state_consumption",
+        "granary_in",
+        "granary_spoiled",
+        "exports",
+    )
+    print("\nfood balance of the baseline (Gkg/yr, century means; production = food + state")
+    print("consumption + stock change + spoiled + exports - imports):")
+    print(
+        "  "
+        + " ".join(f"{k[:10]:>10}" for k in ("years", *keys))
+        + f" {'stock Gkg':>10} {'residual':>9}"
+    )
+    resid: list[float] = []
+    prev_stock = 0.0
+    for r in rows:  # closure of every year's balance (relative)
+        vals = {k: float(r[k]) for k in (*keys, "granary_stock")}
+        stock_change = vals["granary_stock"] - prev_stock
+        prev_stock = vals["granary_stock"]
+        used: float = (
+            vals["food"] + vals["state_consumption"] + stock_change + vals["granary_spoiled"]
+        )
+        used += vals["exports"] - vals["imports"]
+        resid.append(abs(vals["production"] - used) / max(vals["production"], 1.0))
+    for c0 in CENTURIES:
+        idx = [i for i, r in enumerate(rows) if c0 <= float(r["t"]) < c0 + 100.0]
+        if not idx:
+            continue
+        century = {k: float(np.mean([rows[i][k] for i in idx])) / 1e9 for k in keys}
+        print(
+            f"  {label(c0):>10} "
+            + " ".join(f"{century[k]:10.3f}" for k in keys)
+            + f" {float(rows[idx[-1]]['granary_stock']) / 1e9:10.3f}"
+            + f" {max(resid[i] for i in idx):9.1e}"
+        )
+
+    # -- the spin-up: the first famine with and without it --------------------------------
+    t = time.perf_counter()
+    no_spin = simulate(area, NoSpinUp, seed=1, t1=240.0, places=gazetteer)
+    no_spin.run()
+    stamp(f"baseline without spin-up, 200-240: {time.perf_counter() - t:.1f} s")
+    print("\nfamine deaths (thousands) and population (millions), 200-240, with and without")
+    print(f"the {SPIN_UP:.0f}-year spin-up (people only move first):")
+    for lab, sim in (("spin-up", base), ("none", no_spin)):
+        dem = [r for r in sim.recorder.rows("demography") if float(r["t"]) < 240.0]
+        first = sum(float(r["famine_deaths"]) for r in dem if float(r["t"]) < 201.0)
+        total = sum(float(r["famine_deaths"]) for r in dem)
+        print(
+            f"  {lab:<8} first year {first / 1e3:7.1f}  200-240 {total / 1e3:7.1f}"
+            f"  population 240 {at_year(sim, 240.0) / 1e6:5.2f}"
+        )
 
     # -- famine and why ----------------------------------------------------------------
     famines = base.log.query(kind="famine")
@@ -368,33 +483,68 @@ def main(argv: list[str] | None = None) -> int:
     fig.tight_layout()
     save(fig, "p4_population_trajectory")
 
-    # -- P4.1: capacity by source against HYDE ------------------------------------------
+    # -- P4.2: livelihoods and the subsistence population against HYDE ----------------
     t = time.perf_counter()
     region = region_of_nodes(area)
-    src200, p200 = capacity_at(area, gazetteer, 200.0)
-    src300, _ = capacity_at(area, gazetteer, 300.0)
-    stamp(f"capacity by source at 200 and 300 CE: {time.perf_counter() - t:.1f} s")
+    live200, k200, _, p200 = livelihoods_at(area, gazetteer, 200.0)
+    live500, _, food500, p500 = livelihoods_at(area, gazetteer, 500.0)
+    stamp(f"livelihoods at 200 and 500 CE: {time.perf_counter() - t:.1f} s")
     occupancy = 0.9
     target = p200 / occupancy
-    k200 = src200.total
-    names = ("rainfed", "irrigated", "groundwater", "pastoral", "fish")
-    print(f"\ncarrying capacity at 200 CE by source (millions) against HYDE / {occupancy}:")
+    names = live200.names
+    by = live200.capacity_by()
+    print(f"\nsubsistence population K* at 200 CE (millions) against HYDE / {occupancy}, by")
+    print("livelihood (K* split by output share); * = the Alborz, reported apart:")
     print(
-        f"  {'region':<20} {'HYDE':>5} {'K':>5} {'K/tgt':>6} {'short':>5} | "
+        f"  {'region':<20} {'HYDE':>5} {'K*':>5} {'K*/tgt':>6} {'short':>5} {'farm':>5} | "
         + " ".join(f"{n[:6]:>6}" for n in names)
-        + f" {'urban':>6}"
+        + f" {'imp':>6}"
     )
-    order = sorted(set(region), key=lambda r: -p200[region == r].sum())
-    for name in [*order, "total"]:
-        m = np.ones(len(region), bool) if name == "total" else region == name
+    order = sorted(set(region), key=lambda r: (r.endswith("*"), -p200[region == r].sum()))
+    fit = ~np.char.endswith(region.astype(str), "*")
+    for name in [*order, "total", "total excl. *"]:
+        if name == "total":
+            m = np.ones(len(region), bool)
+        elif name == "total excl. *":
+            m = fit
+        else:
+            m = region == name
         short = np.maximum(0.0, target[m] - k200[m]).sum()
+        rural = (p200 - live200.urban)[m].sum()
         print(
             f"  {name:<20} {p200[m].sum() / 1e6:5.2f} {k200[m].sum() / 1e6:5.2f}"
-            f" {k200[m].sum() / target[m].sum():6.2f} {short / 1e6:5.2f} | "
-            + " ".join(f"{getattr(src200, n)[m].sum() / 1e6:6.2f}" for n in names)
-            + f" {(src200.imports - src200.exports)[m].sum() / 1e6:+6.2f}"
+            f" {k200[m].sum() / max(target[m].sum(), 1.0):6.2f} {short / 1e6:5.2f}"
+            f" {live200.farm[m].sum() / max(p200[m].sum(), 1.0):5.2f} | "
+            + " ".join(f"{by[n][m].sum() / 1e6:6.2f}" for n in names)
+            + f" {(live200.imports - live200.exports)[m].sum() / 1e6 / 250.0:+6.2f}"
         )
-    print(f"  node mismatch sum |K - HYDE/{occupancy}|: {np.abs(k200 - target).sum() / 1e6:.2f} M")
+    for lab, m in (("all", np.ones(len(region), bool)), ("excl. *", fit)):
+        mis = np.abs(k200 - target)[m].sum() / 1e6
+        ok = m & (target > 100.0) & (k200 > 100.0)
+        rms = float(np.sqrt(np.mean(np.log(k200[ok] / target[ok]) ** 2)))
+        print(
+            f"  node mismatch ({lab}): sum |K* - HYDE/{occupancy}| {mis:.2f} M, rms log {rms:.2f}"
+        )
+    for t_, live, pop in ((200, live200, p200), (500, live500, p500)):
+        farm = live.farm.sum()
+        print(
+            f"\nlivelihoods on HYDE's {t_} CE population ({pop.sum() / 1e6:.2f} M; urban"
+            f" {live.urban.sum() / 1e6:.2f} M, rural non-farm"
+            f" {live.nonfarm.sum() / 1e6:.2f} M, farm share {farm / pop.sum():.2f}):"
+        )
+        print(f"  {'livelihood':<10} {'labour M':>8} {'share':>6} {'output Mt':>9} {'kg/head':>8}")
+        for k, n in enumerate(names):
+            h = live.labour[k].sum()
+            y = live.output[k].sum()
+            print(
+                f"  {n:<10} {h / 1e6:8.2f} {h / max(farm, 1.0):6.2f} {y / 1e9:9.2f}"
+                f" {y / max(h, 1.0):8.0f}"
+            )
+        y = live.output.sum()
+        print(
+            f"  {'all':<10} {farm / 1e6:8.2f} {1.0:6.2f} {y / 1e9:9.2f} {y / max(farm, 1.0):8.0f}"
+            f"   (per person of all: {y / pop.sum():.0f} kg)"
+        )
 
     mesh = area.mesh
     mass = base.world.mass
@@ -438,47 +588,101 @@ def main(argv: list[str] | None = None) -> int:
     viz.plot_lines(coast, ax, color="0.6", linewidth=0.4)
     ax.set_title("Water depth at 300 CE (sea 0 m, Caspian -32 m; grey: modern NE coast)")
     save(ax.figure, "p41_water_depth")
-    # capacity by source at 300 CE
-    fig, axes = plt.subplots(2, 3, figsize=(15, 8.5))
-    parts = [(n, getattr(src300, n)) for n in names]
-    parts.append(("urban imports - exports", src300.imports - src300.exports))
-    for a, (n, v) in zip(axes.ravel(), parts, strict=True):
-        dens = v / mass * 1e6
-        if n.startswith("urban"):
-            viz.plot_field(
-                MeshField(mesh, dens),
-                a,
-                cmap="RdBu",
-                norm=SymLogNorm(0.1, vmin=-100, vmax=100),
-                colorbar="persons/km2",
-            )
-        else:
-            viz.plot_field(
-                MeshField(mesh, dens + 1e-3),
-                a,
-                cmap="YlGn",
-                norm=LogNorm(vmin=0.1, vmax=100),
-                colorbar="persons/km2",
-            )
-        viz.plot_lines(coast, a, linewidth=0.3)
-        a.set_title(f"{n}: {v.sum() / 1e6:.2f} M")
-        a.set_xticks([])
-        a.set_yticks([])
-    fig.suptitle("Carrying capacity by source, 300 CE")
-    fig.tight_layout()
-    save(fig, "p41_capacity_sources_300")
-    # residual mismatch
-    ratio = np.log10(np.maximum(k200, 1.0) / np.maximum(target, 1.0))
+    # dominant livelihood, farm share and food per person on HYDE 500 CE
+    from matplotlib import colormaps
+    from matplotlib.colors import ListedColormap
+
+    dominant = np.argmax(live500.labour, axis=0)
+    some = live500.farm > 1.0
+    colours = [
+        "#e6c35c",  # rain
+        "#4a90d9",  # canal
+        "#7fc97f",  # stream
+        "#2aa198",  # qanat
+        "#b58900",  # summer
+        "#6c8e23",  # dates
+        "#c97b5a",  # pastoral
+        "#8c564b",  # transhumant
+        "#1f4e79",  # fish
+    ]
     ax = viz.plot_field(
+        MeshField(mesh, np.where(some, dominant, len(names)).astype(float)),
+        cmap=_register(colormaps, ListedColormap([*colours, "#ffffff"], name="p42_livelihoods")),
+        vmin=-0.5,
+        vmax=len(names) + 0.5,
+        colorbar="dominant livelihood (labour)",
+    )
+    cbar = ax.figure.axes[-1]
+    cbar.set_yticks(range(len(names) + 1), [*names, "nobody"])
+    viz.plot_lines(coast, ax, linewidth=0.4)
+    ax.set_title("Dominant livelihood by labour, 500 CE (HYDE population)")
+    save(ax.figure, "p42_livelihoods_500")
+    rural = np.maximum(p500 - live500.urban, 0.0)
+    ax = viz.plot_field(
+        MeshField(mesh, np.where(p500 > 10.0, live500.farm / np.maximum(p500, 1.0), 0.0)),
+        cmap="viridis",
+        vmin=0.0,
+        vmax=1.0,
+        colorbar="farm (incl. herding, fishing) share of the population",
+    )
+    viz.plot_lines(coast, ax, linewidth=0.4)
+    ax.set_title(
+        f"Farm share, 500 CE: {live500.farm.sum() / p500.sum():.2f} of all,"
+        f" {live500.farm.sum() / max(rural.sum(), 1.0):.2f} of the rural"
+    )
+    save(ax.figure, "p42_farm_share_500")
+    per = np.where(p500 > 10.0, np.clip(food500 / np.maximum(p500, 1.0), 60.0, 1000.0), 1000.0)
+    ax = viz.plot_field(
+        MeshField(mesh, per),
+        cmap="RdYlGn",
+        norm=LogNorm(vmin=60.0, vmax=1000.0),
+        colorbar="food per person (kg grain-eq/yr; need 250)",
+    )
+    viz.plot_lines(coast, ax, linewidth=0.4)
+    ax.set_title("Food per person on HYDE's 500 CE population (after rent, with city imports)")
+    save(ax.figure, "p42_food_per_person_500")
+    # K* against HYDE: maps and region bars
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
+    viz.plot_field(
+        MeshField(mesh, k200 / mass * 1e6 + 1e-3),
+        axes[0],
+        cmap="YlGn",
+        norm=LogNorm(vmin=0.1, vmax=300),
+        colorbar="persons/km2",
+    )
+    viz.plot_lines(coast, axes[0], linewidth=0.3)
+    axes[0].set_title(f"Subsistence population K*, 200 CE: {k200.sum() / 1e6:.2f} M")
+    ratio = np.log10(np.maximum(k200, 1.0) / np.maximum(target, 1.0))
+    viz.plot_field(
         MeshField(mesh, np.where(target + k200 > 10.0, ratio, 0.0)),
+        axes[1],
         cmap="RdBu",
         vmin=-1.0,
         vmax=1.0,
-        colorbar="log10 K / (HYDE / 0.9)",
+        colorbar="log10 K* / (HYDE / 0.9)",
     )
-    viz.plot_lines(coast, ax)
-    ax.set_title("Capacity against HYDE 200 CE (red: K short of HYDE; no residual term)")
-    save(ax.figure, "p41_capacity_mismatch_200")
+    viz.plot_lines(coast, axes[1], linewidth=0.3)
+    axes[1].set_title("K* against HYDE 200 CE (red: K* short of HYDE)")
+    for a in axes:
+        a.set_xticks([])
+        a.set_yticks([])
+    fig.tight_layout()
+    save(fig, "p42_capacity_vs_hyde_200")
+    fig, ax = plt.subplots(figsize=(10, 4.5))
+    regs = [r for r in order if r != "other"]
+    xs = np.arange(len(regs))
+    ax.bar(xs - 0.2, [target[region == r].sum() / 1e6 for r in regs], 0.4, label="HYDE / 0.9")
+    bottom = np.zeros(len(regs))
+    for k, n in enumerate(names):
+        v = np.array([by[n][region == r].sum() / 1e6 for r in regs])
+        ax.bar(xs + 0.2, v, 0.4, bottom=bottom, color=colours[k], label=f"K*: {n}")
+        bottom += v
+    ax.set_xticks(xs, regs, rotation=35, ha="right", fontsize=8)
+    ax.set_ylabel("persons (millions)")
+    ax.legend(fontsize=7, ncol=2)
+    ax.set_title("K* by livelihood against HYDE, 200 CE (* the Alborz, reported apart)")
+    fig.tight_layout()
+    save(fig, "p42_capacity_by_region_200")
 
     print("\ntimings (s):")
     for name, sim in sims.items():
