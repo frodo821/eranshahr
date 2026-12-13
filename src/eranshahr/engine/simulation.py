@@ -19,6 +19,18 @@ features); with ``effects_every_step=True`` they are re-applied at every instant
 override functions always receive the sampling time). The routing graph is rebuilt
 with them.
 
+**The routing graph through time.** The graph depends on the terrain cost field (the
+``movement_cost`` layer, or ``World.cost`` from the layers: precipitation, land fraction
+and water depth, which follow the water levels) and on the layers the routing effects
+declare (``Effect.routing_inputs``, e.g. the river flow). These change with time alone
+(CHELSA's centuries, a lake level, a scenario override with a ``when``), so at every
+instant the simulation compares them with their values when the graph was built: the
+change metric of each is the ``graph_quantile`` quantile over the mesh nodes of ``|log(x
+/ x_built)|``, and when one reaches ``log(1 + graph_change)`` the graph is rebuilt from
+the values at that instant and a ``routing_graph`` event names what changed (with the
+provenance of the inputs). ``graph_change=None`` never rebuilds by time.
+Interventions, new features and effects rebuild it at once, as before.
+
 ``run(until=...)`` stops before the instant ``until``, so a run can be paused, given a
 runtime intervention (:meth:`intervene`) and resumed; the result is the same as when
 the intervention is given before the start.
@@ -39,7 +51,7 @@ from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 
@@ -69,6 +81,8 @@ from eranshahr.state.world import World
 __all__ = ["RunInfo", "Simulation"]
 
 _SAMPLE_CACHE = 64
+_TERRAIN_INPUTS: Final = ("elevation", "land_fraction", "precipitation", "water_depth")
+"""The layers behind ``World.cost`` (``TerrainCost``), named in rebuild events."""
 
 
 @dataclass(frozen=True)
@@ -131,6 +145,8 @@ class Simulation:
         snapshot_variables: Sequence[str] = (),
         effects_every_step: bool = False,
         graph_rings: int = 2,
+        graph_change: float | None = 0.2,
+        graph_quantile: float = 0.99,
         info: RunInfo | None = None,
     ) -> None:
         if not (math.isfinite(t0) and math.isfinite(t1) and t0 < t1):
@@ -162,6 +178,20 @@ class Simulation:
         """Long arcs of the routing graph (``RoutingGraph.from_mesh(cost, rings=...)``):
         2 by default (cheapest paths within a few % of the straight line); 1 for edge
         arcs only. Local exchange always uses the edge arcs only."""
+        if graph_change is not None and not (math.isfinite(graph_change) and graph_change > 0):
+            raise ValueError(f"graph_change must be positive or None, got {graph_change}")
+        if not 0.0 < graph_quantile <= 1.0:
+            raise ValueError(f"graph_quantile must be in (0, 1], got {graph_quantile}")
+        self.graph_change = graph_change
+        """Relative change of the routing graph's inputs that rebuilds it (module
+        docstring; ``None``: only on world changes). Default 0.2: a fifth of the cost at
+        1% of the nodes."""
+        self.graph_quantile = float(graph_quantile)
+        self.graph_builds: list[tuple[float, str]] = []
+        """Each build of the routing graph: its instant and why (``"start"``, ``"world"``
+        or the inputs whose change triggered it)."""
+        self.graph_seconds: list[float] = []
+        """Wall time of each build in :attr:`graph_builds` (s)."""
         self.now = self.scheduler.first_time()
         self.timings: dict[str, float] = {s.name: 0.0 for s in self.systems}
         self.timings["environment"] = 0.0
@@ -171,6 +201,9 @@ class Simulation:
         self._layers: LayerSet = world.layers
         self._graph: RoutingGraph | None = None
         self._graph_t = math.nan
+        self._graph_inputs: dict[str, Any] = {}
+        self._graph_why = "start"
+        self._inputs_key: tuple[Any, tuple[str, ...]] | None = None
         self._effect_ctx: EffectContext | None = None
         self._samples: OrderedDict[tuple[str, float], Sample] = OrderedDict()
 
@@ -188,6 +221,7 @@ class Simulation:
             t = self.now
             self._apply_interventions(t)
             self._take_snapshots(t)
+            self._watch_graph(t)
             for system in self.scheduler.due(t):
                 self._run_system(system, t)
             self.now = self.scheduler.next_time(t)
@@ -354,6 +388,8 @@ class Simulation:
             or self.effects_every_step
             or self._env_world.layers is not world.layers
         ):
+            if self._graph is not None:
+                self._graph_why = "world"
             self._graph = None
         self._env_world = world
         self._env_t = t
@@ -378,22 +414,123 @@ class Simulation:
             start = time.perf_counter()
             world = self.world
             mesh = world.mesh
-            t = self._env_t
-            layers = self._layers
-            if MOVEMENT_COST.name in layers:
-                cost = MeshField(mesh, layers[MOVEMENT_COST.name].values(t, mesh.nodes))
-            elif world.cost is not None:
-                cost = world.cost.field(mesh, layers, t)
-            else:
-                cost = MeshField(mesh, np.ones(mesh.n_nodes))
+            t = self.now if self._started else self._env_t
+            cost = self._cost_field(t)
             graph = RoutingGraph.from_mesh(cost, rings=self.graph_rings)
             if world.effects:
                 assert self._effect_ctx is not None
-                graph = apply_routing_effects(world.effects, graph, self._effect_ctx)
+                ctx = self._effect_ctx
+                if ctx.t != t:  # rebuilt with time: the routing effects read the inputs now
+                    ctx = EffectContext(
+                        t, mesh, dict(world.features), world.layers, rng=self.streams
+                    )
+                graph = apply_routing_effects(world.effects, graph, ctx)
             self._graph = graph
             self._graph_t = t
+            self._graph_inputs = self._graph_input_values(t, cost)
+            self.graph_builds.append((t, self._graph_why))
+            self.graph_seconds.append(time.perf_counter() - start)
             self.timings["environment"] += time.perf_counter() - start
         return self._graph
+
+    def _cost_field(self, t: float) -> MeshField:
+        """The terrain cost field at ``t`` (see :meth:`graph`)."""
+        world = self.world
+        mesh = world.mesh
+        layers = self._layers
+        if MOVEMENT_COST.name in layers:
+            return MeshField(mesh, layers[MOVEMENT_COST.name].values(t, mesh.nodes))
+        if world.cost is not None:
+            return world.cost.field(mesh, layers, t)
+        return MeshField(mesh, np.ones(mesh.n_nodes))
+
+    def _routing_inputs(self) -> tuple[str, ...]:
+        """The layers the routing effects read (``Effect.routing_inputs``) that exist."""
+        from eranshahr.features.base import load_effects
+
+        key = (self.world.effects, self.world.layers)
+        hit = self._inputs_key
+        if hit is not None and hit[0][0] is key[0] and hit[0][1] is key[1]:
+            return hit[1]
+        names: dict[str, None] = {}
+        for effect in load_effects(self.world.effects) if self.world.effects else ():
+            for name in getattr(effect, "routing_inputs", ()):
+                if name in self.world.layers:
+                    names.setdefault(name, None)
+        out = tuple(names)
+        self._inputs_key = (key, out)
+        return out
+
+    def _graph_input_values(self, t: float, cost: MeshField | None = None) -> dict[str, Any]:
+        """Log values of the graph's inputs at ``t`` at the mesh nodes: the cost field
+        (``"movement_cost"``) and the routing effects' input layers."""
+        mesh = self.world.mesh
+        c = self._cost_field(t) if cost is None else cost
+        out = {MOVEMENT_COST.name: np.log(np.maximum(np.asarray(c.values, float), 1e-300))}
+        for name in self._routing_inputs():
+            v = np.asarray(self.world.layers[name].values(t, mesh.nodes), dtype=np.float64)
+            out[name] = np.log(np.maximum(v, 1e-6))
+        return out
+
+    def _watch_graph(self, t: float) -> None:
+        """Rebuild the graph at ``t`` when its inputs changed enough since it was built
+        (module docstring); log why."""
+        if self._graph is None or self.graph_change is None or not self._graph_inputs:
+            return
+        self._environment(t)
+        if self._graph is None:  # the world changed: rebuilt anyway
+            return
+        start = time.perf_counter()
+        now = self._graph_input_values(t)
+        limit = math.log1p(self.graph_change)
+        metric = {
+            name: float(np.quantile(np.abs(now[name] - old), self.graph_quantile))
+            for name, old in self._graph_inputs.items()
+            if name in now
+        }
+        self.timings["environment"] += time.perf_counter() - start
+        over = [name for name, m in metric.items() if m >= limit]
+        if not over:
+            return
+        self._log_rebuild(t, metric, over)
+        self._graph = None
+        self._graph_why = "+".join(over)
+
+    def _log_rebuild(self, t: float, metric: Mapping[str, float], over: Sequence[str]) -> None:
+        """The ``routing_graph`` event: the change of each input (as a relative change at
+        the quantile) and the provenance of the layers behind the cost and the inputs."""
+        mesh = self.world.mesh
+        layers = self._layers
+        probe = mesh.nodes[:: max(1, mesh.n_nodes // 64)]
+        causes = []
+        for name, m in metric.items():
+            behind: list[str] = [name]
+            if name == MOVEMENT_COST.name and name not in layers:
+                behind = [n for n in _TERRAIN_INPUTS if n in layers]
+            prov: dict[Provenance, None] = {}
+            for n in behind:
+                for p in layers[n].sample(t, probe).provenances:
+                    prov.setdefault(p, None)
+            causes.append(
+                Cause(
+                    name,
+                    math.expm1(m),
+                    "1",
+                    f"relative change at the {self.graph_quantile:g} quantile of the nodes "
+                    f"since {self._graph_t:g}"
+                    + (f" (inputs: {', '.join(behind)})" if behind != [name] else ""),
+                    tuple(prov),
+                )
+            )
+        self.log.add(
+            t,
+            "engine",
+            "routing_graph",
+            f"routing graph rebuilt because {', '.join(over)} changed by "
+            + ", ".join(f"{math.expm1(metric[n]):.0%}" for n in over)
+            + f" (threshold {self.graph_change:.0%}) since {self._graph_t:g}",
+            causes=tuple(causes),
+        )
 
     @property
     def layers(self) -> LayerSet:
@@ -466,6 +603,8 @@ class Simulation:
             "fingerprint": self.info.fingerprint,
             "seed": self.seed,
             "graph_rings": self.graph_rings,
+            "graph_change": self.graph_change,
+            "graph_builds": [{"t": t, "why": why} for t, why in self.graph_builds],
             "params": dict(sorted({**(self.info.params or {}), **self.params}.items())),
             "t0": self.t0,
             "t1": self.t1,

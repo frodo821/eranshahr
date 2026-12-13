@@ -97,6 +97,15 @@ crossing costs the distinction does not matter: one rule prices every arc
   water to water). A boat trip thus costs one crossing for boarding and alighting plus
   the travel. Where the depth at either end of a step is below the boats' ``draft``
   there is no boat arc (the reach still costs to cross).
+- **Flow.** The discharge follows the layer ``flow`` (default ``irrigation_supply``, the
+  big rivers' water relative to their normal discharge, 1 if the layer is absent), read
+  at each river point at ``ctx.t``, not the local precipitation: the Tigris and the
+  Euphrates are fed by the snowmelt of distant mountains, so a scenario sets the river
+  flow explicitly (a drought scales both). With the width fixed (the measured channel),
+  a flow ``F`` times the normal scales the depth by ``F^(f/(f+m))`` and the velocity by
+  ``F^(m/(f+m))`` (:meth:`HydraulicGeometry.split`): a lower flow can leave a reach too
+  shallow for boats. The layer is the effect's ``routing_inputs``: the simulation
+  rebuilds the graph when it changes enough.
 - **Bridges.** Arcs labelled with the roads effect's name (``"roads"``; not its
   ``"roads.access"`` arcs) pay ``BRIDGE_FACTOR`` times their crossing costs. The
   in-the-water mesh node nearest each road crossing (within one median mesh edge
@@ -117,8 +126,10 @@ are in the routing cost unit; the constants below are the model's parameters
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import math
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -985,6 +996,12 @@ def _variable_buffer(points: Points, half: NDArray[np.float64]) -> Any:
 # ------------------------------------------------------------------------------- effect
 
 
+_GEOMETRY_CACHE: Final = 4
+"""Crossing geometries kept (a few graphs: intervention variants, a few runs). Shared by
+the effect instances (a scenario names its effects, so each build loads a new one)."""
+_GEOMETRIES: OrderedDict[bytes, tuple[Any, Any]] = OrderedDict()
+
+
 class RiverEffect(Effect):
     """Core effect ``"rivers"``: river crossings cost, boats go down- and upstream.
 
@@ -1008,6 +1025,7 @@ class RiverEffect(Effect):
         roads: str = "roads",
         access_spacing: float | None = None,
         boats: Boats | None = None,
+        flow: str | None = "irrigation_supply",
     ) -> None:
         if access_spacing is not None and not (
             math.isfinite(access_spacing) and access_spacing > 0
@@ -1020,6 +1038,43 @@ class RiverEffect(Effect):
         self.access_spacing = access_spacing
         self.boats = boats or Boats()
         self.after = (roads,)
+        self.flow = flow
+        self.routing_inputs = (flow,) if flow else ()
+
+    @staticmethod
+    def _geometry(rivers: RiverLayer, arrays: tuple[Any, ...], make: Any) -> Any:
+        """``make()`` cached by the river layer and the bytes of ``arrays`` (the graph's
+        arcs and coordinates, the road and wet masks, the distances): the geometry of the
+        crossings depends on nothing else, so a graph rebuilt with new terrain costs,
+        flows or levels over the same arcs reuses it (the river layer is compared by
+        identity, the arrays by a SHA-1 of their bytes)."""
+        h = hashlib.sha1(usedforsecurity=False)
+        for x in arrays:
+            a = np.ascontiguousarray(x)
+            h.update(str((a.dtype.str, a.shape)).encode())
+            h.update(a.tobytes())
+        key = h.digest()
+        hit = _GEOMETRIES.get(key)
+        if hit is not None and hit[0] is rivers:
+            _GEOMETRIES.move_to_end(key)
+            return hit[1]
+        value = make()
+        _GEOMETRIES[key] = (rivers, value)
+        while len(_GEOMETRIES) > _GEOMETRY_CACHE:
+            _GEOMETRIES.popitem(last=False)
+        return value
+
+    def _flow_scale(
+        self, ctx: EffectContext, points: Points
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Depth and velocity factors at ``points`` from the flow layer at ``ctx.t``."""
+        n = len(points)
+        if not self.flow or not len(points) or self.flow not in ctx.layers:
+            return np.ones(n), np.ones(n)
+        f = np.clip(np.asarray(ctx.layers[self.flow].values(ctx.t, points), float), 0.0, None)
+        hg = HYDRAULICS
+        share = hg.f / (hg.f + hg.m)
+        return f**share, f ** (1.0 - share)
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
         """``KeyError`` if the layer is missing, ``TypeError`` if it is not a
@@ -1052,7 +1107,12 @@ class RiverEffect(Effect):
 
         road = np.zeros(graph.n_arcs, dtype=bool)
         road[graph.arcs_labelled(self.roads)] = True
-        added = _crossing_costs(graph, rivers, eps, wet, road, edge)
+        geom = self._geometry(
+            rivers,
+            (graph.arcs, graph.coords, road, wet, np.array([eps, edge])),
+            lambda: _crossing_geometry(graph, rivers, eps, wet, road, edge),
+        )
+        added = _crossing_costs(geom, graph.node_costs, graph.n_arcs)
         changed = added > 0
         out = graph
         if changed.any():
@@ -1065,11 +1125,11 @@ class RiverEffect(Effect):
                 f"{self.name}.crossing",
                 f"{self.name}.bridge",
             )
-        out = self._stem_boats(out, mesh.nodes, tagged, rivers, eps)
+        out = self._stem_boats(out, mesh.nodes, tagged, rivers, eps, ctx)
         embedded = _embedded_edges(rivers, mesh.nodes[tagged], eps)
         free = [e for e in rivers.ids if e not in embedded]
         spacing = edge if self.access_spacing is None else self.access_spacing
-        return self._reach_boats(out, rivers, free, spacing, wet)
+        return self._reach_boats(out, rivers, free, spacing, wet, ctx)
 
     def _stem_boats(
         self,
@@ -1078,15 +1138,20 @@ class RiverEffect(Effect):
         tagged: NDArray[np.intp],
         rivers: RiverLayer,
         eps: float,
+        ctx: EffectContext,
     ) -> RoutingGraph:
         """Boat arcs along the tagged mesh edges whose two ends are navigable (a node's
-        depth and velocity: those of the deepest river within ``eps`` of it)."""
+        depth and velocity: those of the deepest river within ``eps`` of it, scaled by
+        the flow)."""
         if not len(tagged):
             return graph
         used = np.unique(tagged)
         depth = np.zeros(len(nodes))
         vel = np.zeros(len(nodes))
         depth[used], vel[used] = rivers._depths_near(shapely.points(nodes[used]), eps)
+        fd, fv = self._flow_scale(ctx, nodes[used])
+        depth[used] *= fd
+        vel[used] *= fv
         ok = np.minimum(depth[tagged[:, 0]], depth[tagged[:, 1]]) >= self.boats.draft
         pairs = tagged[ok]
         if not len(pairs):
@@ -1106,6 +1171,7 @@ class RiverEffect(Effect):
         free: list[FeatureId],
         spacing: float,
         wet: NDArray[np.bool_],
+        ctx: EffectContext,
     ) -> RoutingGraph:
         """Boat arcs and access along feature-only reaches (module docstring)."""
         node_ids = sorted({n for e in free for n in (rivers.edges[e].start, rivers.edges[e].end)})
@@ -1124,8 +1190,9 @@ class RiverEffect(Effect):
             dchord = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(dense, axis=0).T))])
             at = np.clip(np.interp(dchord, chord, s), 0.0, s[-1])
             w = rivers.width(e, at)
-            depth = rivers.depth(e, at)
-            vel = rivers.velocity(e, at)
+            fd, fv = self._flow_scale(ctx, dense)
+            depth = rivers.depth(e, at) * fd
+            vel = rivers.velocity(e, at) * fv
             local = np.empty(len(dense), dtype=np.intp)
             local[0] = index[rivers.edges[e].start]
             local[-1] = index[rivers.edges[e].end]
@@ -1268,21 +1335,44 @@ def _water_stretches(
     )
 
 
-def _crossing_costs(
+@dataclass(frozen=True, eq=False)
+class _Crossings:
+    """The geometry of the crossing surcharges (module docstring): per charged stretch
+    its arc, the arc's ends, the stretch's midpoint parameter, the crossing distance and
+    the bridge factors at the tail, the head and inside. Independent of the terrain cost,
+    so a rebuild with new costs reuses it (:func:`_crossing_costs`)."""
+
+    arc: NDArray[np.intp]
+    tail: NDArray[np.intp]
+    head: NDArray[np.intp]
+    t: NDArray[np.float64]
+    full: NDArray[np.float64]
+    at_tail: NDArray[np.bool_]
+    at_head: NDArray[np.bool_]
+    f_tail: NDArray[np.float64]
+    f_head: NDArray[np.float64]
+    f_mid: NDArray[np.float64]
+
+
+def _crossing_geometry(
     graph: RoutingGraph,
     rivers: RiverLayer,
     eps: float,
     wet: NDArray[np.bool_],
     road: NDArray[np.bool_],
     bridge_reach: float,
-) -> NDArray[np.float64]:
-    """Per arc, the crossing surcharge (module docstring)."""
-    added = np.zeros(graph.n_arcs)
+) -> _Crossings:
+    """The crossing geometry of ``graph``'s arcs (:class:`_Crossings`)."""
+    empty_i = np.zeros(0, dtype=np.intp)
+    empty_f = np.zeros(0)
+    empty_b = np.zeros(0, dtype=bool)
+    none = _Crossings(empty_i, empty_i, empty_i, empty_f, empty_f, empty_b, empty_b,
+                      empty_f, empty_f, empty_f)  # fmt: skip
     if graph.n_arcs == 0:
-        return added
+        return none
     hits = _water_stretches(graph, rivers, eps, wet)
     if not len(hits.arc):
-        return added
+        return none
     arc, a, b = hits.arc, hits.a, hits.b
     tail, head = graph.arcs[arc, 0], graph.arcs[arc, 1]
     p0, p1 = graph.coords[tail], graph.coords[head]
@@ -1300,16 +1390,35 @@ def _crossing_costs(
             shapely.points(mid), max_distance=bridge_reach
         )
         bridged[wet_mesh[np.asarray(near, dtype=np.intp)]] = True
-    c = graph.node_costs
-    t = 0.5 * (a + b)
-    interior = ~hits.at_tail & ~hits.at_head
-    f_tail = np.where(on_road | bridged[tail], BRIDGE_FACTOR, 1.0)
-    f_head = np.where(on_road | bridged[head], BRIDGE_FACTOR, 1.0)
-    f_mid = np.where(on_road, BRIDGE_FACTOR, 1.0)
-    cost = np.where(interior, full * ((1.0 - t) * c[tail] + t * c[head]) * f_mid, 0.0)
-    cost += np.where(hits.at_tail, 0.5 * full * c[tail] * f_tail, 0.0)
-    cost += np.where(hits.at_head, 0.5 * full * c[head] * f_head, 0.0)
-    np.add.at(added, arc, cost)
+    return _Crossings(
+        arc,
+        tail,
+        head,
+        0.5 * (a + b),
+        np.asarray(full, dtype=np.float64),
+        hits.at_tail,
+        hits.at_head,
+        np.where(on_road | bridged[tail], BRIDGE_FACTOR, 1.0),
+        np.where(on_road | bridged[head], BRIDGE_FACTOR, 1.0),
+        np.where(on_road, BRIDGE_FACTOR, 1.0),
+    )
+
+
+def _crossing_costs(geom: _Crossings, node_costs: NDArray[np.float64], n_arcs: int) -> Any:
+    """Per arc, the crossing surcharge (module docstring) at the terrain costs
+    ``node_costs``."""
+    added = np.zeros(n_arcs)
+    if not len(geom.arc):
+        return added
+    c = node_costs
+    t = geom.t
+    interior = ~geom.at_tail & ~geom.at_head
+    cost = np.where(
+        interior, geom.full * ((1.0 - t) * c[geom.tail] + t * c[geom.head]) * geom.f_mid, 0.0
+    )
+    cost += np.where(geom.at_tail, 0.5 * geom.full * c[geom.tail] * geom.f_tail, 0.0)
+    cost += np.where(geom.at_head, 0.5 * geom.full * c[geom.head] * geom.f_head, 0.0)
+    np.add.at(added, geom.arc, cost)
     return added
 
 

@@ -21,8 +21,11 @@ kilograms per year::
 trade more; a road, a navigable river or the sea lowers ``c`` and raises the flow.
 
 **Routes.** Each flow follows its cheapest route; the flow over every arc (``routes``
-table: arc, its ends and label, flow) shows which roads, rivers and sea lanes carry
-trade. Routes and costs are computed once per routing graph.
+table: arc, its ends, their coordinates ``x0, y0, x1, y1`` and ``length`` (m), label,
+flow) shows which roads, rivers and sea lanes carry trade. Arc indices are those of the
+graph of that year (the graph is rebuilt when its inputs change, and boat arcs come and
+go with the river flow), so compare arcs across years by their coordinates. Routes and
+costs are computed once per routing graph.
 
 Outputs: ``trade_income`` (per city: exports + imports, kg/yr; a polity taxes its
 cities' trade), ``urban_pull`` (``M_c`` at each city node, pulling migrants) and tables
@@ -287,11 +290,17 @@ class TradeSystem(System):
             graph = ctx.graph
             for arc in np.flatnonzero(usage > 0).tolist():
                 tail, head = graph.arcs[arc]
+                (x0, y0), (x1, y1) = graph.coords[tail], graph.coords[head]
                 ctx.record(
                     "routes",
                     arc=int(arc),
                     tail=int(tail),
                     head=int(head),
+                    x0=float(x0),
+                    y0=float(y0),
+                    x1=float(x1),
+                    y1=float(y1),
+                    length=float(np.hypot(x1 - x0, y1 - y0)),
                     label=graph.label_of(arc),
                     flow=float(usage[arc]),
                 )

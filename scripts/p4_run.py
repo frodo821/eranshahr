@@ -85,6 +85,36 @@ class NoSpinUp(Baseline):
         return sp
 
 
+RouteKey = tuple[float, float, float, float, str]
+
+
+def route_usage(
+    sim: Simulation, n_steps: int, window: tuple[float, float] | None = None
+) -> tuple[dict[RouteKey, float], dict[RouteKey, tuple[float, float, float, float, float]]]:
+    """Mean flow per arc (keyed by its ends' coordinates and label, as arc indices change
+    when the graph is rebuilt) and each arc's coordinates and length."""
+    usage: dict[RouteKey, float] = collections.defaultdict(float)
+    seg: dict[RouteKey, tuple[float, float, float, float, float]] = {}
+    for r in sim.recorder.rows("routes"):
+        if window is not None and not window[0] <= float(r["t"]) < window[1]:
+            continue
+        xy = (float(r["x0"]), float(r["y0"]), float(r["x1"]), float(r["y1"]))
+        key = (*(round(v, 1) for v in xy), str(r["label"]))
+        usage[key] += float(r["flow"]) / n_steps  # type: ignore[index]
+        seg[key] = (*xy, float(r["length"]))  # type: ignore[index]
+    return usage, seg
+
+
+def usage_by_label(
+    usage: dict[RouteKey, float], seg: dict[RouteKey, tuple[float, float, float, float, float]]
+) -> dict[str, float]:
+    """Route usage (t km/yr) by the kind of arc (its label's first part)."""
+    out: dict[str, float] = collections.defaultdict(float)
+    for key, f in usage.items():
+        out[key[4].split(".")[0]] += f * seg[key][4] / 1e3
+    return out
+
+
 def totals(sim: Simulation) -> tuple[list[float], list[float]]:
     """(years, total population) per year from the production table (start of year)."""
     rows = sim.recorder.rows("production")
@@ -259,20 +289,46 @@ def main(argv: list[str] | None = None) -> int:
     print("\ntop trade routes (mean flow both ways, t grain-eq/yr):")
     for (a, b), f in sorted(pairs.items(), key=lambda kv: -kv[1])[:10]:
         print(f"  {a.split(':')[1]:<18} - {b.split(':')[1]:<18} {f / 1e3:9.1f}")
-    usage: dict[int, float] = collections.defaultdict(float)
-    labels: dict[int, str] = {}
-    for r in base.recorder.rows("routes"):
-        usage[int(r["arc"])] += float(r["flow"]) / n_steps
-        labels[int(r["arc"])] = str(r["label"])
-    by_label: dict[str, float] = collections.defaultdict(float)
-    graph = base.graph()
-    for arc, f in usage.items():
-        tail, head = graph.arcs[arc]
-        length = float(np.hypot(*(graph.coords[head] - graph.coords[tail])))
-        by_label[labels[arc].split(".")[0]] += f * length / 1e3
+    # arcs by their ends' coordinates (arc indices change when the graph is rebuilt)
+    usage, seg = route_usage(base, n_steps)
     print("route usage by kind of arc (t km/yr):")
-    for lab, f in sorted(by_label.items(), key=lambda kv: -kv[1]):
+    for lab, f in sorted(usage_by_label(usage, seg).items(), key=lambda kv: -kv[1]):
         print(f"  {lab:<10} {f / 1e3:12.0f}")
+
+    # -- the routing graph through time ------------------------------------------------
+    print("\nrouting graph builds (time, why, seconds):")
+    for name, sim in sims.items():
+        builds = [
+            f"{t:g} {why} {sec:.1f} s"
+            for (t, why), sec in zip(sim.graph_builds, sim.graph_seconds, strict=True)
+        ]
+        total = sum(sim.graph_seconds)
+        print(f"  {name}: {len(builds)} builds, {total:.1f} s: " + "; ".join(builds))
+    print("\nthe drought and movement (means over 500-529 CE; drought / baseline):")
+    window = (500.0, 530.0)
+    for table, col in (
+        ("trade", "flow"),
+        ("local_exchange", "net_moved"),
+        ("migration", "migrants"),
+    ):
+        means: list[float] = []
+        for sim in (base, drought):
+            sel = [r for r in sim.recorder.rows(table) if window[0] <= float(r["t"]) < window[1]]
+            steps = len({float(r["t"]) for r in sel}) or 1
+            means.append(sum(float(r[col]) for r in sel) / steps)
+        ratio = means[1] / means[0] if means[0] else float("nan")
+        print(
+            f"  {table:<15} {col:<10} {means[0] / 1e3:12.1f} k {means[1] / 1e3:12.1f} k"
+            f"  x{ratio:.3f}"
+        )
+    for name, sim in (("baseline", base), ("drought", drought)):
+        sel = [r for r in sim.recorder.rows("routes") if window[0] <= float(r["t"]) < window[1]]
+        steps = len({float(r["t"]) for r in sel}) or 1
+        u, sg = route_usage(sim, steps, window)
+        print(
+            f"  {name:<9} route usage 500-529 (t km/yr): "
+            + ", ".join(f"{k} {v / 1e3:.0f}" for k, v in sorted(usage_by_label(u, sg).items()))
+        )
 
     # -- the food balance ----------------------------------------------------------------
     rows = base.recorder.rows("production")
@@ -470,11 +526,10 @@ def main(argv: list[str] | None = None) -> int:
     # plateau and Khorasan cities' routes show too
     top = max(usage.values()) if usage else 1.0
     floor = 1e-4 * top
-    for arc, f in sorted(usage.items(), key=lambda kv: kv[1]):
+    for key_arc, f in sorted(usage.items(), key=lambda kv: kv[1]):
         if f < floor:
             continue
-        tail, head = graph.arcs[arc]
-        xy = graph.coords[[tail, head]] * KM
+        xy = np.array(seg[key_arc][:4], dtype=float).reshape(2, 2) * KM
         w = np.log10(f / floor) / np.log10(top / floor)
         ax.plot(
             xy[:, 0],

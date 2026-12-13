@@ -474,6 +474,10 @@ class Effect:
     depends_on: tuple[str, ...] = ()
     after: tuple[str, ...] = ()
     before: tuple[str, ...] = ()
+    routing_inputs: tuple[str, ...] = ()
+    """Layers the :meth:`routing` hook reads at ``ctx.t`` (beyond the terrain cost): the
+    simulation watches them and rebuilds the routing graph when they change enough
+    (:class:`~eranshahr.engine.simulation.Simulation`, ``graph_change``)."""
 
     def overrides(self, ctx: EffectContext) -> Mapping[str, Sequence[Override]]:
         """Overrides to stack on named layers, e.g. ``{"water": [Override(...)]}``.
