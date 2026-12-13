@@ -205,6 +205,46 @@ def test_resume_refuses_changed_project_modules_and_inputs(
         run_ensemble(WithInputs(stamp="b"), [0, 1], e)
 
 
+def test_a_complete_ensemble_is_not_reused_after_a_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression (P6d.2 review): calling run_ensemble again with the same seeds on a
+    COMPLETE ensemble (nothing to run) still checks the identity, so a source edit (the
+    eranshahr package, or a project module such as a scenario) is refused, naming what
+    changed, instead of returning the stale members."""
+    import eranshahr.analysis.ensemble as ensemble_module
+
+    pkg = tmp_path / "src"
+    pkg.mkdir()
+    module = pkg / "toy_complete.py"
+    module.write_text(
+        "from dataclasses import dataclass\n"
+        "from ensemble_support import ToyRuns\n"
+        "LEVEL = 1\n\n\n"
+        "@dataclass(frozen=True)\n"
+        "class Runs(ToyRuns):\n"
+        "    pass\n"
+    )
+    monkeypatch.syspath_prepend(str(pkg))
+    import toy_complete  # type: ignore[import-not-found]
+
+    d = tmp_path / "ens"
+    run_ensemble(toy_complete.Runs(), [0, 1], d)
+    assert run_ensemble(toy_complete.Runs(), [0, 1], d).seeds == (0, 1)  # unchanged: reused
+    real = ensemble_module.code_version()
+    monkeypatch.setattr(
+        ensemble_module, "code_version", lambda: {**real, "source": "edited-eranshahr"}
+    )
+    with pytest.raises(ValueError, match=r"eranshahr source .* -> edited-eranshahr"):
+        run_ensemble(toy_complete.Runs(), [0, 1], d)
+    monkeypatch.undo()
+    monkeypatch.syspath_prepend(str(pkg))
+    module.write_text(module.read_text().replace("LEVEL = 1", "LEVEL = 2"))
+    with pytest.raises(ValueError, match=r"project modules \['toy_complete'\]"):
+        run_ensemble(toy_complete.Runs(), [0, 1], d)
+    assert Ensemble.open(d).seeds == (0, 1)  # opening stored members stays possible
+
+
 def test_identity_compares_code_and_git() -> None:
     from eranshahr.analysis.ensemble import _identity_changes
 

@@ -763,4 +763,13 @@ class ModelledP6d(Modelled):
     """:class:`Modelled` without the P6d.2 mechanisms (``docs/p6-borders.md`` §13): the
     P6d model, the baseline each mechanism is compared with (§13.5)."""
 
-    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(exhaustion=False)
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        exhaustion=False, bargaining=False
+    )
+
+
+class ModelledExhaustion(Modelled):
+    """:class:`Modelled` with war exhaustion (§13.1) and the P6d peace rule (no
+    bargaining): mechanism (1) alone."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(bargaining=False)

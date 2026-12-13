@@ -44,8 +44,8 @@ from eranshahr.systems.border_model import capture_probability, supply_costs
 
 
 def P6d(**kw: Any) -> BorderModelParams:  # noqa: N802
-    """The P6d model's parameters (without war exhaustion, §13.1), for its rules."""
-    return BorderModelParams(**{"exhaustion": False, **kw})
+    """The P6d model's parameters (without the P6d.2 mechanisms, §13), for its rules."""
+    return BorderModelParams(**{"exhaustion": False, "bargaining": False, **kw})
 
 
 SIDE = 100_000.0
@@ -525,7 +525,9 @@ def exhaustion_rows(sim: Any) -> dict[tuple[float, str], dict[str, Any]]:
 
 def test_weariness_grows_at_war_and_decays_in_peace() -> None:
     war = War("w-e", 1.0, 4.0, (W, E))
-    p = BorderModelParams(wars=(war,), peace_hazard=0.0, collapse_exhaustion=2.0)
+    p = BorderModelParams(
+        wars=(war,), peace_hazard=0.0, collapse_exhaustion=2.0, fiscal_weariness=0.0
+    )
     sim = go([BorderModel(p), PolitySystem()], state(west=50.0, east=50.0), years=9.0)
     rows = exhaustion_rows(sim)
     w = [rows[(t, str(W))]["weariness"] for t in (1.0, 2.0, 3.0)]
@@ -538,12 +540,17 @@ def test_weariness_grows_at_war_and_decays_in_peace() -> None:
     assert not rows[(5.0, str(W))]["at_war"]
     r = rows[(2.0, str(W))]
     assert r["casualties"] > 0
-    assert r["burden"] > 0
     assert r["exhaustion"] == pytest.approx(1 - np.exp(-r["weariness"]))
     # the year's increment is the sum of the four terms (§13.1); the soldiers are last
     # year's strength (lagged) and the external strength over the quality (1)
     soldiers = _strength(sim, 1.0, W) + 50.0
-    terms = 0.05 + r["casualties"] / soldiers + 0.1 * r["burden"] + r["occupied_share"]
+    # the two sides' enemy shares of the front add up to one (regression: the two
+    # contests of a war, each side attacking, were counted twice: a sum of two)
+    east = rows[(2.0, str(E))]
+    east_soldiers = _strength(sim, 1.0, E) + 50.0
+    shares = r["casualties"] / soldiers + east["casualties"] / east_soldiers
+    assert shares == pytest.approx(0.1, rel=1e-9)  # campaign_attrition x 1
+    terms = 0.05 + r["casualties"] / soldiers + r["occupied_share"]  # w_fis = 0 here
     assert w[1] - w[0] == pytest.approx(terms, rel=1e-9)
 
 
@@ -627,3 +634,116 @@ def test_early_peace_draws_are_keyed_and_reproducible() -> None:
     assert peace(1) == peace(1)
     assert peace(1) < 40.0
     assert len({peace(s) for s in range(6)}) > 1
+
+
+def test_the_peace_army_is_no_weariness_and_the_penalty_is_capped() -> None:
+    """A war that changes neither the army nor the surplus adds no fiscal weariness (the
+    peace army's pay is a level); a side's strength never falls below
+    ``1 - x_collapse`` of its own (the outcomes mode keeps history's dates)."""
+    war = War("w-e", 1.0, 30.0, (W, E), outcome="b")
+    p = BorderModelParams(wars=(war,), outcomes=True)
+    model = BorderModel(p)
+    sim = go([model, PolitySystem()], state(west=50.0, east=50.0), years=25.0)
+    rows = exhaustion_rows(sim)
+    assert rows[(1.0, str(W))]["burden"] == 0.0
+    assert rows[(24.0, str(W))]["exhaustion"] > 0.9
+    x = p.collapse_exhaustion
+    assert isinstance(x, float)
+    assert model.fitness(W) == pytest.approx(1 - x)
+    assert not events(sim, "treaty")
+
+
+# -- peace bargaining (P6d.2 (3), §13.2) ---------------------------------------------
+
+
+def bargain(**kw: Any) -> BorderModelParams:
+    """Bargaining without exhaustion (the war score is then the occupations alone)."""
+    return BorderModelParams(**{"exhaustion": False, **kw})
+
+
+def causes_of(event: Any) -> dict[str, Any]:
+    return {c.name: c.value for c in event.causes}
+
+
+def test_a_small_gain_is_given_back_and_a_collapse_cedes_all() -> None:
+    # one unit of four on the front occupied: the war score (about -1/8 for the west) is
+    # worth less than half a unit, so it goes back
+    war = War("w-e", 1.0, 2.0, (W, E))
+    sim = go([BorderModel(bargain(wars=(war,), max_occupations=1))], state(east=5000.0), 3.0)
+    (treaty,) = events(sim, "treaty")
+    c = causes_of(treaty)
+    assert -0.5 < c["war score"] < 0
+    assert c["value target"] > 0
+    assert c["value ceded"] == 0.0
+    assert "bargaining" in treaty.summary
+    assert "hold_years" not in c
+    assert "1 given back" in treaty.summary
+    o = owners(sim)
+    assert all(own == ctl for own, ctl in o[2.0].values())
+    # the whole west front taken: the west has collapsed and cedes all it lost
+    war = War("w-e", 1.0, 6.0, (W, E))
+    sim = go([BorderModel(bargain(wars=(war,)))], state(east=5000.0))
+    (treaty,) = events(sim, "treaty")
+    assert "collapse of the loser" in causes_of(treaty)
+    assert owners(sim)[7.0][str(NW)] == (str(E), str(E))
+    (ended,) = events(sim, "polity_ended")
+    assert ended.region == str(W)
+
+
+def test_cessions_follow_the_war_score_not_only_the_occupied_units() -> None:
+    """A winner tired less than the loser takes front value in proportion to the war
+    score, the most valuable units first, whether or not it occupies them."""
+
+    class Tired(BorderModel):
+        def exhaustion(self, polity: Any) -> float:
+            return 0.8 if polity == W else 0.0  # a spent west, a fresh east
+
+    war = War("w-e", 1.0, 3.0, (W, E))
+    p = BorderModelParams(wars=(war,), max_occupations=0, peace_hazard=0.0)
+    sim = go([Tired(p)], state(west=1.0, east=1.0), years=4.0)
+    (treaty,) = events(sim, "treaty")
+    c = causes_of(treaty)
+    assert c["war score"] == pytest.approx(0.5 * (0.0 - 0.8))  # 0.5 (occ + X_E - X_W)
+    assert c["value ceded"] > 0
+    assert c["value ceded"] <= c["value target"] + 0.5 * max(c["value ceded"], 1.0)
+    assert not events(sim, "occupation")  # nothing was occupied, yet the west cedes
+    o = owners(sim)
+    ceded = [u for u, (own, _) in o[3.0].items() if own == str(E) and u in (str(NW), str(SW))]
+    assert ceded
+
+
+def test_the_outcomes_mode_keeps_history_s_winner_and_status_quo_cedes_nothing() -> None:
+    war = War("w-e", 1.0, 3.0, (W, E), outcome="a")  # history: the weak west wins
+    sim = go([BorderModel(bargain(wars=(war,), outcomes=True))], state(east=5000.0), 4.0)
+    (treaty,) = events(sim, "treaty")
+    assert "historical outcome 'a'" in treaty.summary
+    assert "bargaining" in treaty.summary
+    o = owners(sim)[3.0]
+    assert o[str(NW)][0] == str(W)
+    assert o[str(SW)][0] == str(W)  # the east's occupations go back
+    assert all(own == ctl for own, ctl in o.values())
+    sq = War("w-e", 1.0, 3.0, (W, E), outcome="status_quo")
+    sim = go([BorderModel(bargain(wars=(sq,), outcomes=True))], state(east=5000.0), 4.0)
+    (treaty,) = events(sim, "treaty")
+    assert treaty.magnitude == 0.0
+    assert all(own == ctl for own, ctl in owners(sim)[3.0].values())
+
+
+def test_bargaining_ends_an_occupation_whose_owner_left_the_war() -> None:
+    """Regression: R, the west's client until 3, loses SW to the east; at the peace R is
+    on no side, and its unit must still go back (bargaining released only cross-side
+    pairs)."""
+    from eranshahr.state.borders import Relation
+
+    own = {NW: W, SW: R, NE: E, SE: E}
+    recs = {
+        W: PolityRecord(W, PROPS),
+        R: PolityRecord(R, PROPS),
+        E: PolityRecord(E, {**PROPS, "external_strength": 1e6}, external=True),
+    }
+    start = PolityState(layer(), own, own, recs, relations=(Relation("client", R, W, 0.0, 3.0),))
+    war = War("w-e", 1.0, 6.0, (W, E))
+    sim = go([BorderModel(bargain(wars=(war,), max_occupations=1))], start, years=7.0)
+    o = owners(sim)
+    assert any(o[t][str(SW)] == (str(R), str(E)) for t in o if t < 6.0)  # occupied
+    assert o[6.0][str(SW)] == (str(R), str(R))  # given back at the peace

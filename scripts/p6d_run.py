@@ -56,6 +56,7 @@ from scenarios.sasanian_borders import (  # noqa: E402
     UMAYYADS,
     Historical,
     Modelled,
+    ModelledExhaustion,
     ModelledOutcomes,
     ModelledP6d,
     history_data,
@@ -68,7 +69,7 @@ SAS, ROME, ARAB = "polity:sasanian", "polity:rome", "arab"
 MAIN = (SAS, ROME, ARAB, "polity:armenia", "polity:lakhmid")
 ARABS = {str(RASHIDUN), str(UMAYYADS)}
 COLOURS = {SAS: "#c0392b", ROME: "#8e44ad", ARAB: "#27ae60"}
-SCENARIOS = (Historical, ModelledP6d, Modelled, ModelledOutcomes)
+SCENARIOS = (Historical, ModelledP6d, ModelledExhaustion, Modelled, ModelledOutcomes)
 MODELS = tuple(c.__name__ for c in SCENARIOS[1:])
 
 
@@ -130,6 +131,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n", type=int, default=8)
     parser.add_argument("--workers", type=int, default=5)
     parser.add_argument("--tag", default="p6d", help="name of the runs and figures")
+    parser.add_argument(
+        "--analyse-only",
+        action="store_true",
+        help="use the stored ensembles as they are (no runs, no identity check): analyse",
+    )
     args = parser.parse_args(argv)
     paths = DataPaths.under(args.data_dir) if args.data_dir else DataPaths.default()
     figs = paths.cache_dir("figures")
@@ -160,9 +166,12 @@ def main(argv: list[str] | None = None) -> int:
         def progress(seed: int, seconds: float, name: str = cls.__name__) -> None:
             stamp(f"{name} seed {seed}: {seconds:.0f} s")
 
-        ens[cls.__name__] = run_ensemble(
-            factory, range(args.n), directory, workers=args.workers, progress=progress
-        )
+        if args.analyse_only:
+            ens[cls.__name__] = Ensemble.open(directory)
+        else:
+            ens[cls.__name__] = run_ensemble(
+                factory, range(args.n), directory, workers=args.workers, progress=progress
+            )
         stamp(f"{cls.__name__}: {len(ens[cls.__name__].seeds)} members in {directory}")
     seeds = list(ens["Historical"].seeds)
     owners = {name: [owners_by_year(e, s) for s in seeds] for name, e in ens.items()}
@@ -287,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
         e = ens[name]
         rows: dict[str, list[float]] = {}
         early: dict[str, int] = {}
+        scores: dict[str, list[float]] = {}
+        ceded_n: dict[str, list[float]] = {}
         for s in seeds:
             for ev in e.events(s):
                 if ev.kind != "treaty":
@@ -294,10 +305,23 @@ def main(argv: list[str] | None = None) -> int:
                 war = ev.summary.split("peace ending ", 1)[1].split(":", 1)[0]
                 rows.setdefault(war, []).append(ev.t)
                 early[war] = early.get(war, 0) + ("before" in ev.summary)
-        summary["treaties"][name] = {"t": rows, "early": early}
+                ceded_n.setdefault(war, []).append(float(ev.magnitude or 0.0))
+                for c in ev.causes:
+                    if c.name == "war score" and c.value is not None:
+                        scores.setdefault(war, []).append(float(c.value))
+        summary["treaties"][name] = {
+            "t": rows,
+            "early": early,
+            "war_score": scores,
+            "units_ceded": ceded_n,
+        }
         print(f"  {name}")
         for war in sorted(rows, key=lambda w: float(np.median(rows[w]))):
-            print(f"    {war:34s} {q(rows[war])}  early {early[war]}/{len(rows[war])}")
+            extra = f"  score {q(scores[war])}" if war in scores else ""
+            print(
+                f"    {war:22s} {q(rows[war])}  early {early[war]}/{len(rows[war])}"
+                f"  ceded {q(ceded_n[war])}{extra}"
+            )
     print("\nexhaustion X of the Sasanians and Rome (median over members)")
     summary["exhaustion"] = {}
     for name in MODELS:

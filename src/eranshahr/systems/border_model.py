@@ -187,8 +187,12 @@ class BorderModelParams(BorderParams):
     (disease, desertion, battle; Landers 2003, 要確認)."""
     casualty_weariness: Param = 1.0
     """``w_cas``: weariness per unit of the year's casualty share (Mueller 1973)."""
-    fiscal_weariness: Param = 0.1
-    """``w_fis``: weariness per unit of the burden (soldiers' grain / surplus) a war year."""
+    fiscal_weariness: Param = 1.0
+    """``w_fis``: weariness per unit of the war's accumulated *extra* burden: the
+    soldiers' grain over the surplus, minus the same share in the last year of peace (the
+    peace army is paid in peace too: a level, not weariness), summed over the war's years
+    and counted where the sum is positive. ``W`` = 1 for one year's surplus spent beyond
+    the peace army (§13.6)."""
     occupation_weariness: Param = 1.0
     """``w_occ``: weariness per unit of the own people under enemy occupation a year."""
     recovery_years: Param = 10.0
@@ -197,6 +201,13 @@ class BorderModelParams(BorderParams):
     """``h_peace``: early peace a year at ``X_A = X_B = 1``: ``h = h_peace X_A X_B``."""
     collapse_exhaustion: Param = 0.9
     """``x_collapse``: a side this exhausted makes peace at once."""
+    bargaining: bool = True
+    """Peace bargaining (§13.2): the war score raises the losing side's willingness to
+    make peace and sets the cessions (``False``: the P6d hold rule, §4.3)."""
+    value_weights: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    """Weights of a unit's value at the peace (§13.2): population and surplus (each over
+    the mean of the side's front units), fortress (0 or 1) and the proximity to the
+    winner ``exp(-c_winner(x_u)/λ)``."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -323,7 +334,9 @@ class BorderModel(HistoricalBorders):
         self._treaty_events: list[int] = []
         self._step_treaties: list[int] = []
         self._weariness: dict[FeatureId, float] = {}
-        self._enemy_share: dict[FeatureId, list[float]] = {}
+        self._peace_burden: dict[FeatureId, float] = {}
+        self._enemy_share: dict[FeatureId, dict[str, list[float]]] = {}
+        self._fiscal: dict[FeatureId, float] = {}
         self._ended_early: dict[str, float] = {}
         self._losers: set[FeatureId] = set()
 
@@ -492,7 +505,7 @@ class BorderModel(HistoricalBorders):
         total = np.zeros(len(nodes))
         causes: list[Cause] = []
         for m in members:
-            fit = 1.0 - self.exhaustion(m)
+            fit = self.fitness(m)
             s = strength.get(m, 0.0) * fit
             e = float(state.polities[m].properties.get("external_strength", 0.0)) * fit
             if s > 0:
@@ -567,16 +580,25 @@ class BorderModel(HistoricalBorders):
             external = float(rec.properties.get("external_strength", 0.0))
             soldiers = (strength.get(pol, 0.0) + external) / quality
             w0 = self._weariness.get(pol, 0.0)
+            cost = float(rec.properties.get("soldier_cost", 0.0))
+            own = strength.get(pol, 0.0) / quality * cost
+            measured = pol in strength and surplus.get(pol, 0.0) > 0
+            level = own / surplus[pol] if measured else 0.0
             casualties = burden = occupied = 0.0
             if pol in fighting:
-                share = sum(shares.get(pol, ()))
+                # per war, the mean over its fronts (each side attacks and defends: two
+                # contests of the same armies), summed over the wars the polity fights
+                share = sum(float(np.mean(v)) for v in shares.get(pol, {}).values())
                 casualties = param(p.campaign_attrition) * soldiers * share
-                own = (
-                    strength.get(pol, 0.0)
-                    / quality
-                    * float(rec.properties.get("soldier_cost", 0.0))
-                )
-                burden = own / surplus[pol] if surplus.get(pol, 0.0) > 0 else 0.0
+                # the extra burden over the last peace year's (the first war year's if the
+                # polity was never at peace in the run)
+                if measured:
+                    burden = level - self._peace_burden.setdefault(pol, level)
+                # the extra spending accumulates over the war and counts when positive
+                # (clipping the sum, not each year: a noisy surplus is not weariness)
+                f0 = self._fiscal.get(pol, 0.0)
+                f1 = f0 + dt * burden
+                self._fiscal[pol] = f1
                 owned = [u for u in state.units.ids if state.owner[u] == pol]
                 total_people = sum(people.get(u, 0.0) for u in owned)
                 if total_people > 0:
@@ -587,11 +609,13 @@ class BorderModel(HistoricalBorders):
                 gain = (
                     param(p.war_year_weariness)
                     + param(p.casualty_weariness) * (casualties / soldiers if soldiers > 0 else 0.0)
-                    + param(p.fiscal_weariness) * burden
                     + param(p.occupation_weariness) * occupied
                 )
-                w1 = w0 + dt * gain
+                w1 = w0 + dt * gain + param(p.fiscal_weariness) * (max(0.0, f1) - max(0.0, f0))
             else:
+                if measured:
+                    self._peace_burden[pol] = level
+                self._fiscal.pop(pol, None)
                 w1 = w0 * decay
             self._weariness[pol] = w1
             if p.table and (w1 > 0 or pol in fighting):
@@ -639,6 +663,12 @@ class BorderModel(HistoricalBorders):
             return 0.0
         return 1.0 - math.exp(-self._weariness.get(polity, 0.0))
 
+    def fitness(self, polity: FeatureId) -> float:
+        """The share of a polity's strength it can still field: ``1 - min(X_p, x_collapse)``.
+        The cap binds only where the date of peace is history's (the outcomes mode): a
+        modelled war ends once a side reaches ``x_collapse``."""
+        return 1.0 - min(self.exhaustion(polity), param(self.params.collapse_exhaustion))
+
     def _early_peace(self, ctx: SystemContext, w: War, state: PolityState) -> Cause | None:
         """Whether the active war ``w`` ends this year before its hook's end (§13.1), as
         the cause of the peace; never in the outcomes mode with the war's outcome set."""
@@ -653,15 +683,162 @@ class BorderModel(HistoricalBorders):
         if max(xa, xb) >= collapse:
             who = w.sides[0] if xa >= xb else w.sides[1]
             return Cause("collapse", max(xa, xb), detail=f"{who} exhausted beyond {collapse:g}")
-        h = param(p.peace_hazard) * xa * xb * ctx.dt
+        ua, ub, score = xa, xb, ""
+        if p.bargaining:  # a losing side is the more willing: u = 1 - (1 - X)(1 - max(0, -s))
+            sc = self._war_score(ctx, state, w)[0]
+            ua = 1.0 - (1.0 - xa) * (1.0 - max(0.0, -sc))
+            ub = 1.0 - (1.0 - xb) * (1.0 - max(0.0, sc))
+            score = f"; war score {sc:+.2f}"
+        h = param(p.peace_hazard) * ua * ub * ctx.dt
         if not h > 0:
             return None
         draw = float(ctx.substream("peace", w.name, f"{t:g}").random())
         if draw < h:
             return Cause(
-                "early peace", h, "probability", detail=f"X={xa:.2f}, {xb:.2f}; draw {draw:.3f}"
+                "early peace",
+                h,
+                "probability",
+                detail=f"X={xa:.2f}, {xb:.2f}{score}; draw {draw:.3f}",
             )
         return None
+
+    def _pool(
+        self,
+        state: PolityState,
+        mine: set[FeatureId],
+        theirs: set[FeatureId],
+        entry: Sequence[FeatureId],
+    ) -> list[FeatureId]:
+        """The front units of side ``mine`` against ``theirs`` (sorted): owned by
+        ``mine``, held by either side, and held by ``theirs`` or next to a unit they hold
+        (or in or next to their entry)."""
+        adj = state.units.adjacency()
+        near = set(entry)
+        for e in entry:
+            near |= set(adj.get(e, ()))
+        out = []
+        for u in state.units.ids:
+            if state.owner[u] not in mine:
+                continue
+            c = state.controller[u]
+            if c in theirs or (
+                c in mine
+                and (u in near or any(state.controller[v] in theirs for v in adj.get(u, ())))
+            ):
+                out.append(u)
+        return out
+
+    def _values(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        units: Sequence[FeatureId],
+        winner: FeatureId,
+    ) -> dict[FeatureId, float]:
+        """Each unit's value to ``winner`` at the peace (§13.2, ``value_weights``)."""
+        if not units:
+            return {}
+        p = self.params
+        places = self._places(ctx, state)
+        pop = self._unit_totals(ctx, state, POPULATION)
+        sur = self._unit_totals(ctx, state, SURPLUS)
+        mp = sum(pop.get(u, 0.0) for u in units) / len(units)
+        ms = sum(sur.get(u, 0.0) for u in units) / len(units)
+        lam = param(p.lambda_logistics)
+        near: NDArray[np.float64] | None = None  # per graph node, like the costs
+        kinds = []
+        if any(state.controller[u] == winner for u in state.units.ids):
+            kinds.append("internal")
+        if state.polities[winner].external or self._entries(winner):
+            kinds.append("external")
+        for kind in kinds:
+            e = np.exp(-self._cost(ctx, state, winner, kind) / lam)
+            near = e if near is None else np.maximum(near, e)
+        wp, ws, wf, wc = p.value_weights
+        return {
+            u: wp * (pop.get(u, 0.0) / mp if mp > 0 else 0.0)
+            + ws * (sur.get(u, 0.0) / ms if ms > 0 else 0.0)
+            + wf * float(places.fortified[u])
+            + wc * (float(near[places.node[u]]) if near is not None else 0.0)
+            for u in units
+        }
+
+    def _war_score(
+        self, ctx: SystemContext, state: PolityState, w: War
+    ) -> tuple[float, dict[FeatureId, tuple[list[FeatureId], dict[FeatureId, float]]]]:
+        """The war score ``s`` of side ``a`` in [-1, 1] (§13.2): half the value the
+        ``a`` side holds of the ``b`` side's front minus the reverse, over the value of
+        both fronts, plus half the exhaustion difference ``X_b - X_a``; and each side's
+        front units with their values to the other side."""
+        a, b = w.sides
+        t = ctx.t
+        sa, sb = set(self._members(state, a, t)), set(self._members(state, b, t))
+        pool_a = self._pool(state, sa, sb, self._entries(b))
+        pool_b = self._pool(state, sb, sa, self._entries(a))
+        va = self._values(ctx, state, pool_a, b)
+        vb = self._values(ctx, state, pool_b, a)
+        total = sum(va.values()) + sum(vb.values())
+        occ = 0.0
+        if total > 0:
+            gained = sum(v for u, v in vb.items() if state.controller[u] in sa)
+            lost = sum(v for u, v in va.items() if state.controller[u] in sb)
+            occ = (gained - lost) / total
+        score = 0.5 * (occ + self.exhaustion(b) - self.exhaustion(a))
+        return score, {a: (pool_a, va), b: (pool_b, vb)}
+
+    def _bargain(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        w: War,
+        sides: Mapping[FeatureId, set[FeatureId]],
+        winner: FeatureId | None,
+    ) -> tuple[dict[FeatureId, list[FeatureId]], list[FeatureId], tuple[Cause, ...], str]:
+        """The peace's cessions by bargaining (§13.2): the winner (the war score's sign,
+        or history's ``winner``) takes front units of the loser, the most valuable first,
+        up to ``|s|`` of the value of the loser's front; every other cross-side
+        occupation goes back. Returns (ceded by receiver, given back, causes, how)."""
+        a, b = w.sides
+        score, pools = self._war_score(ctx, state, w)
+        win = winner
+        if win is None:
+            win = a if score > 0 else (b if score < 0 else None)
+        ceded: dict[FeatureId, list[FeatureId]] = {}
+        target = got = 0.0
+        collapsed = False
+        if win is not None:
+            lose = b if win == a else a
+            units, vals = pools[lose]
+            target = abs(score) * sum(vals.values())
+            # a collapsed loser cannot bargain: it is spent, or holds none of its front
+            collapsed = bool(units) and (
+                self.exhaustion(lose) >= param(self.params.collapse_exhaustion)
+                or all(state.controller[u] in sides[win] for u in units)
+            )
+            for u in sorted(units, key=lambda u: (-vals[u], str(u))):
+                if u in self._occupations:  # held in another war: not this peace's
+                    continue
+                c = state.controller[u]
+                held = c in sides[win]
+                if (collapsed and held) or got + 0.5 * vals[u] <= target:
+                    ceded.setdefault(c if held else win, []).append(u)
+                    got += vals[u]
+        given = {u for us in ceded.values() for u in us}
+        back = []
+        sa, sb = sides[a], sides[b]
+        for u in state.units.ids:
+            c, o = state.controller[u], state.owner[u]
+            if c == o or u in given or u in self._occupations:
+                continue
+            if (c in sa and o in sb) or (c in sb and o in sa):
+                back.append(u)
+        causes = (
+            Cause("war score", score, detail=f"of {a} against {b}"),
+            *((Cause("collapse of the loser", 1.0),) if collapsed else ()),
+            Cause("value target", target, detail="|war score| x the loser's front value"),
+            Cause("value ceded", got),
+        )
+        return ceded, back, causes, f"bargaining, war score {score:+.2f}"
 
     def _found(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
         sides = {s for w in self._active_wars(ctx.t) for s in w.sides}
@@ -709,6 +886,21 @@ class BorderModel(HistoricalBorders):
             ceded: dict[FeatureId, list[FeatureId]] = {}
             back: list[FeatureId] = []
             parents = []
+            bargained: tuple[Cause, ...] = ()
+            deal = ""
+            if self.params.bargaining and rule != "status_quo":
+                records = {u: self._occupations.pop(u) for u in held}
+                parents = [o.event for o in records.values()]
+                ceded, back, bargained, deal = self._bargain(ctx, state, w, sides, winner)
+                # every occupation of this war not ceded ends, whichever side its owner is
+                # on now (a client may have left its patron since the occupation)
+                given = {u for us in ceded.values() for u in us}
+                back += [
+                    u
+                    for u, o in records.items()
+                    if u not in given and u not in back and state.controller.get(u) == o.by
+                ]
+                held = []
             for u in held:
                 o = self._occupations.pop(u)
                 parents.append(o.event)
@@ -725,7 +917,7 @@ class BorderModel(HistoricalBorders):
             # units one side controls and the other owns with no occupation record (e.g.
             # held at the branch point) go back to their owners at the peace
             a_side, b_side = sides[w.sides[0]], sides[w.sides[1]]
-            for u in state.units.ids:
+            for u in state.units.ids if not bargained else ():
                 c, o_ = state.controller[u], state.owner[u]
                 if c == o_ or u in held or u in self._occupations:
                     continue
@@ -739,6 +931,8 @@ class BorderModel(HistoricalBorders):
                 ops.append(Release(tuple(back)))
             n_ceded = sum(len(v) for v in ceded.values())
             how = "hold rule" if rule == "hold" else f"historical outcome {rule!r}"
+            if bargained:
+                how = deal if rule == "hold" else f"{how}, {deal}"
             if early is not None:
                 how = f"{early.name} before {w.end:g}, {how}"
             war_src = Source(
@@ -749,8 +943,9 @@ class BorderModel(HistoricalBorders):
             causes: tuple[Cause, ...] = (
                 Cause(f"war {w.name}", None, detail=how, provenance=(Provenance.of(war_src),)),
             )
-            if rule == "hold":
+            if rule == "hold" and not bargained:
                 causes = (*causes, Cause("hold_years", hold, "years"))
+            causes = (*causes, *bargained)
             if early is not None:
                 xs = (Cause(f"exhaustion {s}", self.exhaustion(s)) for s in w.sides)
                 causes = (*causes, early, *xs)
@@ -867,8 +1062,9 @@ class BorderModel(HistoricalBorders):
                 s_b, c_b = self._potential(ctx, state, sides[b], nodes, strength)
                 total = float(s_a.mean() + s_b.mean())
                 if total > 0:  # Lanchester's linear law: losses follow the enemy's share
-                    self._enemy_share.setdefault(a, []).append(float(s_b.mean()) / total)
-                    self._enemy_share.setdefault(b, []).append(float(s_a.mean()) / total)
+                    sa_, sb_ = float(s_a.mean()) / total, float(s_b.mean()) / total
+                    self._enemy_share.setdefault(a, {}).setdefault(w.name, []).append(sb_)
+                    self._enemy_share.setdefault(b, {}).setdefault(w.name, []).append(sa_)
                 pis = [
                     capture_probability(
                         float(s_a[k]),
