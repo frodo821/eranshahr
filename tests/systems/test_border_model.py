@@ -1,0 +1,510 @@
+"""The border model (P6d, ``docs/p6-borders.md`` §4, §6.4-6.6, §9): campaigns and the
+contest function, fortresses, the peace rules and outcomes, external polities, keyed
+draws, frontier drift (off by default), occupation efficiency, trade friction and the
+flight on cession."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+import shapely
+from systems_support import make_world, run
+
+from eranshahr.core.provenance import Source, SourceKind
+from eranshahr.data.cities import CityPosition, CitySpec, city_layer
+from eranshahr.features.ids import feature_id
+from eranshahr.features.partition import PartitionLayer
+from eranshahr.mesh.fields import MeshField
+from eranshahr.mesh.spec import rectangle_mesh
+from eranshahr.space.routing import RoutingGraph
+from eranshahr.state.borders import (
+    POLITY_STATE,
+    BorderChange,
+    Occupy,
+    PolityRecord,
+    PolityState,
+    Transfer,
+)
+from eranshahr.state.polity import War
+from eranshahr.systems import (
+    BorderModel,
+    BorderModelParams,
+    BorderSystem,
+    HistoricalBorders,
+    Migration,
+    MigrationParams,
+    PolityParams,
+    PolitySystem,
+    TradeParams,
+    TradeSystem,
+)
+from eranshahr.systems.border_model import capture_probability, supply_costs
+
+SIDE = 100_000.0
+H = SIDE / 2
+MESH = rectangle_mesh((0.0, 0.0, SIDE, SIDE), 20, 20)
+W, E, R = (feature_id("polity", k) for k in ("w", "e", "r"))
+SW, NW, SE, NE = (feature_id("unit", k) for k in ("sw", "nw", "se", "ne"))
+PROPS = {
+    "tax_rate": 0.1,
+    "trade_tax_rate": 0.0,
+    "mobilization": 0.01,
+    "soldier_cost": 1000.0,
+    "military_quality": 1.0,
+}
+
+
+def layer() -> PartitionLayer:
+    """Four units; the west-east frontier has interior control points (for the drift)."""
+    all_ = feature_id("unit", "all")
+    w, e = feature_id("unit", "w"), feature_id("unit", "e")
+    out = PartitionLayer.from_mesh(MESH, all_, tol=1.0)
+    line = [(H, 0.0), (H, H / 2), (H, H), (H, 1.5 * H), (H, SIDE)]
+    out = out.split_face(all_, line, ids=(w, e))
+    out = out.split_face(w, [(0.0, H), (H, H)], ids=(NW, SW))
+    return out.split_face(e, [(H, H), (SIDE, H)], ids=(NE, SE))
+
+
+def state(west: float = 0.0, east: float = 0.0, owner: dict[Any, Any] | None = None) -> PolityState:
+    """``west``/``east``: external strengths (the polities are external when > 0)."""
+    own = owner or {NW: W, SW: W, NE: E, SE: E}
+    recs = {}
+    for pid, e in ((W, west), (E, east)):
+        props = {**PROPS, "external_strength": e} if e > 0 else PROPS
+        recs[pid] = PolityRecord(pid, props, external=e > 0)
+    return PolityState(layer(), own, own, recs)
+
+
+def init(borders: PolityState) -> dict[str, Any]:
+    n = MESH.n_nodes
+    return {
+        "population": np.full(n, 100.0),
+        "food": np.full(n, 10_000.0),
+        "surplus": np.full(n, 5000.0),
+        POLITY_STATE: borders,
+    }
+
+
+def go(systems: list[Any], borders: PolityState, years: float = 8.0, **kw: Any) -> Any:
+    world = make_world(MESH, features=kw.pop("features", None))
+    return run(world, systems, init(borders), years=years, **kw)
+
+
+def owners(sim: Any) -> dict[float, dict[str, tuple[str, str]]]:
+    out: dict[float, dict[str, tuple[str, str]]] = {}
+    for r in sim.recorder.rows("borders"):
+        out.setdefault(r["t"], {})[r["unit"]] = (r["owner"], r["controller"])
+    return out
+
+
+def events(sim: Any, kind: str) -> list[Any]:
+    return [e for e in sim.log.events if e.kind == kind]
+
+
+def cities(*specs: tuple[str, tuple[float, float], float]) -> Any:
+    class _Identity:
+        def forward(self, xy: Any) -> Any:
+            return np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+
+    located = [
+        CityPosition(CitySpec(k, k, None, population=p, lonlat=xy), xy, "test")
+        for k, xy, p in specs
+    ]
+    return city_layer(located, _Identity())  # type: ignore[arg-type]
+
+
+# -- the contest and the supply costs ------------------------------------------------
+
+
+def test_capture_probability_is_tullock_and_monotone() -> None:
+    assert capture_probability(3.0, 1.0) == pytest.approx(0.75)
+    assert capture_probability(1.0, 1.0, gamma=2.0) == pytest.approx(0.5)
+    assert capture_probability(3.0, 1.0, gamma=2.0) == pytest.approx(0.9)
+    assert capture_probability(0.0, 0.0) == 0.0
+    assert capture_probability(1.0, 0.0) == 1.0
+    xs = [capture_probability(a, 1.0) for a in (0.5, 1.0, 2.0, 4.0)]
+    assert xs == sorted(xs)
+    ys = [capture_probability(1.0, d) for d in (0.5, 1.0, 2.0, 4.0)]
+    assert ys == sorted(ys, reverse=True)
+    # a fortress: at most 1 / T_siege a year, and the defender counts double (δ_f = 1)
+    f = capture_probability(1e9, 1.0, fortified=True, siege_years=3.0)
+    assert f == pytest.approx(1 / 3)
+    assert capture_probability(1.0, 1.0, fortified=True, siege_years=3.0) == pytest.approx(
+        (1 / 3) * (1 / 3)
+    )
+
+
+def test_supply_costs_grow_with_distance_and_crossing_cost() -> None:
+    graph = RoutingGraph.from_mesh(MeshField(MESH, np.ones(MESH.n_nodes)))
+    west, near, far = graph.nearest_nodes([(10_000.0, H), (60_000.0, H), (95_000.0, H)])
+    c = supply_costs(graph, [int(west)])
+    assert c[west] == 0.0
+    assert 0 < c[near] < c[far]
+    # a costly crossing of x = H (a river without a ford) raises the cost beyond it only
+    crossing = graph.arcs_crossing(np.array([(H, 0.0), (H, SIDE)]))
+    w = graph.weights.copy()
+    w[crossing] *= 10.0
+    c2 = supply_costs(graph.with_weights(w), [int(west)])
+    assert c2[near] > c[near]
+    assert c2[far] > c[far]
+    assert c2[west] == 0.0
+    # offsets: a garrison city starts dearer than the capital
+    c3 = supply_costs(graph, [int(west), int(far)], [0.0, 1e9])
+    assert c3[far] == pytest.approx(min(c[far], 1e9))
+    assert np.all(np.isinf(supply_costs(graph, [])))
+
+
+# -- campaigns, treaties, outcomes ---------------------------------------------------
+
+
+def test_a_far_stronger_side_occupies_and_keeps_its_gains() -> None:
+    war = War("w-e", 1.0, 6.0, (W, E))
+    sim = go([BorderModel(BorderModelParams(wars=(war,))), PolitySystem()], state(east=5000.0))
+    o = owners(sim)
+    assert o[1.0][str(NW)] == (str(W), str(E))  # occupied, owner unchanged
+    assert o[7.0][str(NW)] == (str(E), str(E))  # ceded at the peace (held 5 years)
+    occ = events(sim, "occupation")
+    assert {e.region for e in occ} == {str(NW), str(SW)}
+    names = {c.name for c in occ[0].causes}
+    assert {"pi", "draw", "D_u", "S_attacker(x_u)", "S_defender(x_u)", "war w-e"} <= names
+    (treaty,) = events(sim, "treaty")
+    assert treaty.t == 6.0
+    assert set(treaty.caused_by) == {e.id for e in occ}
+    (ended,) = events(sim, "polity_ended")
+    assert ended.region == str(W)
+    assert ended.caused_by == (treaty.id,)
+    changes = [c for c in sim.systems[0].history.changes if c and c.operation == "treaty"]
+    assert changes[0].source.kind is SourceKind.MODEL
+
+
+def test_hold_years_decide_cession_or_return() -> None:
+    def final(end: float, hold: float) -> tuple[str, str]:
+        war = War("w-e", 1.0, end, (W, E))
+        p = BorderModelParams(wars=(war,), hold_years=hold)
+        sim = go([BorderModel(p)], state(east=5000.0), years=end + 1)
+        return owners(sim)[end][str(NW)]
+
+    assert final(3.0, 2.0) == (str(E), str(E))  # held 2 years: ceded
+    assert final(2.0, 2.0) == (str(W), str(W))  # held 1 year: given back
+    assert final(3.0, 5.0) == (str(W), str(W))
+
+
+def test_historical_outcome_overrides_the_hold_rule() -> None:
+    war = War("w-e", 1.0, 6.0, (W, E), outcome="a")  # the west wins, on paper
+    sim = go([BorderModel(BorderModelParams(wars=(war,), outcomes=True))], state(east=5000.0))
+    assert owners(sim)[7.0][str(NW)] == (str(W), str(W))  # the east gives all back
+    (treaty,) = events(sim, "treaty")
+    assert "historical outcome 'a'" in treaty.summary
+    assert treaty.causes[0].sources[0].kind is SourceKind.HISTORICAL
+    # without ``outcomes`` the field is ignored
+    sim = go([BorderModel(BorderModelParams(wars=(war,)))], state(east=5000.0))
+    assert owners(sim)[7.0][str(NW)] == (str(E), str(E))
+
+
+def test_a_side_takes_back_its_own_units() -> None:
+    war = War("w-e", 1.0, 4.0, (W, E))
+    start = state(west=5000.0)
+    occupied = BorderChange(0.0, (Occupy((NW,), E),), Source(SourceKind.OVERRIDE, "t"), "x")
+    from eranshahr.state.borders import apply_change
+
+    s0 = apply_change(start, occupied)
+    sim = go([BorderModel(BorderModelParams(wars=(war,)))], s0, years=2.0)
+    assert owners(sim)[1.0][str(NW)] == (str(W), str(W))
+    assert any("retakes" in e.summary for e in events(sim, "occupation"))
+
+
+def test_fortresses_hold_about_siege_years() -> None:
+    forts = cities(
+        ("ne_fort", (75_000.0, 75_000.0), 1000.0), ("se_fort", (75_000.0, 25_000.0), 1000.0)
+    )
+    war = War("w-e", 0.0, 40.0, (W, E))
+    p = BorderModelParams(wars=(war,), fortresses=(feature_id("city", "ne_fort"),))
+    falls_ne, falls_se = [], []
+    for seed in range(60):
+        sim = go(
+            [BorderModel(p)],
+            state(west=1e9, east=1.0),
+            years=12.0,
+            seed=seed,
+            features={"cities": forts},
+        )
+        first = {e.region: e.t for e in reversed(events(sim, "occupation"))}
+        falls_ne.append(first.get(str(NE), 12.0) + 1)  # years of siege, the first counted
+        falls_se.append(first.get(str(SE), 12.0) + 1)
+    assert np.mean(falls_se) == pytest.approx(1.0, abs=0.05)  # open country falls at once
+    assert 2.3 < np.mean(falls_ne) < 3.7  # the fortress: on average T_siege = 3 years
+
+
+def test_external_polity_enters_through_its_entry_units() -> None:
+    war = War("r-e", 2.0, 5.0, (R, E))
+    rec = PolityRecord(R, {**PROPS, "external_strength": 1e6}, external=True)
+    p = BorderModelParams(wars=(war,), external=(rec,), entries=((R, (NE,)),))
+    sim = go([BorderModel(p)], state(), years=6.0)
+    (found,) = events(sim, "polity_founded")
+    assert found.t == 2.0
+    assert found.region == str(R)
+    o = owners(sim)
+    assert o[2.0][str(NE)][1] == str(R)
+    assert o[5.0][str(NE)] == (str(R), str(R))  # held 3 years: ceded
+    assert str(R) not in {v[0] for v in o[1.0].values()}
+
+
+def test_draws_are_keyed_by_event_and_reproducible() -> None:
+    p1 = BorderModelParams(wars=(War("w-e", 1.0, 6.0, (W, E)),))
+    p2 = BorderModelParams(wars=(War("other", 1.0, 6.0, (W, R)), War("w-e", 1.0, 6.0, (W, E))))
+    rec = PolityRecord(R, {**PROPS, "external_strength": 1.0}, external=True)
+    p2 = BorderModelParams(wars=p2.wars, external=(rec,), entries=((R, (SE,)),))
+    base = state(west=10.0, east=10.0)
+
+    def draws(p: BorderModelParams, seed: int) -> dict[tuple[float, str], float]:
+        sim = go([BorderModel(p)], base, years=6.0, seed=seed)
+        out = {}
+        for e in events(sim, "occupation"):
+            if "w-e" in e.summary:
+                out[(e.t, e.region)] = next(c.value for c in e.causes if c.name == "draw")
+        return out
+
+    a, b = draws(p1, 3), draws(p1, 3)
+    assert a == b
+    assert a
+    c = draws(p2, 3)
+    common = set(a) & set(c)
+    assert common
+    assert all(a[k] == c[k] for k in common)
+    assert draws(p1, 4) != a
+
+
+def test_no_wars_or_before_start_the_model_changes_nothing() -> None:
+    plain = go([BorderSystem(), PolitySystem()], state(east=5000.0))
+    model = go([BorderModel(), PolitySystem()], state(east=5000.0))
+    assert plain.recorder.rows("borders") == model.recorder.rows("borders")
+    assert plain.recorder.rows("polity") == model.recorder.rows("polity")
+    war = War("w-e", 1.0, 6.0, (W, E))
+    late = go([BorderModel(BorderModelParams(wars=(war,), start=20.0))], state(east=5000.0))
+    assert not events(late, "occupation")
+
+
+def test_branch_point_hands_over_from_history_to_the_model() -> None:
+    src = Source(SourceKind.HISTORICAL, "chronicle")
+    hist = (
+        BorderChange(1.0, (Transfer((SW,), E, "conquest"),), src, "war", name="sw falls"),
+        BorderChange(5.0, (Transfer((SW,), W, "cession"),), src, "treaty", name="sw back"),
+    )
+    war = War("w-e", 3.0, 7.0, (W, E))
+    model = BorderModel(BorderModelParams(wars=(war,)), hist, until=3.0)
+    sim = go([model], state(east=5000.0), years=8.0)
+    o = owners(sim)
+    assert o[1.0][str(SW)] == (str(E), str(E))  # history before the branch
+    assert o[5.0][str(SW)] == (str(E), str(E))  # "sw back" is after it: dropped
+    assert events(sim, "occupation")[0].t >= 3.0
+    assert isinstance(model.suppressed("sw falls"), BorderModel)
+
+
+# -- frontier drift ------------------------------------------------------------------
+
+
+def test_drift_is_off_by_default_and_moves_toward_the_weaker_side() -> None:
+    sim = go([BorderModel()], state(west=1e6, east=1.0), years=5.0)
+    assert not events(sim, "border_drift")
+    p = BorderModelParams(drift_speed=4000.0, drift_min_step=2000.0)
+    model = BorderModel(p)
+    sim = go([model], state(west=1e6, east=1.0), years=6.0)
+    assert events(sim, "border_drift")
+    final = model.history.latest  # type: ignore[union-attr]
+    start = layer()
+    west = final.units.area(NW) + final.units.area(SW)
+    assert west > start.area(NW) + start.area(SW)
+    total = sum(final.units.area(u) for u in final.units.ids)
+    assert total == pytest.approx(SIDE * SIDE, rel=1e-9)
+    assert all(shapely.is_valid(final.units.geometry(u)) for u in final.units.ids)
+    # at war the frontier does not drift (the campaigns move it)
+    war = War("w-e", 0.0, 10.0, (W, E))
+    sim = go(
+        [BorderModel(BorderModelParams(wars=(war,), drift_speed=4000.0, max_occupations=0))],
+        state(west=1e6, east=1.0),
+        years=6.0,
+    )
+    assert not events(sim, "border_drift")
+
+
+# -- the other systems ---------------------------------------------------------------
+
+
+def test_occupied_units_pay_the_occupier_at_e_occ() -> None:
+    occupied = BorderChange(0.0, (Occupy((NE,), W),), Source(SourceKind.OVERRIDE, "t"), "x")
+    ceded = BorderChange(0.0, (Transfer((NE,), W),), Source(SourceKind.OVERRIDE, "t"), "x")
+
+    def tax(change: BorderChange, e: float) -> float:
+        sim = go(
+            [HistoricalBorders((change,)), PolitySystem(PolityParams(occupation_efficiency=e))],
+            state(),
+            years=1.0,
+        )
+        return float(next(r["tax"] for r in sim.recorder.rows("polity") if r["polity"] == str(W)))
+
+    full = tax(ceded, 0.5)
+    assert tax(occupied, 1.0) == pytest.approx(full)
+    half = tax(occupied, 0.5)
+    noop = BorderChange(0.0, (Occupy((NE,), E),), Source(SourceKind.OVERRIDE, "t"), "x")
+    own = tax(noop, 0.5)  # the west's own units only
+    assert own < half < full
+    assert half == pytest.approx(own + 0.5 * (full - own), rel=1e-6)
+
+
+def test_border_toll_and_war_closure_reduce_trade() -> None:
+    cs = cities(("a", (25_000.0, 25_000.0), 50_000.0), ("b", (75_000.0, 25_000.0), 50_000.0))
+
+    def flow(**kw: Any) -> float:
+        tp = TradeParams(hinterland=20_000.0, **kw)
+        sim = go(
+            [BorderSystem(), TradeSystem(tp, step=1.0)], state(), years=1.0, features={"cities": cs}
+        )
+        return float(sum(r["flow"] for r in sim.recorder.rows("trade")))
+
+    base = flow()
+    tolls = [flow(border_cost=c) for c in (1e4, 1e5, 1e6)]
+    assert base > tolls[0] > tolls[1] > tolls[2] > 0
+    war = War("w-e", 0.0, 5.0, (W, E))
+    assert flow(war_closure=0.5, wars=(war,)) == pytest.approx(0.5 * base)
+    assert flow(war_closure=0.5) == base  # no war hooks: nothing closes
+
+
+def test_flight_on_cession_conserves_people() -> None:
+    src = Source(SourceKind.HISTORICAL, "chronicle")
+    change = BorderChange(2.0, (Transfer((NE,), W, "cession"),), src, "treaty", name="ne")
+    n = MESH.n_nodes
+
+    def pop(f: float) -> tuple[Any, Any]:
+        initial = init(state())
+        initial.update(food_capacity=np.full(n, 1000.0), food_ratio=np.full(n, 2.0))
+        world = make_world(MESH)
+        sim = run(
+            world,
+            [HistoricalBorders((change,)), Migration(MigrationParams(cession_flight=f))],
+            initial,
+            years=3.0,
+            snapshot_times=(3.0,),
+        )
+        return np.asarray(sim.state["population"].value), sim
+
+    p0, _ = pop(0.0)
+    p1, sim = pop(0.5)
+    assert float(p1.sum()) == pytest.approx(float(p0.sum()), rel=1e-12)
+    ne = layer().locate(MESH.nodes) == layer().ids.index(NE)
+    se = layer().locate(MESH.nodes) == layer().ids.index(SE)
+    assert p1[ne].sum() < p0[ne].sum()
+    assert p1[se].sum() > p0[se].sum()
+    (ev,) = events(sim, "cession_flight")
+    assert ev.region == str(E)
+    assert ev.caused_by
+
+
+# -- review fixes (P6d) --------------------------------------------------------------
+
+
+def test_overlapping_wars_never_cede_a_third_polity_s_unit() -> None:
+    """W occupies E's unit in w1; R, at war with W only (w2), may not take it from W, and
+    only E (w1's counterpart) cedes it."""
+    own = {NW: W, SW: W, NE: E, SE: R}
+    recs = {
+        W: PolityRecord(W, {**PROPS, "external_strength": 1e6}, external=True),
+        E: PolityRecord(E, PROPS),
+        R: PolityRecord(R, {**PROPS, "external_strength": 1e9}, external=True),
+    }
+    start = PolityState(layer(), own, own, recs)
+    wars = (War("w1", 1.0, 10.0, (W, E)), War("w2", 3.0, 6.0, (R, W)))
+    sim = go([BorderModel(BorderModelParams(wars=wars, max_occupations=1))], start, years=11.0)
+    o = owners(sim)
+    assert all(o[t][str(NE)][0] != str(R) for t in o)
+    assert all(o[t][str(NE)][1] in (str(E), str(W)) for t in o)
+    assert o[10.0][str(NE)] == (str(W), str(W))  # ceded by E at the end of w1
+    assert not [e for e in events(sim, "occupation") if e.region == str(NE) and "w2" in e.summary]
+
+
+def test_the_model_sees_the_year_s_interventions() -> None:
+    from eranshahr.engine import BorderIntervention
+
+    seen: dict[float, dict[str, str]] = {}
+
+    class Spy(BorderModel):
+        def model_changes(self, ctx: Any, state: PolityState) -> list[BorderChange]:
+            seen[ctx.t] = {str(u): str(o) for u, o in state.owner.items()}
+            return super().model_changes(ctx, state)
+
+    src = Source(SourceKind.INTERVENTION, "test")
+    iv = BorderIntervention(
+        2.0, "hand over", BorderChange(2.0, (Transfer((NE, SE), W),), src, "treaty")
+    )
+    war = War("w-e", 1.0, 6.0, (W, E))
+    sim = go(
+        [Spy(BorderModelParams(wars=(war,), max_occupations=0))],
+        state(),
+        years=4.0,
+        interventions=[iv],
+    )
+    assert seen[2.0][str(NE)] == str(W)  # the model computed from the post-intervention state
+    assert owners(sim)[2.0][str(NE)] == (str(W), str(W))
+
+
+def test_occupations_without_a_record_go_back_at_the_peace() -> None:
+    from eranshahr.state.borders import apply_change
+
+    occupied = BorderChange(0.0, (Occupy((NE,), W),), Source(SourceKind.OVERRIDE, "t"), "x")
+    start = apply_change(state(), occupied)  # held at the branch point, no model record
+    war = War("w-e", 1.0, 3.0, (W, E))
+    sim = go([BorderModel(BorderModelParams(wars=(war,), max_occupations=0))], start, years=4.0)
+    o = owners(sim)
+    assert o[2.0][str(NE)] == (str(E), str(W))
+    assert o[3.0][str(NE)] == (str(E), str(E))
+    (treaty,) = events(sim, "treaty")
+    assert "1 given back" in treaty.summary
+
+
+def test_the_drift_cap_holds_for_the_accumulated_move() -> None:
+    p = BorderModelParams(drift_speed=1e6, drift_min_step=1e12)  # accumulate, never apply
+    model = BorderModel(p)
+    sim = go([model], state(west=1e6, east=1.0), years=5.0)
+    units = sim.state["polity_state"].value.units
+    assert model._drift
+    for eid, acc in model._drift.items():
+        left, right = units.edge_faces(eid)
+        assert left is not None
+        assert right is not None
+        pts = units.edges[eid].curve.control_points[1:-1]
+        others = {*units.faces[left].edge_ids, *units.faces[right].edge_ids} - {eid}
+        lines = shapely.multilinestrings(
+            [shapely.linestrings(units.edge_polyline(e)) for e in sorted(others)]
+        )
+        cap = 0.25 * shapely.distance(shapely.points(pts), lines)
+        assert np.all(np.abs(acc) <= cap + 1e-6)
+        assert np.max(np.abs(acc)) == pytest.approx(np.max(cap))  # it did reach the cap
+
+
+def test_polity_end_cites_every_treaty_of_the_step_and_outcomes_no_hold_years() -> None:
+    wars = (War("w1", 1.0, 4.0, (W, E)), War("w2", 1.0, 4.0, (R, E)))
+    rec = PolityRecord(R, {**PROPS, "external_strength": 1e6}, external=True)
+    p = BorderModelParams(wars=wars, external=(rec,), entries=((R, (SE,)),))
+    sim = go([BorderModel(p)], state(west=1e6), years=5.0)
+    treaties = events(sim, "treaty")
+    (ended,) = events(sim, "polity_ended")
+    assert ended.region == str(E)
+    assert len(treaties) == 2
+    assert set(ended.caused_by) == {e.id for e in treaties if e.t == ended.t}
+    assert "hold_years" in {c.name for c in treaties[0].causes}
+    war = War("w-e", 1.0, 6.0, (W, E), outcome="b")
+    sim = go([BorderModel(BorderModelParams(wars=(war,), outcomes=True))], state(east=5000.0))
+    (treaty,) = events(sim, "treaty")
+    assert "hold_years" not in {c.name for c in treaty.causes}
+
+
+def test_the_grain_balance_closes_with_the_occupation_loss() -> None:
+    occupied = BorderChange(0.0, (Occupy((NE,), W),), Source(SourceKind.OVERRIDE, "t"), "x")
+    sim = go([HistoricalBorders((occupied,)), PolitySystem()], state(), years=1.0)
+    for r in sim.recorder.rows("polity"):
+        total = r["military_grain"] + r["grain_exported"] + r["grain_occupation_loss"]
+        assert total == pytest.approx(r["surplus"], rel=1e-12)
+        assert r["grain_exported"] >= 0
+    west = next(r for r in sim.recorder.rows("polity") if r["polity"] == str(W))
+    assert west["grain_occupation_loss"] > 0

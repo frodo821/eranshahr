@@ -16,7 +16,14 @@
   caliphate are ``external`` (their main body lies outside the study area) with an
   assumed ``external_strength`` (scenario parameters :data:`EXTERNAL_PARAMS`);
 - **scenario** (:class:`Historical`): the P4 baseline with ``HistoricalBorders`` replaying
-  the timeline, the border state from the ``polities`` hook.
+  the timeline, the border state from the ``polities`` hook;
+- **model** (P6d, :class:`Modelled`, :class:`ModelledOutcomes`): the timeline until a
+  branch point (300), then the border model (``systems.border_model``) fights the wars of
+  :func:`model_wars` (the Roman-Persian wars of the P4 baseline and the Arab conquest, all
+  assumptions; the Rashidun enter through the units the timeline first gives them),
+  with the frontier fortresses :data:`FORTRESSES`; ``ModelledOutcomes`` makes the
+  treaties follow the historical outcomes (:data:`WAR_OUTCOMES`), the units still chosen
+  by the model. All model parameters at their defaults (not fitted).
 
 Dates and extents marked 要確認 are not verified against the cited sources.
 """
@@ -25,7 +32,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Final
 
 import numpy as np
@@ -65,27 +72,36 @@ from eranshahr.state.borders import (
     Suppression,
     suppress_actor,
 )
-from eranshahr.systems import HistoricalBorders
+from eranshahr.state.polity import War
+from eranshahr.systems import BorderModel, BorderModelParams, HistoricalBorders
 from scenarios.sasanian import (
     PERIOD,
     POLITY_PROPERTIES,
     ROME,
     SASANIANS,
+    WARS,
     Baseline,
     simulate,
 )
 from scenarios.sasanian_cities import CITIES
 
 __all__ = [
+    "ARAB_CONQUEST",
     "CLIENTS",
     "CROSSWALK",
     "CURATED",
     "D_SEED",
     "EXTERNAL_PARAMS",
+    "FORTRESSES",
     "NO_ARAB_CONQUEST",
+    "WAR_OUTCOMES",
     "Historical",
     "HistoryData",
+    "Modelled",
+    "ModelledOutcomes",
+    "entry_units",
     "history_data",
+    "model_wars",
     "records",
     "units",
 ]
@@ -612,3 +628,130 @@ class Historical(Baseline):
         if self.area is None:
             return None
         return self.history().initial(p)
+
+
+# ----------------------------------------------------------------------------- model (P6d)
+
+FORTRESSES: Final = tuple(
+    feature_id("city", k)
+    for k in (
+        "nisibis",
+        "dara",
+        "amida",
+        "martyropolis",
+        "singara",
+        "edessa",
+        "resaina",
+        "callinicum",
+        "circesium",
+    )
+)
+"""The walled frontier cities that withstood sieges (an assumption, ``F_u = 1`` for their
+units): Nisibis (338, 346, 350), Amida (359, 502-503), Singara (360), Dara (built 505;
+573), Martyropolis (589), Edessa (544), Resaina-Theodosiopolis, Callinicum and Circesium
+(Diocletian's fortified line). Dignas & Winter 2007, *Rome and Persia in Late
+Antiquity*, ch. 2-3; Greatrex & Lieu 2002 (要確認)."""
+
+ARAB_CONQUEST: Final = War(
+    "Arab conquest",
+    ce(633),
+    ce(652),
+    (RASHIDUN, SASANIANS),
+    intensity=1.0,
+    width=150_000.0,
+    outcome="a",
+)
+"""The Arab conquest of the Sasanian empire as a war hook (``[633, 652)``: from the first
+raids into the Sawad to Yazdegerd III's death, 651). An assumption of the model mode,
+like the Roman-Persian wars; the outcome (the Rashidun win) is historical."""
+
+WAR_OUTCOMES: Final[Mapping[str, str]] = {
+    "Shapur II's war": "b",  # 363: Jovian cedes Nisibis and the Transtigritane satrapies
+    "Anastasian war": "status_quo",  # 506: seven-year truce, no change
+    "Iberian war": "status_quo",  # 532: the "Eternal Peace", conquests returned
+    "Lazic and Syrian war": "status_quo",  # 562: Fifty Years' Peace (Lazica to Rome)
+    "war of 572-591": "a",  # 591: Khosrow II cedes most of Persarmenia and Iberia
+    "war of 602-628": "status_quo",  # 628-630: back to the frontier of 591
+    "Arab conquest": "a",
+}
+"""Who won each war of :func:`model_wars` (``"a"``: Rome, or the Rashidun; ``"b"``: the
+Sasanians), for :class:`ModelledOutcomes`. Dignas & Winter 2007, ch. 2-3 (要確認)."""
+
+
+def model_wars() -> tuple[War, ...]:
+    """The wars of the model mode: :data:`~scenarios.sasanian.WARS` with their outcomes,
+    and :data:`ARAB_CONQUEST`."""
+    return (*(replace(w, outcome=WAR_OUTCOMES[w.name]) for w in WARS), ARAB_CONQUEST)
+
+
+def entry_units(timeline: Timeline, polity: FeatureId) -> tuple[FeatureId, ...]:
+    """The units ``timeline`` first gives ``polity`` (where an external polity enters the
+    area in the model mode; ``()`` if never)."""
+    for owners in timeline.owners:
+        units = tuple(sorted((u for u, o in owners.items() if o == polity), key=str))
+        if units:
+            return units
+    return ()
+
+
+class Modelled(Historical):
+    """Branch mode (``docs/p6-borders.md`` §3.5, §8.2-2): the historical timeline until
+    ``branch`` (default 300), then the border model with the wars of :func:`model_wars`
+    (the war system's war hooks too, so the Arab conquest also brings war pressure),
+    :data:`FORTRESSES`, the Rashidun record of :func:`records` entering through
+    :func:`entry_units`; ``model``: the model's parameters (defaults: the design's). With
+    ``outcomes`` (:class:`ModelledOutcomes`) the treaties follow :data:`WAR_OUTCOMES`."""
+
+    branch: ClassVar[float] = ce(300)
+    outcomes: ClassVar[bool] = False
+
+    def __init__(
+        self,
+        area: StudyArea | None = None,
+        *,
+        places: Any | None = None,
+        paths: DataPaths | None = None,
+        branch: float | None = None,
+        model: BorderModelParams | None = None,
+        suppress: Sequence[str | Suppression] = (),
+    ) -> None:
+        b = type(self).branch if branch is None else branch
+        super().__init__(area, places=places, paths=paths, until=b, suppress=suppress)
+        self.model = model
+
+    def system_params(self, p: Params) -> dict[str, Any]:
+        sp = dict(super().system_params(p))
+        sp["war"] = replace(sp["war"], wars=model_wars())
+        return sp
+
+    def border_params(self, p: Params) -> BorderModelParams:
+        history = self.history()
+        rashidun = records(p)[RASHIDUN]
+        return replace(
+            self.model or BorderModelParams(),
+            wars=model_wars(),
+            outcomes=type(self).outcomes,
+            fortresses=FORTRESSES,
+            external=(rashidun,),
+            entries=((RASHIDUN, entry_units(history.timeline, RASHIDUN)),),
+        )
+
+    def systems(self, p: Params) -> Sequence[System | str]:
+        base = Baseline.systems(self, p)
+        if self.area is None:
+            return base
+        borders = BorderModel(
+            self.border_params(p),
+            plan=self.history().plan(p),
+            until=self.until,
+            suppress=self.suppress,
+        )
+        return (borders, *base)
+
+
+class ModelledOutcomes(Modelled):
+    """:class:`Modelled` with the historical outcomes (``docs/p6-borders.md`` §3.5
+    "outcomes only", §8.2-3): the winner of each war keeps all it occupied, the loser
+    gives all back; which units is the model's."""
+
+    outcomes: ClassVar[bool] = True

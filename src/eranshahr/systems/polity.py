@@ -27,7 +27,16 @@ row per polity and step records population, food, the grain, the dues, soldiers,
 grain, the exported grain and strength; with a border state in which some polity is
 ``external`` (its main body lies outside the study area, P6) also ``external_strength``:
 the property of that name, an assumption of the scenario (0 for the others). It is not
-added to ``military_strength`` (the campaign model of P6d uses it).
+added to ``military_strength`` (the campaign model of P6d uses it). The surplus of a unit
+occupied by another polity than its owner goes to the occupier, at the efficiency
+``occupation_efficiency`` (``e_occ``, default 0.5): the occupier's taxable surplus loses
+``(1 - e_occ)`` of the unit's (``Σ_i s_ui surplus_i``, ``s_ui`` the unit's node shares).
+That grain is neither taxed nor exported: the table has the column
+``grain_occupation_loss`` (it stays in the occupied country, a separate sink), so
+``military_grain + grain_exported + grain_occupation_loss = surplus``. The column is
+written from the start when the border state is not one unit per polity (P6 runs), else
+from the first occupation on (so a run whose units are the P4 faces stays identical to
+P4). Without occupied units nothing changes.
 
 **War hooks** (:class:`WarSystem`, :class:`~eranshahr.state.polity.War`, a scenario
 assumption): while a war ``[start, end)`` is active, nodes of either side get the war
@@ -42,7 +51,7 @@ into flight **in the same year** (the war system runs before them: ``before=
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -51,9 +60,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from eranshahr.core.provenance import Provenance, Source, SourceKind
+from eranshahr.core.uncertain import Param
 from eranshahr.engine.events import Cause
 from eranshahr.engine.output import TableSpec
-from eranshahr.engine.system import System, SystemContext
+from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.features.border_ops import distance_to_edges
 from eranshahr.features.ids import FeatureId
 from eranshahr.state.borders import frontier_edges
@@ -70,6 +80,7 @@ from eranshahr.systems.common import (
     cached,
     membership,
     polity_state,
+    unit_shares,
 )
 
 __all__ = ["PolityParams", "PolitySystem", "WarParams", "WarSystem"]
@@ -83,6 +94,10 @@ class PolityParams:
     """``s_c`` (m/m): node slope at which half the surplus escapes the tax collector
     (``None``: everywhere collected alike). A first step toward semi-autonomous
     mountain peoples; remoteness and dynamic control belong to P6."""
+    occupation_efficiency: Param = 0.5
+    """``e_occ`` (P6d): the share of an occupied unit's surplus its occupier collects
+    (``docs/p6-borders.md`` §6.4; an assumption: the occupier holds the towns and roads,
+    not the whole countryside). Only units whose controller is not their owner."""
 
 
 @dataclass(frozen=True)
@@ -104,6 +119,11 @@ class PolitySystem(System):
         self.outputs = (MILITARY_STRENGTH,)
         self.after = ("war",)
         self.step = 1.0
+        self._loss_column = False
+
+    def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
+        self._loss_column = False
+        return {}
 
     def _city_polity(self, ctx: SystemContext) -> dict[FeatureId, FeatureId | None]:
         """The polity holding most of each city's area: with a border state, the
@@ -143,6 +163,33 @@ class PolitySystem(System):
             deps=(layer,),
         )
 
+    @staticmethod
+    def _occupied(
+        ctx: SystemContext,
+    ) -> Callable[[NDArray[np.float64]], dict[FeatureId, float]] | None:
+        """A function from nodal values to their totals over the occupied units (whose
+        controller is not their owner) by occupier; ``None`` without a border state or
+        without such units (then nothing changes)."""
+        state = polity_state(ctx)
+        if state is None:
+            return None
+        rows = [
+            (k, state.controller[u])
+            for k, u in enumerate(state.units.ids)
+            if state.controller[u] != state.owner[u]
+        ]
+        if not rows:
+            return None
+        shares = unit_shares(state.units, ctx.mesh).shares
+
+        def totals(values: NDArray[np.float64]) -> dict[FeatureId, float]:
+            out: dict[FeatureId, float] = {}
+            for k, by in rows:
+                out[by] = out.get(by, 0.0) + float((shares[k] @ values).sum())
+            return out
+
+        return totals
+
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         m = membership(ctx, self.params.layer)
         if m is None:
@@ -155,6 +202,17 @@ class PolitySystem(System):
         if s_c is not None:
             eff = 1.0 / (1.0 + self._slopes(ctx) / s_c)
             taxable = m.totals(eff * np.asarray(ctx.state[SURPLUS], dtype=np.float64))
+        occupied = self._occupied(ctx)
+        loss: dict[FeatureId, float] = dict.fromkeys(m.ids, 0.0)
+        if occupied:
+            values = np.asarray(ctx.state[SURPLUS], dtype=np.float64)
+            if s_c is not None:
+                values = eff * values
+            lost = 1.0 - param(self.params.occupation_efficiency)
+            taxable = dict(taxable)
+            for occupier, total in occupied(values).items():
+                taxable[occupier] -= lost * total
+                loss[occupier] = loss.get(occupier, 0.0) + lost * total
         trade: dict[FeatureId, float] = dict.fromkeys(m.ids, 0.0)
         if TRADE_INCOME in ctx.state:
             owner = self._city_polity(ctx)
@@ -174,6 +232,10 @@ class PolitySystem(System):
             external = {
                 f: float(state.polities[f].properties.get("external_strength", 0.0)) for f in m.ids
             }
+        if state is not None and not self._loss_column:
+            self._loss_column = bool(occupied) or any(
+                len(state.units_of(p)) != 1 for p in state.active
+            )
         strength: dict[FeatureId, float] = {}
         for f in m.ids:
             grain = m.property(f, "tax_rate") * taxable[f]
@@ -196,10 +258,11 @@ class PolitySystem(System):
                 tax_trade=dues,
                 soldiers=soldiers,
                 military_grain=military_grain,
-                grain_exported=surplus[f] - military_grain,
+                grain_exported=surplus[f] - military_grain - loss[f],
                 military_strength=strength[f],
                 at_war=at_war[f],
                 **({} if external is None else {"external_strength": external[f]}),
+                **({"grain_occupation_loss": loss[f]} if self._loss_column else {}),
             )
         return {MILITARY_STRENGTH: MappingProxyType(strength)}
 

@@ -27,7 +27,9 @@ table (P6, ``docs/p6-borders.md`` §3.5, §6.1).
   ``border_change`` event whose causes carry the change's source (HISTORICAL, MODEL,
   INTERVENTION, OVERRIDE) and its own causes; the state's provenance gains the source.
   The historical timeline (P6c) and the border model (P6d) are subclasses that make
-  changes;
+  changes: scheduled ones (:meth:`BorderSystem.changes_due`) applied with the
+  interventions in the order of their times, then a model's
+  (:meth:`BorderSystem.model_changes`), computed from the state after those;
 - **shares**: after a change that edits the units' geometry, the new units' node shares
   are derived incrementally from the old ones (``UnitShares.updated``) and registered
   for the new layer (``systems.common.seed_unit_shares``), so the systems'
@@ -211,8 +213,13 @@ class BorderSystem(System):
         if iv.change is not None:
             self._interventions.append(iv.change)
 
+    def model_changes(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
+        """Changes a model makes at ``ctx.t`` from ``state``, the state after the step's
+        scheduled changes and interventions (none here; the border model's, P6d)."""
+        return []
+
     def changes_due(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
-        """The changes to apply at ``ctx.t`` (subclasses add theirs)."""
+        """The scheduled changes to apply at ``ctx.t`` (subclasses add theirs)."""
         due = []
         while self._pending and self._pending[0].t <= ctx.t + TIME_TOL:
             due.append(self._pending.pop(0))
@@ -231,7 +238,30 @@ class BorderSystem(System):
         self._interventions = [c for c in self._interventions if c.t > ctx.t + TIME_TOL]
         for change in due:
             self._check_time(change, ctx.t)
-        for change in sorted(due, key=lambda c: c.t):
+        state, prov, changed = self._apply(ctx, state, sorted(due, key=lambda c: c.t), prov)
+        # a model sees the year's scheduled changes and interventions
+        state, prov, more = self._apply(ctx, state, self.model_changes(ctx, state), prov)
+        changed = changed or more
+        if self.params.table:
+            for unit in state.units.ids:
+                ctx.record(
+                    "borders",
+                    unit=str(unit),
+                    owner=str(state.owner[unit]),
+                    controller=str(state.controller[unit]),
+                )
+        return {POLITY_STATE: Update(state, prov)} if changed else {}
+
+    def _apply(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        changes: Sequence[BorderChange],
+        prov: Provenance | None,
+    ) -> tuple[PolityState, Provenance | None, bool]:
+        """Apply ``changes`` in order (logging and recording each)."""
+        changed = False
+        for change in changes:
             try:
                 new = apply_change(state, change, mesh=ctx.mesh)
             except (ValueError, KeyError) as exc:
@@ -278,15 +308,7 @@ class BorderSystem(System):
             self.history = self.history.record(new, change, t=ctx.t)
             prov = Provenance.of(change.source) if prov is None else prov.then(change.source)
             state, changed = new, True
-        if self.params.table:
-            for unit in state.units.ids:
-                ctx.record(
-                    "borders",
-                    unit=str(unit),
-                    owner=str(state.owner[unit]),
-                    controller=str(state.controller[unit]),
-                )
-        return {POLITY_STATE: Update(state, prov)} if changed else {}
+        return state, prov, changed
 
     @staticmethod
     def _record_versions(

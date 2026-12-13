@@ -1,6 +1,7 @@
 """P6c on real data: the Cliopatria timeline on the Sasanian study area's units, replayed
-exactly, and the 200-700 run with historical borders (marker ``data``: needs the study
-area, HYDE and the Cliopatria download; Pleiades if present). Writes the P6c figures
+exactly, the 200-700 run with historical borders, and (P6d) the border model taking over
+at the branch point 300 (marker ``data``: needs the study area, HYDE and the Cliopatria
+download; Pleiades if present). Writes the P6c figures
 (``scripts/p6c_run.py``) to ``<data>/cache/figures/p6c_*.png``."""
 
 from __future__ import annotations
@@ -148,3 +149,39 @@ def test_no_arab_conquest_runs(setup: dict[str, Any]) -> None:
     rows = [r for r in sim.recorder.rows("polity") if r["t"] == 660.0]
     pop = {r["polity"]: r["population"] for r in rows}
     assert pop[str(SASANIANS)] > 5e6
+
+
+def test_the_model_takes_over_at_the_branch_point(setup: dict[str, Any]) -> None:
+    """P6d: the timeline until 300, then the border model fights Shapur II's war (337-364)
+    with its own peace rule (``Modelled``) or the historical outcome (``ModelledOutcomes``:
+    the Sasanians keep what they occupied, Rome gives all back). Deterministic per seed."""
+    from eranshahr.core.provenance import SourceKind
+    from scenarios.sasanian_borders import Modelled, ModelledOutcomes
+
+    def go(cls: Any, t1: float) -> Any:
+        sim = simulate(setup["area"], cls, seed=3, t0=290.0, t1=t1, places=setup["places"])
+        return sim.run()
+
+    sim = go(Modelled, 366.0)
+    history = next(s for s in sim.systems if s.name == "borders").history
+    for change, t in zip(history.changes, history.times, strict=True):
+        if change is not None and t >= 300.0:
+            assert change.source.kind is SourceKind.MODEL, change
+    occupations = [e for e in sim.log.events if e.kind == "occupation"]
+    assert occupations
+    assert all(337.0 <= e.t < 364.0 for e in occupations)
+    (treaty,) = [e for e in sim.log.events if e.kind == "treaty"]
+    assert treaty.t == 364.0
+    assert "hold rule" in treaty.summary
+    assert set(treaty.caused_by) <= {e.id for e in occupations}
+    again = go(Modelled, 345.0)
+    first = [(e.t, e.region) for e in occupations if e.t <= 345.0]
+    assert first == [(e.t, e.region) for e in again.log.events if e.kind == "occupation"]
+
+    out = go(ModelledOutcomes, 366.0)
+    (treaty,) = [e for e in out.log.events if e.kind == "treaty"]
+    assert "historical outcome 'b'" in treaty.summary
+    state = out.state["polity_state"].value
+    assert not any(
+        state.controller[u] != state.owner[u] for u in state.units.ids
+    )  # every occupation settled

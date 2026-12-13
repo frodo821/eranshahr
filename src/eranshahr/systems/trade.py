@@ -27,6 +27,15 @@ graph of that year (the graph is rebuilt when its inputs change, and boat arcs c
 go with the river flow), so compare arcs across years by their coordinates. Routes and
 costs are computed once per routing graph.
 
+**Borders** (P6d, ``docs/p6-borders.md`` §6.5; off by default). With a border state,
+``border_cost > 0`` adds a toll on each border crossed: ``c'_ab = c_ab + n_ab *
+border_cost``, ``n_ab`` the arcs of the cheapest route whose two ends lie in units of two
+different polities (by controller; ends in units of no polity are not counted). The route
+itself is not changed (the graph knows no borders); only its cost, so the flow. With
+``war_closure > 0``, the flows between cities of two polities at war (``wars``, the war
+hooks) are scaled by ``1 - war_closure``. Without a border state, or with both at 0,
+nothing changes.
+
 Outputs: ``trade_income`` (per city: exports + imports, kg/yr; a polity taxes its
 cities' trade), ``urban_pull`` (``M_c`` at each city node, pulling migrants) and tables
 ``trade`` (per pair), ``routes`` (per arc) and ``cities`` (mass and volume per city).
@@ -51,15 +60,26 @@ from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.features.ids import FeatureId
 from eranshahr.space.routing import RoutingGraph
+from eranshahr.state.borders import UNOWNED, PolityState
+from eranshahr.state.polity import War
 from eranshahr.systems.common import (
     CITY_REFERENCE,
+    POLITY_STATE,
     POPULATION,
     TRADE_INCOME,
     URBAN_PULL,
     cached,
+    polity_state,
 )
 
-__all__ = ["CityNetwork", "TradeParams", "TradeSystem", "city_network", "gravity_flows"]
+__all__ = [
+    "CityNetwork",
+    "TradeParams",
+    "TradeSystem",
+    "city_network",
+    "graph_node_polities",
+    "gravity_flows",
+]
 
 
 @dataclass(frozen=True)
@@ -76,6 +96,13 @@ class TradeParams:
     cities: str = "cities"
     """The city feature layer."""
     record_routes: bool = True
+    border_cost: Param = 0.0
+    """Toll per border crossed on a route (route cost, metre-equivalents; 0: none). An
+    assumption of the order of 1e5 (要確認), like a 100 km detour per customs post."""
+    war_closure: Param = 0.0
+    """Share of the trade between two polities at war that stops (0: none)."""
+    wars: tuple[War, ...] = ()
+    """The war hooks ``war_closure`` reads."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -198,6 +225,32 @@ def gravity_flows(
     return out
 
 
+def _set(value: Param) -> bool:
+    """Whether a parameter may be nonzero (an uncertain one may)."""
+    return not isinstance(value, (int, float)) or value != 0
+
+
+def graph_node_polities(graph: RoutingGraph, state: PolityState) -> NDArray[np.intp]:
+    """Per routing graph node, the index into ``state.active`` of the controller of the
+    unit it lies in (``-1``: outside every unit, or in a unit of no polity). The units
+    are located once per graph and units layer."""
+    units = state.units
+    where: NDArray[np.intp] = cached(
+        graph, ("unit_of_node",), lambda: units.locate(graph.coords), deps=(units,)
+    )
+    ids = state.active
+    index = {f: k for k, f in enumerate(ids)}
+    per_unit = np.array(
+        [
+            index.get(state.controller[u], -1) if state.controller[u] != UNOWNED else -1
+            for u in units.ids
+        ]
+        + [-1],
+        dtype=np.intp,
+    )
+    return np.asarray(per_unit[np.where(where >= 0, where, len(units.ids))], dtype=np.intp)
+
+
 def _prop(layer: Any, fid: FeatureId, name: str, default: float) -> float:
     props = layer.properties(fid)
     return float(props[name]) if name in props else default
@@ -229,7 +282,43 @@ class TradeSystem(System):
         self.inputs = (POPULATION,)
         self.lagged = (CITY_REFERENCE,)
         self.outputs = (TRADE_INCOME, URBAN_PULL, CITY_REFERENCE)
+        if _set(self.params.border_cost) or (_set(self.params.war_closure) and self.params.wars):
+            self.optional = (POLITY_STATE,)
         self.step = step
+
+    def _friction(
+        self, ctx: SystemContext, net: CityNetwork, costs: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+        """The route costs with the border tolls, and the factor on the flows from the
+        closure in war (``None``: 1), from the border state (unchanged without one)."""
+        p = self.params
+        state = polity_state(ctx) if POLITY_STATE in self.optional else None
+        if state is None:
+            return costs, None
+        graph = ctx.graph
+        node_polity = graph_node_polities(graph, state)
+        toll = param(p.border_cost)
+        if toll > 0 and len(net.ids):
+            tail, head = graph.arcs[:, 0], graph.arcs[:, 1]
+            a, b = node_polity[tail], node_polity[head]
+            crossing = ((a >= 0) & (b >= 0) & (a != b)).astype(np.float64)
+            c = len(net.ids)
+            n = np.asarray(net.paths @ crossing, dtype=np.float64).reshape(c, c)
+            costs = costs + toll * n
+        closure = param(p.war_closure)
+        factor: NDArray[np.float64] | None = None
+        if closure > 0 and len(net.ids):
+            ids = state.active
+            city = node_polity[net.nodes]
+            pairs = {
+                frozenset(w.sides) for w in p.wars if w.active(ctx.t) and set(w.sides) <= set(ids)
+            }
+            at_war = np.zeros((len(net.ids),) * 2, dtype=bool)
+            for k, j in np.ndindex(at_war.shape):
+                if city[k] >= 0 and city[j] >= 0 and city[k] != city[j]:
+                    at_war[k, j] = frozenset((ids[city[k]], ids[city[j]])) in pairs
+            factor = np.where(at_war, 1.0 - closure, 1.0)
+        return costs, factor
 
     def _network(self, ctx: SystemContext) -> tuple[Any, CityNetwork]:
         cities = ctx.world.features.get(self.params.cities)
@@ -271,14 +360,17 @@ class TradeSystem(System):
             ],
             dtype=bool,
         )
+        costs, factor = self._friction(ctx, net, net.costs)
         flows = gravity_flows(
             masses,
-            net.costs,
+            costs,
             intensity=param(p.intensity),
             reference_mass=p.reference_mass,
             distance_scale=param(p.distance_scale),
             active=active,
         )
+        if factor is not None:
+            flows = flows * factor
         volume = flows.sum(axis=0) + flows.sum(axis=1)
         pull = np.zeros(ctx.mesh.n_nodes)
         np.add.at(pull, net.nodes, np.where(active, masses, 0.0))
@@ -291,7 +383,7 @@ class TradeSystem(System):
                         origin=str(net.ids[a]),
                         destination=str(net.ids[b]),
                         flow=float(flows[a, b]),
-                        cost=float(net.costs[a, b]),
+                        cost=float(costs[a, b]),
                     )
         for k, f in enumerate(net.ids):
             ctx.record(

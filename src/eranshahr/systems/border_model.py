@@ -1,0 +1,869 @@
+"""The border model (P6d, ``docs/p6-borders.md`` §4): who takes which unit in a war.
+
+:class:`BorderModel` is the border system (:class:`~eranshahr.systems.borders.
+HistoricalBorders`, so it can replay a historical timeline up to a branch point) with a
+model of the wars' outcomes from ``params.start`` on (default: the branch point
+``params.until``, else the run's start). The wars themselves stay assumptions
+(``state.polity.War``: who fights whom, when); the model decides where the front goes.
+
+**Control potential** (§4.2). Polity ``p``'s strength at a point ``x``::
+
+    S_p(x) = S_p exp(-c_p(x) / λ) + E_p exp(-e_p(x) / λ)
+
+``S_p`` the last ``military_strength`` written (the polity system's, lagged: the border
+system runs first in the year), ``E_p`` the polity property ``external_strength`` (an
+assumption for polities whose main body lies outside the study area: P6c's Rome and
+Rashidun), ``λ`` = ``lambda_logistics``. ``c_p(x)``: the cheapest route cost on the
+routing graph from the cities in the units ``p`` controls (its capital at cost 0, the
+others at ``garrison_cost``; without cities, the representative points of its units).
+``e_p(x)``: from the domain boundary where ``p``'s units (and its ``entries`` units,
+below) touch it — the external army comes from outside the area; without such a
+boundary, from the entry units' representative points. (The design writes one cost for
+both strengths; the two origins differ, so they are kept apart.) Rivers and mountains
+are not counted again: the graph's crossing and terrain costs are in ``c``. Costs are
+computed once per polity and border state (multi-source Dijkstra).
+
+**Sides.** A war's side is the polity and, with ``clients_fight``, its active clients
+(``Relation`` ``client``, ``a`` the client of ``b``): their units can be taken and their
+strength adds to the side's. Only the war's own polities occupy.
+
+**Campaigns** (§4.3), each year a war ``w = (A, B)`` is active (``w.start <= t <
+w.end``, ``t >= start``) and both sides are polities of the run: for every *front unit*
+``u`` of ``B`` (controlled by ``B``'s side and sharing an edge with a unit of ``A``'s
+side, or being, or touching, one of ``A``'s entry units), ``A`` takes it with
+probability::
+
+    π = q_u S_A(x_u)^g / (S_A(x_u)^g + (D_u S_B(x_u))^g),   q_u = 1 / (1 + F_u (T_siege - 1))
+
+(Tullock's contest, exponent ``g`` = ``gamma``; ``x_u`` the node of the unit's largest
+city, else of its representative point; ``F_u`` = 1 if a city in the unit is a fortress
+(``fortresses``, or the city property ``fortified`` > 0), else 0; ``D_u = 1 + δ_f F_u``;
+``q_u``: a fortress falls on average after ``T_siege`` years). Front units are tried in
+the order of ``π`` (largest first; ties by unit id) until ``max_occupations`` fell; each
+is drawn from its own stream ``ctx.substream("campaign", w.name, f"{t:g}", u)`` (§6.6:
+adding a war, a polity or a unit shifts no other draw). A taken unit is ``Occupy(u, by=A)``, or
+``Release`` when ``A``'s side owns it (taking back). Both sides attack in the same year,
+from the state at the start of the year. Each is an ``occupation`` event (causes: both
+strengths, the route costs, ``D_u``, ``π``, the draw; the war's assumption).
+
+**Treaty** at the first step at or after ``w.end``: each unit the model occupied in
+``w`` and still held by the occupier passes to it (``Transfer``, ``cession``) if held
+``hold_years`` or more and owned by the other side of ``w`` (its polity or a client),
+else goes back (``Release``); units one side controls and the other owns without a
+record (e.g. occupied at the branch point) go back too. Only units owned by one of a
+war's two sides are front units of that war (a unit a side holds of a third polity,
+taken in another war, is not), so a treaty never cedes a third polity's unit. With
+``outcomes`` and the war's ``outcome`` set (the historical outcome, §3.5 "outcomes
+only"), the winner keeps all it occupied (of the loser's side) and the loser gives all
+back (``status_quo``: all back). A ``treaty`` event (caused by the occupations). A
+polity of the run that is not ``external`` and holds no unit after a treaty ends
+(``EndPolity``, a ``polity_ended`` event caused by the step's treaties).
+
+**External polities** (``external``: ``PolityRecord`` values) that are a side of a war
+and not yet in the run are founded (no units) at the war's first year; ``entries`` gives
+the units they come in through (an assumption of the scenario, e.g. the units the
+historical timeline first gives them).
+
+**Frontier drift** (§4.4, off by default: ``drift_speed = 0``). In years when the owners
+on both sides of a frontier edge (not snapped, not on the domain boundary) are at peace,
+its interior control points move along the normal toward the weaker side by
+``v_d tanh((Φ_A - Φ_B) / s_d)`` metres a year (``Φ = ln S(x)`` at the point's nearest
+graph node); the accumulated move is capped at a quarter of the point's distance to the
+other edges of the two units. Moves accumulate per edge and are applied as one
+``MovePoints`` when the largest reaches ``drift_min_step``; a move that breaks the
+topology is tried once at half, then dropped (deterministic). Vertices never move (a unit
+cannot eat another). Not done (deviations from §4.4): snapping a drifting edge to a
+river, resampling its points.
+
+All model changes have the source ``MODEL`` (``borders.model``) and empty names (they
+cannot be suppressed). Parameters are ``Param`` values drawn per run from
+``("param", "borders.<field>")``. Every random draw is keyed by its event, so two runs
+with the same seed and the same model inputs make the same changes.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields, replace
+from typing import Any
+
+import numpy as np
+import scipy.sparse
+import scipy.sparse.csgraph
+import shapely
+from numpy.typing import NDArray
+
+from eranshahr.core.provenance import Provenance, Source, SourceKind
+from eranshahr.core.uncertain import Param
+from eranshahr.engine.events import Cause
+from eranshahr.engine.system import SystemContext, param
+from eranshahr.features.border_ops import displaced
+from eranshahr.features.ids import FeatureId, parse_id
+from eranshahr.features.topology import TopologyError
+from eranshahr.space.routing import RoutingGraph
+from eranshahr.state.borders import (
+    UNOWNED,
+    BorderChange,
+    EndPolity,
+    FoundPolity,
+    MovePoints,
+    Occupy,
+    PolityRecord,
+    PolityState,
+    Release,
+    Suppression,
+    Transfer,
+    apply_change,
+)
+from eranshahr.state.polity import War
+from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorders
+from eranshahr.systems.common import MILITARY_STRENGTH, POLITIES, cached
+
+__all__ = ["BorderModel", "BorderModelParams", "capture_probability", "supply_costs"]
+
+_SOURCE = "borders.model"
+
+
+@dataclass(frozen=True)
+class BorderModelParams(BorderParams):
+    """:class:`~eranshahr.systems.borders.BorderParams` and the model's (§4.6; the
+    defaults are guides, never fitted to a region)."""
+
+    wars: tuple[War, ...] = ()
+    """The wars the model fights (assumptions; usually the war system's)."""
+    start: float | None = None
+    """Model from this time (``None``: ``until``, else the run's start)."""
+    outcomes: bool = False
+    """The treaty follows ``War.outcome`` where set (§3.5 "outcomes only")."""
+    lambda_logistics: Param = 500_000.0
+    """``λ_L`` (route cost, m-equivalents): attrition length of an army's supply (要確認:
+    an order of magnitude for a pre-modern army's operating radius)."""
+    gamma: Param = 1.0
+    """Exponent of the contest function (Tullock 1980; 1: neutral)."""
+    siege_years: Param = 3.0
+    """``T_siege``: mean years until a fortress unit falls (要確認: Nisibis held in 338,
+    346 and 350)."""
+    fort_defence: Param = 1.0
+    """``δ_f``: the defender's extra multiplier in a fortress unit."""
+    max_occupations: int = 2
+    """Units one side can take in a year."""
+    hold_years: Param = 2.0
+    """Occupations at least this old are ceded at the peace."""
+    garrison_cost: Param = 0.0
+    """Extra route cost from a city other than the capital."""
+    drift_speed: Param = 0.0
+    """``v_d`` (m/yr; 0: no drift)."""
+    drift_scale: Param = 1.0
+    """``s_d`` (in ``Φ``, natural log units)."""
+    drift_min_step: float = 2_000.0
+    """Least accumulated move (m) to apply."""
+    fortresses: tuple[FeatureId, ...] = ()
+    """Fortress cities (besides cities with the property ``fortified`` > 0)."""
+    cities: str = "cities"
+    """The city feature layer (none: units' representative points only)."""
+    external: tuple[PolityRecord, ...] = ()
+    """Polities founded at their first war if not in the run."""
+    entries: tuple[tuple[FeatureId, tuple[FeatureId, ...]], ...] = ()
+    """``(polity, units)``: where an external polity's armies come in."""
+    clients_fight: bool = True
+    """A war's side includes its active clients."""
+
+    def __post_init__(self) -> None:
+        if self.max_occupations < 0:
+            raise ValueError("max_occupations must be >= 0")
+        if not self.drift_min_step > 0:
+            raise ValueError("drift_min_step must be > 0")
+        names = [w.name for w in self.wars]
+        if len(set(names)) != len(names):
+            raise ValueError(f"war names must be unique: {names}")
+        object.__setattr__(self, "fortresses", tuple(parse_id(f) for f in self.fortresses))
+        object.__setattr__(
+            self,
+            "entries",
+            tuple((parse_id(p), tuple(parse_id(u) for u in us)) for p, us in self.entries),
+        )
+
+
+def capture_probability(
+    attack: float,
+    defence: float,
+    *,
+    gamma: float = 1.0,
+    fortified: bool = False,
+    fort_defence: float = 1.0,
+    siege_years: float = 3.0,
+) -> float:
+    """``π = q S_A^g / (S_A^g + (D S_B)^g)`` (module docstring; 0 when neither side has
+    any strength there)."""
+    f = 1.0 if fortified else 0.0
+    q = 1.0 / (1.0 + f * (siege_years - 1.0))
+    d = 1.0 + fort_defence * f
+    a = attack**gamma if attack > 0 else 0.0
+    b = (d * defence) ** gamma if defence > 0 else 0.0
+    if not a + b > 0:
+        return 0.0
+    return q * a / (a + b)
+
+
+def supply_costs(
+    graph: RoutingGraph, sources: Sequence[int], offsets: Sequence[float] | None = None
+) -> NDArray[np.float64]:
+    """``(graph.n_nodes,)`` the cheapest route cost from any of ``sources`` (graph nodes)
+    starting at ``offsets`` (default 0; ``inf`` where unreachable or without sources)."""
+    out = np.full(graph.n_nodes, math.inf)
+    if not len(sources):
+        return out
+    src = np.asarray(sources, dtype=np.intp)
+    off = np.zeros(len(src)) if offsets is None else np.asarray(offsets, dtype=np.float64)
+    csg = graph.to_csgraph()
+    for value in np.unique(off):
+        group = np.unique(src[off == value])
+        d = scipy.sparse.csgraph.dijkstra(csg, directed=True, indices=group, min_only=True)
+        out = np.minimum(out, np.asarray(d, dtype=np.float64) + float(value))
+    return out
+
+
+@dataclass(frozen=True)
+class _Places:
+    """Per units layer and graph: each unit's representative graph node, whether it holds
+    a fortress, its cities' graph nodes, and its domain boundary graph nodes."""
+
+    node: Mapping[FeatureId, int]
+    fortified: Mapping[FeatureId, bool]
+    cities: Mapping[FeatureId, tuple[tuple[FeatureId, int], ...]]
+    boundary: Mapping[FeatureId, tuple[int, ...]]
+
+
+@dataclass
+class _Occupation:
+    war: str
+    by: FeatureId
+    since: float
+    event: int
+
+
+class BorderModel(HistoricalBorders):
+    """The border system with the border model (see the module docstring). Arguments as
+    :class:`HistoricalBorders` (``changes`` or ``plan`` replayed before ``until``) and
+    ``model``: the model's parameters (its :class:`BorderParams` fields are replaced by
+    these arguments)."""
+
+    params: BorderModelParams
+
+    def __init__(
+        self,
+        model: BorderModelParams | None = None,
+        changes: Iterable[BorderChange] = (),
+        *,
+        plan: ChangePlan | None = None,
+        until: float | None = None,
+        suppress: Iterable[str | Suppression] = (),
+        layer: str = POLITIES,
+        table: bool = True,
+        name: str = "borders",
+    ) -> None:
+        super().__init__(
+            changes,
+            plan=plan,
+            until=until,
+            suppress=suppress,
+            layer=layer,
+            table=table,
+            name=name,
+        )
+        base = {f.name: getattr(self.params, f.name) for f in fields(BorderParams)}
+        self.params = replace(model or BorderModelParams(), **base)
+        self.optional = (MILITARY_STRENGTH,)
+        self._reset()
+
+    def _reset(self) -> None:
+        self._occupations: dict[FeatureId, _Occupation] = {}
+        self._settled: set[str] = set()
+        self._drift: dict[int, NDArray[np.float64]] = {}
+        self._costs: dict[
+            tuple[int, int, FeatureId, str], tuple[Any, PolityState, NDArray[np.float64]]
+        ] = {}
+        self._treaty_events: list[int] = []
+        self._step_treaties: list[int] = []
+        self._losers: set[FeatureId] = set()
+
+    def suppressed(self, *items: str | Suppression) -> BorderModel:
+        p = self.params
+        sups: tuple[str | Suppression, ...]
+        if self.plan is not None:
+            sups = (*self.suppressions, *items)
+            return BorderModel(
+                p, plan=self.plan, until=p.until, suppress=sups, layer=p.layer, name=self.name
+            )
+        return BorderModel(
+            p,
+            p.changes,
+            until=p.until,
+            suppress=(*p.suppress, *items),
+            layer=p.layer,
+            table=p.table,
+            name=self.name,
+        )
+
+    def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
+        self._reset()
+        out = super().initialize(ctx)
+        p = self.params
+        self._start = (
+            p.start if p.start is not None else (p.until if p.until is not None else ctx.t)
+        )
+        return out
+
+    # -- places and potentials -------------------------------------------------------
+
+    def _places(self, ctx: SystemContext, state: PolityState) -> _Places:
+        units, graph = state.units, ctx.graph
+        cities = ctx.world.features.get(self.params.cities)
+        forts = set(self.params.fortresses)
+
+        def make() -> _Places:
+            ids = units.ids
+            reps = np.array(
+                [shapely.get_coordinates(units.geometry(u).representative_point())[0] for u in ids]
+            ).reshape(-1, 2)
+            node = dict(zip(ids, graph.nearest_nodes(reps).tolist(), strict=True))
+            by_unit: dict[FeatureId, list[tuple[float, FeatureId, int]]] = {u: [] for u in ids}
+            fortified = dict.fromkeys(ids, False)
+            if cities is not None and len(cities.ids):
+                pts = np.array(
+                    [
+                        shapely.get_coordinates(cities.geometry(c).representative_point())[0]
+                        for c in cities.ids
+                    ]
+                ).reshape(-1, 2)
+                where = units.locate(pts)
+                cnodes = graph.nearest_nodes(pts).tolist()
+                for c, k, gn in zip(cities.ids, where.tolist(), cnodes, strict=True):
+                    if k < 0:
+                        continue
+                    u = ids[k]
+                    props = cities.properties(c)
+                    by_unit[u].append((-float(props.get("population", 0.0)), c, int(gn)))
+                    if c in forts or float(props.get("fortified", 0.0)) > 0:
+                        fortified[u] = True
+            for u, cs in by_unit.items():
+                cs.sort(key=lambda x: (x[0], str(x[1])))
+                if cs:
+                    node[u] = cs[0][2]
+            boundary: dict[FeatureId, set[int]] = {u: set() for u in ids}
+            for eid in units.boundary_edges():
+                left, right = units.edge_faces(eid)
+                for u in (left, right):
+                    if u is not None:
+                        pts = units.edge_polyline(eid)
+                        boundary[u] |= set(graph.nearest_nodes(pts).tolist())
+            return _Places(
+                node,
+                fortified,
+                {u: tuple((c, g) for _, c, g in cs) for u, cs in by_unit.items()},
+                {u: tuple(sorted(b)) for u, b in boundary.items()},
+            )
+
+        deps: tuple[Any, ...] = (units,) if cities is None else (units, cities)
+        out: _Places = cached(
+            graph, ("border_places", tuple(sorted(map(str, forts)))), make, deps=deps
+        )
+        return out
+
+    def _entries(self, polity: FeatureId) -> tuple[FeatureId, ...]:
+        for p, units in self.params.entries:
+            if p == polity:
+                return units
+        return ()
+
+    def _cost(
+        self, ctx: SystemContext, state: PolityState, polity: FeatureId, kind: str
+    ) -> NDArray[np.float64]:
+        """Route costs from ``polity``'s cities (``kind="internal"``) or from where its
+        external army enters (``"external"``), per graph node; cached per state."""
+        key = (id(ctx.graph), id(state), polity, kind)
+        hit = self._costs.get(key)
+        if hit is not None and hit[0] is ctx.graph and hit[1] is state:
+            return hit[2]
+        places = self._places(ctx, state)
+        held = [u for u in state.units.ids if state.controller[u] == polity]
+        sources: list[int] = []
+        offsets: list[float] = []
+        if kind == "internal":
+            capital = state.polities[polity].capital
+            g = param(self.params.garrison_cost)
+            for u in held:
+                for c, node in places.cities[u]:
+                    sources.append(node)
+                    offsets.append(0.0 if c == capital else g)
+            if not sources:
+                sources = [places.node[u] for u in held]
+                offsets = [0.0] * len(sources)
+        else:
+            known = set(state.units.ids)
+            entry = [u for u in self._entries(polity) if u in known]
+            for u in (*held, *entry):
+                sources.extend(places.boundary[u])
+            if not sources:
+                sources = [places.node[u] for u in entry]
+            offsets = [0.0] * len(sources)
+        out = supply_costs(ctx.graph, sources, offsets)
+        if len(self._costs) > 256:
+            self._costs.clear()
+        self._costs[key] = (ctx.graph, state, out)  # the references keep the ids unique
+        return out
+
+    def _strengths(self, ctx: SystemContext) -> Mapping[FeatureId, float]:
+        if MILITARY_STRENGTH in ctx.state:
+            return {parse_id(k): float(v) for k, v in ctx.state[MILITARY_STRENGTH].items()}
+        return {}
+
+    def _members(self, state: PolityState, side: FeatureId, t: float) -> tuple[FeatureId, ...]:
+        if not self.params.clients_fight:
+            return (side,)
+        active = set(state.active)
+        clients = sorted(
+            {
+                r.a
+                for r in state.relations
+                if r.kind == "client" and r.b == side and r.active(t) and r.a in active
+            },
+            key=str,
+        )
+        return (side, *clients)
+
+    def _potential(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        members: Sequence[FeatureId],
+        nodes: NDArray[np.intp],
+        strength: Mapping[FeatureId, float],
+    ) -> tuple[NDArray[np.float64], list[Cause]]:
+        """``Σ_m S_m(x)`` at graph ``nodes`` over a side's ``members``, and its causes."""
+        lam = param(self.params.lambda_logistics)
+        total = np.zeros(len(nodes))
+        causes: list[Cause] = []
+        for m in members:
+            s = strength.get(m, 0.0)
+            e = float(state.polities[m].properties.get("external_strength", 0.0))
+            if s > 0:
+                total += s * np.exp(-self._cost(ctx, state, m, "internal")[nodes] / lam)
+            if e > 0:
+                total += e * np.exp(-self._cost(ctx, state, m, "external")[nodes] / lam)
+            causes.append(Cause(f"military_strength {m}", s, "soldier-equivalents"))
+            if e > 0:
+                src = Source(SourceKind.OVERRIDE, f"{m} external_strength", "scenario assumption")
+                causes.append(
+                    Cause(
+                        f"external_strength {m}",
+                        e,
+                        "soldier-equivalents",
+                        provenance=(Provenance.of(src),),
+                    )
+                )
+        return total, causes
+
+    # -- the year's changes ----------------------------------------------------------
+
+    def model_changes(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
+        """The model's changes of the year, from ``state`` (after the year's scheduled
+        changes and interventions)."""
+        t = ctx.t
+        if t < self._start - 1e-9:
+            return []
+        work = state
+        out: list[BorderChange] = []
+        self._step_treaties = []
+        found = self._found(ctx, work)
+        if found is not None:
+            work = apply_change(work, found, mesh=ctx.mesh)
+            out.append(found)
+        for treaty in self._treaties(ctx, work):
+            work = apply_change(work, treaty, mesh=ctx.mesh)
+            out.append(treaty)
+        ended = self._ended(ctx, work, out)
+        if ended is not None:
+            work = apply_change(work, ended, mesh=ctx.mesh)
+            out.append(ended)
+        campaign = self._campaigns(ctx, work)
+        if campaign is not None:
+            work = apply_change(work, campaign, mesh=ctx.mesh)
+            out.append(campaign)
+        if param(self.params.drift_speed) > 0:
+            drift = self._drift_change(ctx, work)
+            if drift is not None:
+                out.append(drift)
+        return out
+
+    def _source(self, detail: str) -> Source:
+        return Source(SourceKind.MODEL, _SOURCE, detail)
+
+    def _active_wars(self, t: float) -> list[War]:
+        return [w for w in self.params.wars if w.active(t)]
+
+    def _found(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        sides = {s for w in self._active_wars(ctx.t) for s in w.sides}
+        ops = [
+            FoundPolity(rec)
+            for rec in self.params.external
+            if rec.id in sides and rec.id not in state.polities
+        ]
+        if not ops:
+            return None
+        names = ", ".join(str(op.record.id) for op in ops)
+        for op in ops:
+            ctx.log.event(
+                "polity_founded",
+                f"{op.record.id} enters the area (external)",
+                region=str(op.record.id),
+                causes=(Cause("external polity", None, detail="a side of a war of the scenario"),),
+            )
+        return BorderChange(
+            ctx.t, tuple(ops), self._source("external polity of a war"), "found", detail=names
+        )
+
+    def _treaties(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
+        t = ctx.t
+        out = []
+        for w in self.params.wars:
+            if w.name in self._settled or t < w.end - 1e-9:
+                continue
+            self._settled.add(w.name)
+            if w.end <= self._start:
+                continue
+            held = sorted((u for u, o in self._occupations.items() if o.war == w.name), key=str)
+            sides = {s: set(self._members(state, s, t)) for s in w.sides}
+            winner: FeatureId | None = None
+            rule = "hold"
+            if self.params.outcomes and w.outcome is not None:
+                rule = w.outcome
+                winner = {"a": w.sides[0], "b": w.sides[1]}.get(w.outcome)
+            hold = param(self.params.hold_years)
+            ceded: dict[FeatureId, list[FeatureId]] = {}
+            back: list[FeatureId] = []
+            parents = []
+            for u in held:
+                o = self._occupations.pop(u)
+                parents.append(o.event)
+                if state.controller.get(u) != o.by or o.by not in state.active:
+                    continue
+                other = w.sides[1] if o.by == w.sides[0] else w.sides[0]
+                # only the treaty's counterpart cedes; anything else goes back to its owner
+                theirs = state.owner[u] in sides[other]
+                keep = (o.by == winner) if rule != "hold" else (t - o.since >= hold - 1e-9)
+                if keep and theirs:
+                    ceded.setdefault(o.by, []).append(u)
+                else:
+                    back.append(u)
+            # units one side controls and the other owns with no occupation record (e.g.
+            # held at the branch point) go back to their owners at the peace
+            a_side, b_side = sides[w.sides[0]], sides[w.sides[1]]
+            for u in state.units.ids:
+                c, o_ = state.controller[u], state.owner[u]
+                if c == o_ or u in held or u in self._occupations:
+                    continue
+                if (c in a_side and o_ in b_side) or (c in b_side and o_ in a_side):
+                    back.append(u)
+            ops: list[Any] = [
+                Transfer(tuple(us), to, kind="cession")
+                for to, us in sorted(ceded.items(), key=lambda kv: str(kv[0]))
+            ]
+            if back:
+                ops.append(Release(tuple(back)))
+            n_ceded = sum(len(v) for v in ceded.values())
+            how = "hold rule" if rule == "hold" else f"historical outcome {rule!r}"
+            war_src = Source(
+                SourceKind.HISTORICAL if rule != "hold" else SourceKind.OVERRIDE,
+                f"war {w.name}",
+                "the war's outcome" if rule != "hold" else "the war is a scenario assumption",
+            )
+            causes: tuple[Cause, ...] = (
+                Cause(f"war {w.name}", None, detail=how, provenance=(Provenance.of(war_src),)),
+            )
+            if rule == "hold":
+                causes = (*causes, Cause("hold_years", hold, "years"))
+            ev = ctx.log.event(
+                "treaty",
+                f"peace ending {w.name}: {n_ceded} units ceded, {len(back)} given back ({how})",
+                magnitude=float(n_ceded),
+                unit="units",
+                region="|".join(str(s) for s in w.sides),
+                causes=causes,
+                caused_by=parents,
+            )
+            self._treaty_events.append(ev.id)
+            self._step_treaties.append(ev.id)
+            self._losers |= {state.owner[u] for us in ceded.values() for u in us}
+            if ops:
+                out.append(
+                    BorderChange(
+                        t,
+                        tuple(ops),
+                        self._source(f"treaty ending {w.name} ({how})"),
+                        "treaty",
+                        detail=f"treaty ending {w.name}",
+                        causes=causes,
+                    )
+                )
+        return out
+
+    def _ended(
+        self, ctx: SystemContext, state: PolityState, changes: Sequence[BorderChange]
+    ) -> BorderChange | None:
+        """``EndPolity`` for the polities that ceded units in this step's treaties and
+        hold none now (not external ones)."""
+        losers, self._losers = self._losers, set()
+        if not any(c.operation == "treaty" for c in changes):
+            return None
+        held = {state.owner[u] for u in state.units.ids} | {
+            state.controller[u] for u in state.units.ids
+        }
+        active = set(state.active)
+        gone = sorted(
+            (p for p in losers if p in active and p not in held and not state.polities[p].external),
+            key=str,
+        )
+        if not gone:
+            return None
+        parents = list(self._step_treaties)
+        for p in gone:
+            ctx.log.event(
+                "polity_ended",
+                f"{p} ends: it lost its last unit in the area",
+                region=str(p),
+                causes=(Cause("units held", 0.0, "units"),),
+                caused_by=parents,
+            )
+        return BorderChange(
+            ctx.t,
+            tuple(EndPolity(p, "lost its last unit") for p in gone),
+            self._source("a polity with no unit left ends"),
+            "end",
+        )
+
+    def _front(
+        self,
+        state: PolityState,
+        attackers: set[FeatureId],
+        defenders: set[FeatureId],
+        entry: Sequence[FeatureId],
+    ) -> list[FeatureId]:
+        """Units controlled by ``defenders`` next to a unit of ``attackers`` or in or
+        next to an entry unit (sorted). Only units owned by one of the two sides: a unit
+        the defenders hold of a third polity (occupied in another war) is not this war's
+        to take."""
+        adj = state.units.adjacency()
+        near = set(entry)
+        for e in entry:
+            near |= set(adj.get(e, ()))
+        out = []
+        for u in state.units.ids:
+            if state.controller[u] not in defenders:
+                continue
+            if state.owner[u] not in defenders and state.owner[u] not in attackers:
+                continue
+            if u in near or any(state.controller[v] in attackers for v in adj.get(u, ())):
+                out.append(u)
+        return out
+
+    def _campaigns(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        t = ctx.t
+        p = self.params
+        active = set(state.active)
+        strength = self._strengths(ctx)
+        places = self._places(ctx, state)
+        gamma = param(p.gamma)
+        siege = param(p.siege_years)
+        fort = param(p.fort_defence)
+        occupy: list[tuple[FeatureId, FeatureId, _Occupation]] = []
+        release: list[FeatureId] = []
+        causes_all: list[Cause] = []
+        taken: set[FeatureId] = set()
+        for w in self._active_wars(t):
+            if not set(w.sides) <= active:
+                continue
+            sides = {s: self._members(state, s, t) for s in w.sides}
+            for a, b in (w.sides, w.sides[::-1]):
+                att, dfn = set(sides[a]), set(sides[b])
+                front = [
+                    u for u in self._front(state, att, dfn, self._entries(a)) if u not in taken
+                ]
+                if not front:
+                    continue
+                nodes = np.array([places.node[u] for u in front], dtype=np.intp)
+                s_a, c_a = self._potential(ctx, state, sides[a], nodes, strength)
+                s_b, c_b = self._potential(ctx, state, sides[b], nodes, strength)
+                pis = [
+                    capture_probability(
+                        float(s_a[k]),
+                        float(s_b[k]),
+                        gamma=gamma,
+                        fortified=places.fortified[u],
+                        fort_defence=fort,
+                        siege_years=siege,
+                    )
+                    for k, u in enumerate(front)
+                ]
+                order = sorted(range(len(front)), key=lambda k: (-pis[k], str(front[k])))
+                fallen = 0
+                for k in order:
+                    if fallen >= p.max_occupations or not pis[k] > 0:
+                        break
+                    u = front[k]
+                    draw = float(ctx.substream("campaign", w.name, f"{t:g}", str(u)).random())
+                    if draw >= pis[k]:
+                        continue
+                    fallen += 1
+                    taken.add(u)
+                    lam = param(p.lambda_logistics)
+                    node = int(nodes[k])
+                    causes = (
+                        Cause(
+                            f"war {w.name}",
+                            None,
+                            detail=f"{a} against {b}",
+                            provenance=(
+                                Provenance.of(
+                                    Source(
+                                        SourceKind.OVERRIDE,
+                                        f"war {w.name}",
+                                        "a scenario assumption",
+                                    )
+                                ),
+                            ),
+                        ),
+                        Cause("S_attacker(x_u)", float(s_a[k]), "soldier-equivalents"),
+                        Cause("S_defender(x_u)", float(s_b[k]), "soldier-equivalents"),
+                        Cause(
+                            "c_attacker(x_u)",
+                            float(self._cost(ctx, state, a, "internal")[node]),
+                            "m",
+                        ),
+                        Cause("lambda_logistics", lam, "m"),
+                        Cause("D_u", 1.0 + fort * float(places.fortified[u])),
+                        Cause("pi", pis[k]),
+                        Cause("draw", draw, detail="keyed stream (campaign, war, year, unit)"),
+                        *c_a,
+                        *c_b,
+                    )
+                    owner = state.owner[u]
+                    back = owner in att
+                    ev = ctx.log.event(
+                        "occupation",
+                        f"{a} {'retakes' if back else 'occupies'} {u} ({w.name}, π={pis[k]:.2f})",
+                        magnitude=pis[k],
+                        unit="probability",
+                        region=str(u),
+                        causes=causes,
+                        caused_by=[o.event for v, o in self._occupations.items() if v == u],
+                    )
+                    if back:
+                        release.append(u)
+                        self._occupations.pop(u, None)
+                    else:
+                        occupy.append((u, a, _Occupation(w.name, a, t, ev.id)))
+                    if causes[0].name not in {c.name for c in causes_all}:
+                        causes_all.append(causes[0])
+        if not occupy and not release:
+            return None
+        for u, _, o in occupy:
+            self._occupations[u] = o
+        ops: list[Any] = []
+        by: dict[FeatureId, list[FeatureId]] = {}
+        for u, a, _ in occupy:
+            by.setdefault(a, []).append(u)
+        for a, us in sorted(by.items(), key=lambda kv: str(kv[0])):
+            ops.append(Occupy(tuple(us), a))
+        if release:
+            ops.append(Release(tuple(release)))
+        n = len(occupy) + len(release)
+        return BorderChange(
+            t,
+            tuple(ops),
+            self._source(f"campaigns of {t:g}"),
+            "campaign",
+            detail=f"{n} units change hands in the campaigns of {t:g}",
+            causes=tuple(causes_all),
+        )
+
+    # -- frontier drift --------------------------------------------------------------
+
+    def _drift_change(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        p = self.params
+        units = state.units
+        t = ctx.t
+        at_war = {frozenset(w.sides) for w in self._active_wars(t)}
+        strength = self._strengths(ctx)
+        v = param(p.drift_speed) * ctx.dt
+        s_d = param(p.drift_scale)
+        chart = ctx.world.charts.chart_for(ctx.mesh.nodes)
+        moves: list[tuple[int, NDArray[np.float64]]] = []
+        for eid in sorted(units.edges):
+            edge = units.edges[eid]
+            left, right = units.edge_faces(eid)
+            if edge.snapped is not None or left is None or right is None:
+                self._drift.pop(eid, None)
+                continue
+            a, b = state.owner[left], state.owner[right]
+            if a == b or UNOWNED in (a, b) or frozenset((a, b)) in at_war:
+                continue
+            pts = edge.curve.control_points[1:-1]
+            if not len(pts):
+                continue
+            nodes = ctx.graph.nearest_nodes(pts)
+            s_a, _ = self._potential(ctx, state, (a,), nodes, strength)
+            s_b, _ = self._potential(ctx, state, (b,), nodes, strength)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                diff = np.log(s_a) - np.log(s_b)
+            diff = np.where(np.isnan(diff), 0.0, diff)
+            step = v * np.tanh(diff / s_d)  # > 0: left (a) is stronger: toward the right
+            cap = np.full(len(pts), np.inf)
+            others = [
+                e for e in (*units.faces[left].edge_ids, *units.faces[right].edge_ids) if e != eid
+            ]
+            if others:
+                lines = shapely.multilinestrings(
+                    [shapely.linestrings(units.edge_polyline(e)) for e in sorted(set(others))]
+                )
+                cap = 0.25 * shapely.distance(shapely.points(pts), lines)
+            acc = self._drift.get(eid, np.zeros(len(pts)))
+            if len(acc) != len(pts):
+                acc = np.zeros(len(pts))
+            # the cap holds for the accumulated move (the points have not moved yet)
+            acc = np.clip(acc + step, -cap, cap)
+            self._drift[eid] = acc
+            if np.max(np.abs(acc)) >= p.drift_min_step:
+                moves.append((eid, acc))
+        if not moves:
+            return None
+        work = state
+        ops: list[Any] = []
+        for eid, acc in moves:
+            self._drift.pop(eid, None)
+            for scale in (1.0, 0.5):
+                try:
+                    layer = displaced(work.units, eid, acc * scale, chart)
+                    n = len(layer.edges[eid].curve.control_points)
+                    op = MovePoints(
+                        eid, tuple(range(1, n - 1)), layer.edges[eid].curve.control_points[1:-1]
+                    )
+                    trial = BorderChange(t, (op,), self._source("drift"), "drift")
+                    work = apply_change(work, trial, mesh=ctx.mesh)
+                except (TopologyError, ValueError):
+                    continue
+                ops.append(op)
+                break
+        if not ops:
+            return None
+        ctx.log.event(
+            "border_drift",
+            f"{len(ops)} frontier edges drift",
+            magnitude=float(len(ops)),
+            unit="edges",
+            causes=(Cause("drift_speed", param(p.drift_speed), "m/yr"),),
+        )
+        return BorderChange(
+            t, tuple(ops), self._source("frontier drift"), "drift", detail=f"{len(ops)} edges"
+        )

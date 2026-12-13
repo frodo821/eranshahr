@@ -305,7 +305,9 @@ class War:
     ``sides`` fight along their shared frontier. Nodes of either side within reach get
     a war pressure ``intensity * exp(-d / width)`` (``d``: distance to the frontier, m),
     which raises mortality and emigration (see the demography and migration systems).
-    ``name`` labels the events."""
+    ``name`` labels the events. ``outcome`` (P6d, optional): who won, ``"a"`` (``sides[0]``),
+    ``"b"`` (``sides[1]``) or ``"status_quo"``; the border model's treaty follows it when
+    asked to (``BorderModelParams.outcomes``: the historical outcome, the model's units)."""
 
     name: str
     start: float
@@ -313,6 +315,7 @@ class War:
     sides: tuple[FeatureId, FeatureId]
     intensity: float = 1.0
     width: float = 150_000.0
+    outcome: str | None = None
 
     def __post_init__(self) -> None:
         if not self.start < self.end:
@@ -321,6 +324,8 @@ class War:
             raise ValueError(f"war {self.name!r}: a polity cannot fight itself")
         if not (0 <= self.intensity <= 1 and self.width > 0):
             raise ValueError(f"war {self.name!r}: need 0 <= intensity <= 1 and width > 0")
+        if self.outcome not in (None, "a", "b", "status_quo"):
+            raise ValueError(f"war {self.name!r}: outcome must be 'a', 'b' or 'status_quo'")
 
     def active(self, t: float) -> bool:
         return self.start <= t < self.end

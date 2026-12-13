@@ -45,6 +45,16 @@ pull (``U``: city masses at the city nodes, from trade). Sources sending fewer t
 ``min_migrants`` (and beyond the ``max_sources`` largest) keep their people this step.
 Migrants are moved exactly: ``Σ P`` is unchanged and nothing goes negative.
 
+**Flight on cession** (P6d, ``docs/p6-borders.md`` §6.5; off by default:
+``cession_flight = 0``). With a border state, when a unit's owner changes from a polity
+``p`` to another (a treaty's cession, a conquest), the share ``cession_flight`` of the
+unit's people (``f * s_ui * P_i`` at its nodes, ``s_ui`` the unit's node share) leaves for
+the nodes that ``p`` still owns (by owner, the node's main polity), with the weights
+``A_j exp(-c_j / λ)`` from the unit's node with the most leavers, within ``cutoff * λ``.
+When ``p`` has no such node within reach, nobody leaves. Applied before the migration of
+the step; a ``cession_flight`` event per polity left (caused by the step's border
+changes). Owner changes of units that were split or merged are not counted.
+
 **Diffusion** (:class:`Diffusion`): the P1 finite-element alternative (backward Euler on
 the density ``P / mass`` with the lumped mass, ``eranshahr.mesh.assembly.diffusion_step``),
 ignoring routes. On meshes with obtuse angles (graded or constrained meshes) the P1
@@ -68,7 +78,7 @@ import scipy.sparse.linalg
 from numpy.typing import NDArray
 
 from eranshahr.core.uncertain import Param
-from eranshahr.engine.events import cause_of
+from eranshahr.engine.events import Cause, cause_of
 from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.mesh.spec import Mesh
@@ -84,6 +94,8 @@ from eranshahr.systems.common import (
     WAR_PRESSURE,
     cached,
     membership,
+    polity_state,
+    unit_shares,
 )
 
 __all__ = [
@@ -362,6 +374,10 @@ class LocalExchange(System):
         return {POPULATION: new}
 
 
+def _nonzero(value: Param) -> bool:
+    return not isinstance(value, (int, float)) or value != 0
+
+
 def reachable_costs(
     graph: RoutingGraph, sources: NDArray[np.intp], limit: float
 ) -> list[tuple[NDArray[np.intp], NDArray[np.float64]]]:
@@ -416,6 +432,9 @@ class MigrationParams:
     event_min: float = 5_000.0
     """Migrants from one polity in one step that make an event."""
     polities: str = POLITIES
+    cession_flight: Param = 0.0
+    """Share of a ceded unit's people who leave for the land of its former owner
+    (P6d; 0: none). An assumption: e.g. Nisibis in 363 (Ammianus 25.9, 要確認)."""
 
 
 class Migration(System):
@@ -438,6 +457,84 @@ class Migration(System):
         self.outputs = (POPULATION,)
         self.after = after
         self.step = 1.0
+        self._owners: dict[Any, Any] | None = None
+
+    def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
+        self._owners = None
+        return {}
+
+    def _flight(
+        self, ctx: SystemContext, pop: NDArray[np.float64], attract: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """``pop`` after the flight from the units ceded since the last step (see the
+        module docstring; ``pop`` itself without a border state or ceded units)."""
+        from eranshahr.state.borders import UNOWNED, GroupedMembership
+
+        p = self.params
+        state = polity_state(ctx)
+        if state is None:
+            return pop
+        before, self._owners = self._owners, dict(state.owner)
+        if before is None:
+            return pop
+        active = set(state.active)
+        ceded = [
+            (u, before[u])
+            for u in state.units.ids
+            if u in before
+            and before[u] != state.owner[u]
+            and before[u] != UNOWNED
+            and before[u] in active
+        ]
+        f = param(p.cession_flight)
+        if not ceded or f <= 0:
+            return pop
+        shares = unit_shares(state.units, ctx.mesh)
+        owners: GroupedMembership = cached(
+            state,
+            ("membership", "owner"),
+            lambda: GroupedMembership(state, shares, by="owner"),
+            deps=(ctx.mesh,),
+        )
+        main = owners.main
+        index = {u: k for k, u in enumerate(state.units.ids)}
+        lam = param(p.distance_scale)
+        n = len(pop)
+        new = pop.copy()
+        left: dict[Any, float] = {}
+        for u, old in ceded:
+            row = shares.shares[index[u]]
+            nodes = np.asarray(row.indices, dtype=np.intp)
+            leave = f * np.asarray(row.data, dtype=np.float64) * pop[nodes]
+            if not len(nodes) or not leave.sum() > 0:
+                continue
+            src = nodes[int(np.argmax(leave))]
+            ((idx, d),) = reachable_costs(
+                ctx.graph, np.array([src], dtype=np.intp), param(p.cutoff) * lam
+            )
+            home = main[idx] == owners.ids.index(old)
+            idx, d = idx[home], d[home]
+            w = attract[idx] * np.exp(-d / lam)
+            total = float(w.sum())
+            if not total > 0:
+                continue
+            m = float(leave.sum())
+            np.subtract.at(new, nodes, leave)
+            new += np.bincount(idx, weights=m * w / total, minlength=n)
+            left[old] = left.get(old, 0.0) + m
+        new = np.maximum(new, 0.0)
+        parents = [e.id for e in ctx.log.find(kind="border_change")]
+        for old, m in sorted(left.items(), key=lambda kv: str(kv[0])):
+            ctx.log.event(
+                "cession_flight",
+                f"{m:,.0f} leave ceded units for the land of {old}",
+                magnitude=m,
+                unit="persons",
+                region=str(old),
+                causes=(Cause("cession_flight", f, detail="share of a ceded unit's people"),),
+                caused_by=parents,
+            )
+        return new
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
@@ -445,6 +542,14 @@ class Migration(System):
         k = np.asarray(ctx.state[FOOD_CAPACITY], dtype=np.float64)
         phi = np.asarray(ctx.state[FOOD_RATIO], dtype=np.float64)
         n = len(pop)
+        if _nonzero(p.cession_flight):
+            pull0 = (
+                np.asarray(ctx.state[URBAN_PULL], dtype=np.float64)
+                if URBAN_PULL in ctx.state
+                else np.zeros(n)
+            )
+            room0 = np.where(k > 0, k * np.maximum(0.0, 1.0 - pop / np.maximum(k, 1e-300)), 0.0)
+            pop = self._flight(ctx, pop, room0 + param(p.urban_pull) * pull0)
         war = (
             np.asarray(ctx.state[WAR_PRESSURE], dtype=np.float64)
             if WAR_PRESSURE in ctx.state
