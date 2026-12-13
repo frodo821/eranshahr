@@ -86,6 +86,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -97,6 +98,7 @@ from numpy.typing import NDArray
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.core.uncertain import Param
 from eranshahr.engine.events import Cause
+from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import SystemContext, param
 from eranshahr.features.border_ops import displaced
 from eranshahr.features.ids import FeatureId, parse_id
@@ -118,7 +120,15 @@ from eranshahr.state.borders import (
 )
 from eranshahr.state.polity import War
 from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorders
-from eranshahr.systems.common import MILITARY_STRENGTH, POLITIES, cached
+from eranshahr.systems.common import (
+    MILITARY_STRENGTH,
+    POLITIES,
+    POPULATION,
+    SURPLUS,
+    WARS_ENDED,
+    cached,
+    unit_shares,
+)
 
 __all__ = ["BorderModel", "BorderModelParams", "capture_probability", "supply_costs"]
 
@@ -168,6 +178,25 @@ class BorderModelParams(BorderParams):
     """``(polity, units)``: where an external polity's armies come in."""
     clients_fight: bool = True
     """A war's side includes its active clients."""
+    exhaustion: bool = True
+    """War exhaustion (§13.1): weariness, its effect on strength and early peace."""
+    war_year_weariness: Param = 0.05
+    """``w_dur``: weariness per year at war (Bennett & Stam 1996: duration)."""
+    campaign_attrition: Param = 0.1
+    """``a``: share of the soldiers lost a year of campaigning against an equal enemy
+    (disease, desertion, battle; Landers 2003, 要確認)."""
+    casualty_weariness: Param = 1.0
+    """``w_cas``: weariness per unit of the year's casualty share (Mueller 1973)."""
+    fiscal_weariness: Param = 0.1
+    """``w_fis``: weariness per unit of the burden (soldiers' grain / surplus) a war year."""
+    occupation_weariness: Param = 1.0
+    """``w_occ``: weariness per unit of the own people under enemy occupation a year."""
+    recovery_years: Param = 10.0
+    """``τ``: e-folding time of weariness in peace (要確認)."""
+    peace_hazard: Param = 1.0
+    """``h_peace``: early peace a year at ``X_A = X_B = 1``: ``h = h_peace X_A X_B``."""
+    collapse_exhaustion: Param = 0.9
+    """``x_collapse``: a side this exhausted makes peace at once."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -250,6 +279,12 @@ class BorderModel(HistoricalBorders):
     these arguments)."""
 
     params: BorderModelParams
+    tables = MappingProxyType(
+        {
+            **HistoricalBorders.tables,
+            "war_exhaustion": TableSpec(("t", "polity")),
+        }
+    )
 
     def __init__(
         self,
@@ -274,7 +309,8 @@ class BorderModel(HistoricalBorders):
         )
         base = {f.name: getattr(self.params, f.name) for f in fields(BorderParams)}
         self.params = replace(model or BorderModelParams(), **base)
-        self.optional = (MILITARY_STRENGTH,)
+        self.optional = (MILITARY_STRENGTH, SURPLUS, POPULATION)
+        self.outputs = (*self.outputs, WARS_ENDED)
         self._reset()
 
     def _reset(self) -> None:
@@ -286,6 +322,9 @@ class BorderModel(HistoricalBorders):
         ] = {}
         self._treaty_events: list[int] = []
         self._step_treaties: list[int] = []
+        self._weariness: dict[FeatureId, float] = {}
+        self._enemy_share: dict[FeatureId, list[float]] = {}
+        self._ended_early: dict[str, float] = {}
         self._losers: set[FeatureId] = set()
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
@@ -313,6 +352,13 @@ class BorderModel(HistoricalBorders):
         self._start = (
             p.start if p.start is not None else (p.until if p.until is not None else ctx.t)
         )
+        return {**out, WARS_ENDED: MappingProxyType({})}
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        before = len(self._ended_early)
+        out = super().run(ctx)
+        if len(self._ended_early) != before:
+            return {**out, WARS_ENDED: MappingProxyType(dict(self._ended_early))}
         return out
 
     # -- places and potentials -------------------------------------------------------
@@ -446,13 +492,16 @@ class BorderModel(HistoricalBorders):
         total = np.zeros(len(nodes))
         causes: list[Cause] = []
         for m in members:
-            s = strength.get(m, 0.0)
-            e = float(state.polities[m].properties.get("external_strength", 0.0))
+            fit = 1.0 - self.exhaustion(m)
+            s = strength.get(m, 0.0) * fit
+            e = float(state.polities[m].properties.get("external_strength", 0.0)) * fit
             if s > 0:
                 total += s * np.exp(-self._cost(ctx, state, m, "internal")[nodes] / lam)
             if e > 0:
                 total += e * np.exp(-self._cost(ctx, state, m, "external")[nodes] / lam)
             causes.append(Cause(f"military_strength {m}", s, "soldier-equivalents"))
+            if fit < 1.0:
+                causes.append(Cause(f"exhaustion {m}", 1.0 - fit))
             if e > 0:
                 src = Source(SourceKind.OVERRIDE, f"{m} external_strength", "scenario assumption")
                 causes.append(
@@ -491,17 +540,128 @@ class BorderModel(HistoricalBorders):
         if campaign is not None:
             work = apply_change(work, campaign, mesh=ctx.mesh)
             out.append(campaign)
+        if self.params.exhaustion:
+            self._update_weariness(ctx, work)
         if param(self.params.drift_speed) > 0:
             drift = self._drift_change(ctx, work)
             if drift is not None:
                 out.append(drift)
         return out
 
+    def _update_weariness(self, ctx: SystemContext, state: PolityState) -> None:
+        """Weariness after the year's campaigns (§13.1) and the ``war_exhaustion`` rows."""
+        p = self.params
+        dt = ctx.dt
+        t = ctx.t
+        strength = self._strengths(ctx)
+        fighting = {
+            s for w in self._active_wars(t) if set(w.sides) <= set(state.active) for s in w.sides
+        }
+        shares, self._enemy_share = self._enemy_share, {}
+        surplus = self._totals(ctx, state, SURPLUS)
+        people = self._unit_totals(ctx, state, POPULATION)
+        decay = math.exp(-dt / param(p.recovery_years))
+        for pol in state.active:
+            rec = state.polities[pol]
+            quality = float(rec.properties.get("military_quality", 1.0)) or 1.0
+            external = float(rec.properties.get("external_strength", 0.0))
+            soldiers = (strength.get(pol, 0.0) + external) / quality
+            w0 = self._weariness.get(pol, 0.0)
+            casualties = burden = occupied = 0.0
+            if pol in fighting:
+                share = sum(shares.get(pol, ()))
+                casualties = param(p.campaign_attrition) * soldiers * share
+                own = (
+                    strength.get(pol, 0.0)
+                    / quality
+                    * float(rec.properties.get("soldier_cost", 0.0))
+                )
+                burden = own / surplus[pol] if surplus.get(pol, 0.0) > 0 else 0.0
+                owned = [u for u in state.units.ids if state.owner[u] == pol]
+                total_people = sum(people.get(u, 0.0) for u in owned)
+                if total_people > 0:
+                    occupied = (
+                        sum(people.get(u, 0.0) for u in owned if state.controller[u] != pol)
+                        / total_people
+                    )
+                gain = (
+                    param(p.war_year_weariness)
+                    + param(p.casualty_weariness) * (casualties / soldiers if soldiers > 0 else 0.0)
+                    + param(p.fiscal_weariness) * burden
+                    + param(p.occupation_weariness) * occupied
+                )
+                w1 = w0 + dt * gain
+            else:
+                w1 = w0 * decay
+            self._weariness[pol] = w1
+            if p.table and (w1 > 0 or pol in fighting):
+                ctx.record(
+                    "war_exhaustion",
+                    polity=str(pol),
+                    exhaustion=1.0 - math.exp(-w1),
+                    weariness=w1,
+                    casualties=casualties,
+                    burden=burden,
+                    occupied_share=occupied,
+                    at_war=pol in fighting,
+                )
+
+    def _totals(self, ctx: SystemContext, state: PolityState, name: str) -> dict[FeatureId, float]:
+        """Last year's nodal ``name`` summed per polity (by controller; {} if absent)."""
+        if name not in ctx.state:
+            return {}
+        rows = self._unit_totals(ctx, state, name)
+        out: dict[FeatureId, float] = {}
+        for u, v in rows.items():
+            c = state.controller[u]
+            out[c] = out.get(c, 0.0) + v
+        return out
+
+    def _unit_totals(
+        self, ctx: SystemContext, state: PolityState, name: str
+    ) -> dict[FeatureId, float]:
+        """Last year's nodal ``name`` summed per unit ({} if absent)."""
+        if name not in ctx.state:
+            return {}
+        values = np.asarray(ctx.state[name], dtype=np.float64)
+        per = np.asarray(unit_shares(state.units, ctx.mesh).shares @ values).reshape(-1)
+        return dict(zip(state.units.ids, per.tolist(), strict=True))
+
     def _source(self, detail: str) -> Source:
         return Source(SourceKind.MODEL, _SOURCE, detail)
 
     def _active_wars(self, t: float) -> list[War]:
-        return [w for w in self.params.wars if w.active(t)]
+        return [w for w in self.params.wars if w.active(t) and w.name not in self._settled]
+
+    def exhaustion(self, polity: FeatureId) -> float:
+        """``X_p = 1 - exp(-W_p)`` (0 without the exhaustion mechanism)."""
+        if not self.params.exhaustion:
+            return 0.0
+        return 1.0 - math.exp(-self._weariness.get(polity, 0.0))
+
+    def _early_peace(self, ctx: SystemContext, w: War, state: PolityState) -> Cause | None:
+        """Whether the active war ``w`` ends this year before its hook's end (§13.1), as
+        the cause of the peace; never in the outcomes mode with the war's outcome set."""
+        p = self.params
+        t = ctx.t
+        if not p.exhaustion or not w.active(t) or (p.outcomes and w.outcome is not None):
+            return None
+        if not set(w.sides) <= set(state.active):
+            return None
+        xa, xb = self.exhaustion(w.sides[0]), self.exhaustion(w.sides[1])
+        collapse = param(p.collapse_exhaustion)
+        if max(xa, xb) >= collapse:
+            who = w.sides[0] if xa >= xb else w.sides[1]
+            return Cause("collapse", max(xa, xb), detail=f"{who} exhausted beyond {collapse:g}")
+        h = param(p.peace_hazard) * xa * xb * ctx.dt
+        if not h > 0:
+            return None
+        draw = float(ctx.substream("peace", w.name, f"{t:g}").random())
+        if draw < h:
+            return Cause(
+                "early peace", h, "probability", detail=f"X={xa:.2f}, {xb:.2f}; draw {draw:.3f}"
+            )
+        return None
 
     def _found(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
         sides = {s for w in self._active_wars(ctx.t) for s in w.sides}
@@ -528,9 +688,14 @@ class BorderModel(HistoricalBorders):
         t = ctx.t
         out = []
         for w in self.params.wars:
-            if w.name in self._settled or t < w.end - 1e-9:
+            if w.name in self._settled:
+                continue
+            early = None if t >= w.end - 1e-9 else self._early_peace(ctx, w, state)
+            if t < w.end - 1e-9 and early is None:
                 continue
             self._settled.add(w.name)
+            if early is not None:
+                self._ended_early[w.name] = t
             if w.end <= self._start:
                 continue
             held = sorted((u for u, o in self._occupations.items() if o.war == w.name), key=str)
@@ -574,6 +739,8 @@ class BorderModel(HistoricalBorders):
                 ops.append(Release(tuple(back)))
             n_ceded = sum(len(v) for v in ceded.values())
             how = "hold rule" if rule == "hold" else f"historical outcome {rule!r}"
+            if early is not None:
+                how = f"{early.name} before {w.end:g}, {how}"
             war_src = Source(
                 SourceKind.HISTORICAL if rule != "hold" else SourceKind.OVERRIDE,
                 f"war {w.name}",
@@ -584,6 +751,9 @@ class BorderModel(HistoricalBorders):
             )
             if rule == "hold":
                 causes = (*causes, Cause("hold_years", hold, "years"))
+            if early is not None:
+                xs = (Cause(f"exhaustion {s}", self.exhaustion(s)) for s in w.sides)
+                causes = (*causes, early, *xs)
             ev = ctx.log.event(
                 "treaty",
                 f"peace ending {w.name}: {n_ceded} units ceded, {len(back)} given back ({how})",
@@ -695,6 +865,10 @@ class BorderModel(HistoricalBorders):
                 nodes = np.array([places.node[u] for u in front], dtype=np.intp)
                 s_a, c_a = self._potential(ctx, state, sides[a], nodes, strength)
                 s_b, c_b = self._potential(ctx, state, sides[b], nodes, strength)
+                total = float(s_a.mean() + s_b.mean())
+                if total > 0:  # Lanchester's linear law: losses follow the enemy's share
+                    self._enemy_share.setdefault(a, []).append(float(s_b.mean()) / total)
+                    self._enemy_share.setdefault(b, []).append(float(s_a.mean()) / total)
                 pis = [
                     capture_probability(
                         float(s_a[k]),

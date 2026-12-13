@@ -153,16 +153,17 @@ def test_no_arab_conquest_runs(setup: dict[str, Any]) -> None:
 
 def test_the_model_takes_over_at_the_branch_point(setup: dict[str, Any]) -> None:
     """P6d: the timeline until 300, then the border model fights Shapur II's war (337-364)
-    with its own peace rule (``Modelled``) or the historical outcome (``ModelledOutcomes``:
-    the Sasanians keep what they occupied, Rome gives all back). Deterministic per seed."""
+    with its own peace rule (``ModelledP6d``: at the hook's end; ``Modelled``: possibly
+    earlier by exhaustion, §13.1) or the historical outcome (``ModelledOutcomes``: the
+    Sasanians keep what they occupied, Rome gives all back). Deterministic per seed."""
     from eranshahr.core.provenance import SourceKind
-    from scenarios.sasanian_borders import Modelled, ModelledOutcomes
+    from scenarios.sasanian_borders import Modelled, ModelledOutcomes, ModelledP6d
 
     def go(cls: Any, t1: float) -> Any:
         sim = simulate(setup["area"], cls, seed=3, t0=290.0, t1=t1, places=setup["places"])
         return sim.run()
 
-    sim = go(Modelled, 366.0)
+    sim = go(ModelledP6d, 366.0)
     history = next(s for s in sim.systems if s.name == "borders").history
     for change, t in zip(history.changes, history.times, strict=True):
         if change is not None and t >= 300.0:
@@ -174,9 +175,17 @@ def test_the_model_takes_over_at_the_branch_point(setup: dict[str, Any]) -> None
     assert treaty.t == 364.0
     assert "hold rule" in treaty.summary
     assert set(treaty.caused_by) <= {e.id for e in occupations}
-    again = go(Modelled, 345.0)
+    again = go(ModelledP6d, 345.0)
     first = [(e.t, e.region) for e in occupations if e.t <= 345.0]
     assert first == [(e.t, e.region) for e in again.log.events if e.kind == "occupation"]
+
+    tired = go(Modelled, 366.0)
+    (treaty,) = [e for e in tired.log.events if e.kind == "treaty"]
+    assert 337.0 < treaty.t <= 364.0
+    assert not [e for e in tired.log.events if e.kind == "occupation" and e.t >= treaty.t]
+    if treaty.t < 364.0:
+        assert "before 364" in treaty.summary
+        assert "Shapur II's war" in tired.state["wars_ended"].value
 
     out = go(ModelledOutcomes, 366.0)
     (treaty,) = [e for e in out.log.events if e.kind == "treaty"]

@@ -57,6 +57,7 @@ from scenarios.sasanian_borders import (  # noqa: E402
     Historical,
     Modelled,
     ModelledOutcomes,
+    ModelledP6d,
     history_data,
 )
 from scenarios.sasanian_cities import CITIES  # noqa: E402
@@ -67,7 +68,8 @@ SAS, ROME, ARAB = "polity:sasanian", "polity:rome", "arab"
 MAIN = (SAS, ROME, ARAB, "polity:armenia", "polity:lakhmid")
 ARABS = {str(RASHIDUN), str(UMAYYADS)}
 COLOURS = {SAS: "#c0392b", ROME: "#8e44ad", ARAB: "#27ae60"}
-SCENARIOS = (Historical, Modelled, ModelledOutcomes)
+SCENARIOS = (Historical, ModelledP6d, Modelled, ModelledOutcomes)
+MODELS = tuple(c.__name__ for c in SCENARIOS[1:])
 
 
 def merged(p: str) -> str:
@@ -127,11 +129,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--n", type=int, default=8)
     parser.add_argument("--workers", type=int, default=5)
+    parser.add_argument("--tag", default="p6d", help="name of the runs and figures")
     args = parser.parse_args(argv)
     paths = DataPaths.under(args.data_dir) if args.data_dir else DataPaths.default()
     figs = paths.cache_dir("figures")
     figs.mkdir(parents=True, exist_ok=True)
-    runs = paths.cache_dir("runs", "p6d")
+    runs = paths.cache_dir("runs", args.tag)
     start = time.perf_counter()
 
     def stamp(text: str) -> None:
@@ -175,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
 
     summary: dict[str, Any] = {"n": len(seeds), "years": list(YEARS), "iou": {}, "area": {}}
     print("\nownership IoU against the timeline (unit area weighted; median [5-95 %])")
-    for name in ("Modelled", "ModelledOutcomes"):
+    for name in MODELS:
         print(f"  {name}")
         summary["iou"][name] = {}
         for p in MAIN[:3]:
@@ -189,22 +192,21 @@ def main(argv: list[str] | None = None) -> int:
                 + "  ".join(f"{y:.0f}: {q(r)}" for y, r in zip(YEARS, row, strict=True))
             )
 
-    print("\narea per polity (10^3 km2): timeline | Modelled | ModelledOutcomes (median [5-95 %])")
+    print(f"\narea per polity (10^3 km2): timeline | {' | '.join(MODELS)} (median [5-95 %])")
     for p in MAIN:
         print(f"  {p}")
         summary["area"][p] = {}
         for year in YEARS:
             ref = areas(tl_owner(year), unit_area).get(p, 0.0) / 1e9
             cols = []
-            for name in ("Modelled", "ModelledOutcomes"):
+            for name in MODELS:
                 vals = [areas(o[year], unit_area).get(p, 0.0) / 1e9 for o in owners[name]]
                 cols.append(vals)
             summary["area"][p][str(year)] = {
                 "timeline": ref,
-                "Modelled": cols[0],
-                "ModelledOutcomes": cols[1],
+                **dict(zip(MODELS, cols, strict=True)),
             }
-            print(f"    {year:5.0f}: {ref:7.0f} | {q(cols[0])} | {q(cols[1])}")
+            print(f"    {year:5.0f}: {ref:7.0f} | " + " | ".join(q(c) for c in cols))
 
     print(
         "\npopulation per polity (millions): historical members | model minus historical (paired)"
@@ -217,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             hist = [d.get((year, p), 0.0) / 1e6 for d in pops["Historical"]]
             line = f"    {year:5.0f}: {q(hist)}"
             summary["population"][p][str(year)] = {"Historical": hist}
-            for name in ("Modelled", "ModelledOutcomes"):
+            for name in MODELS:
                 diff = [
                     m.get((year, p), 0.0) / 1e6 - hh for m, hh in zip(pops[name], hist, strict=True)
                 ]
@@ -255,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     for label_, (us, p, ref_t, after, how) in events.items():
         print(f"  {label_} ({len(us)} units, {ref_t:.0f})")
         summary["timing"][label_] = {"units": us, "reference": ref_t}
-        for name in ("Modelled", "ModelledOutcomes"):
+        for name in MODELS:
             errs = []
             missing = 0
             for o in owners[name]:
@@ -278,6 +280,50 @@ def main(argv: list[str] | None = None) -> int:
             summary["timing"][label_][name] = {"errors": errs, "missing": missing}
             print(f"    {name:17s} {q(errs)}  missing {missing}/{len(seeds)}")
 
+    # war exhaustion (§13.1): early peaces and the exhaustion at the peace
+    print("\ntreaties (the model's peaces; median year [5-95 %], early = before the hook's end)")
+    summary["treaties"] = {}
+    for name in MODELS:
+        e = ens[name]
+        rows: dict[str, list[float]] = {}
+        early: dict[str, int] = {}
+        for s in seeds:
+            for ev in e.events(s):
+                if ev.kind != "treaty":
+                    continue
+                war = ev.summary.split("peace ending ", 1)[1].split(":", 1)[0]
+                rows.setdefault(war, []).append(ev.t)
+                early[war] = early.get(war, 0) + ("before" in ev.summary)
+        summary["treaties"][name] = {"t": rows, "early": early}
+        print(f"  {name}")
+        for war in sorted(rows, key=lambda w: float(np.median(rows[w]))):
+            print(f"    {war:34s} {q(rows[war])}  early {early[war]}/{len(rows[war])}")
+    print("\nexhaustion X of the Sasanians and Rome (median over members)")
+    summary["exhaustion"] = {}
+    for name in MODELS:
+        e = ens[name]
+        tabs = [e.table(s, "war_exhaustion").to_pylist() for s in seeds]
+        if not any(tabs):
+            continue
+        summary["exhaustion"][name] = {}
+        line = f"  {name:17s}"
+        for p in (SAS, ROME):
+            med = {}
+            for year in (360.0, 400.0, 530.0, 590.0, 628.0, 640.0):
+                vals = [
+                    float(
+                        next(
+                            (r["exhaustion"] for r in rows_ if r["t"] == year and r["polity"] == p),
+                            0.0,
+                        )
+                    )
+                    for rows_ in tabs
+                ]
+                med[year] = float(np.median(vals))
+            summary["exhaustion"][name][p] = med
+            line += f" | {p[7:]} " + " ".join(f"{y:.0f}:{v:.2f}" for y, v in med.items())
+        print(line)
+
     # outcomes only: which units the treaties cede, against the history's (§8.2-3)
     print("\nunits ceded at the peace against the history's (Jaccard; median [5-95 %])")
     summary["cession_overlap"] = {}
@@ -288,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
         ref_units = set(changed_units(tl_owner, p, before - 1.0, after_t))
         print(f"  {label_}: history cedes {len(ref_units)} units")
         summary["cession_overlap"][label_] = {"history": sorted(ref_units)}
-        for name in ("Modelled", "ModelledOutcomes"):
+        for name in MODELS:
             vals, sizes = [], []
             for o in owners[name]:
                 got = {u for u in o[after_t] if o[after_t][u] == p and o[before - 1.0].get(u) != p}
@@ -321,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         ax.set_xlabel("year CE")
     axes[0].legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(figs / "p6d_series.png", dpi=130)
+    fig.savefig(figs / f"{args.tag}_series.png", dpi=130)
     plt.close(fig)
 
     dense = [float(t) for t in range(300, 701, 10)]
@@ -338,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     ax.set_xlabel("year CE")
     ax.legend(fontsize=7, ncol=2)
     fig.tight_layout()
-    fig.savefig(figs / "p6d_iou.png", dpi=130)
+    fig.savefig(figs / f"{args.tag}_iou.png", dpi=130)
     plt.close(fig)
 
     show = (400.0, 600.0, 640.0, 700.0)
@@ -375,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
             ax.set_yticks([])
             ax.set_title(f"{title}, {year:.0f}", fontsize=9)
     fig.tight_layout()
-    fig.savefig(figs / "p6d_ownership.png", dpi=130)
+    fig.savefig(figs / f"{args.tag}_ownership.png", dpi=130)
     plt.close(fig)
     stamp(f"figures in {figs}")
     return 1 if mismatch else 0

@@ -704,6 +704,8 @@ class Modelled(Historical):
 
     branch: ClassVar[float] = ce(300)
     outcomes: ClassVar[bool] = False
+    model_params: ClassVar[BorderModelParams | None] = None
+    """The model's parameters of the class (``None``: the defaults; ``model`` overrides)."""
 
     def __init__(
         self,
@@ -717,7 +719,7 @@ class Modelled(Historical):
     ) -> None:
         b = type(self).branch if branch is None else branch
         super().__init__(area, places=places, paths=paths, until=b, suppress=suppress)
-        self.model = model
+        self.model = model if model is not None else type(self).model_params
 
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = dict(super().system_params(p))
@@ -755,3 +757,10 @@ class ModelledOutcomes(Modelled):
     gives all back; which units is the model's."""
 
     outcomes: ClassVar[bool] = True
+
+
+class ModelledP6d(Modelled):
+    """:class:`Modelled` without the P6d.2 mechanisms (``docs/p6-borders.md`` §13): the
+    P6d model, the baseline each mechanism is compared with (§13.5)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(exhaustion=False)

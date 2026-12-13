@@ -31,6 +31,7 @@ __all__ = [
     "SURPLUS",
     "TRADE_INCOME",
     "URBAN_PULL",
+    "WARS_ENDED",
     "WAR_PRESSURE",
     "Pin",
     "cached",
@@ -78,6 +79,9 @@ MILITARY_STRENGTH: Final = "military_strength"
 """Military strength by polity id (the polity system's last value)."""
 WAR_PRESSURE: Final = "war_pressure"
 """War intensity felt at each node, 0..1, ``(N,)``."""
+WARS_ENDED: Final = "wars_ended"
+"""Wars the border model ended before their hook's end (P6d.2: peace by exhaustion), by
+war name: the time of the peace. Absent without the border model."""
 TRADE_INCOME: Final = "trade_income"
 """Trade volume (exports + imports, kg grain-eq/yr) of each city, by city id."""
 URBAN_PULL: Final = "urban_pull"

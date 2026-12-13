@@ -43,7 +43,8 @@ assumption): while a war ``[start, end)`` is active, nodes of either side get th
 pressure ``intensity * exp(-d / width)`` (``d``: distance to the frontier the sides
 share; the maximum over active wars), which demography turns into deaths and migration
 into flight **in the same year** (the war system runs before them: ``before=
-("demography", "migration")``). A ``war`` event is logged at the first instant of the war
+("demography", "migration")``). A war the border model ended early (state ``wars_ended``,
+P6d.2) brings no pressure from then on. A ``war`` event is logged at the first instant of the war
 (with both sides' last military strengths as causes). The polity system writes
 ``military_strength`` (by polity) for it.
 """
@@ -77,6 +78,7 @@ from eranshahr.systems.common import (
     SURPLUS,
     TRADE_INCOME,
     WAR_PRESSURE,
+    WARS_ENDED,
     cached,
     membership,
     polity_state,
@@ -279,7 +281,7 @@ class WarSystem(System):
     ):
         self.params = params or WarParams()
         self.name = name
-        self.optional = (MILITARY_STRENGTH, POLITY_STATE)
+        self.optional = (MILITARY_STRENGTH, POLITY_STATE, WARS_ENDED)
         self.outputs = (WAR_PRESSURE,)
         self.before = before
         self.step = 1.0
@@ -335,7 +337,10 @@ class WarSystem(System):
         return war.intensity * cached(owner, ("war", war.sides, war.width), make, deps=(ctx.mesh,))  # type: ignore[no-any-return]
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
-        active = [w for w in self.params.wars if w.active(ctx.t)]
+        ended: Mapping[str, float] = (
+            ctx.state.get(WARS_ENDED, {}) if WARS_ENDED in ctx.state else {}
+        )
+        active = [w for w in self.params.wars if w.active(ctx.t) and w.name not in ended]
         if active:
             m = membership(ctx, self.params.layer)
             if m is not None:
