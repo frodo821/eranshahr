@@ -1,0 +1,597 @@
+# P6 動的な境界：設計（実装前に記す）
+
+戦争と拡張による境界の移動、面の分割と併合、政体の生成と消滅、および市域の当てはめ直し（選択肢）の設計。
+実装はまだ無い。この文書は、P2 の契約（`docs/p2-contracts.md`）、P4 のエンジンと系（`docs/p4-engine.md`）、
+P5 の分析（`docs/p5-analysis.md`）、計画（`docs/plan.md` の P6 と全球化の決定）を前提にする。
+検証の例はサーサーン朝の地域（38–62°E、25–40°N、200–700 年、`scenarios/sasanian.py`）。
+
+- 所有者の決定（2026-12-14、`docs/plan.md` P6）：P6 → 全球化 → P7 の順。P6 のスプライン操作は**局所の平面（chart）上の
+  操作**として書く。全球化では chart を LAEA から立方体球の心射図法のタイルに替えるだけで済むようにする（§2）。
+- 守ること：位相は常に有効（隙間も重なりもなく、共有辺は両側の面で一緒に動く）。すべてシナリオで上書きできる。
+  出所（HISTORICAL・MODEL・INTERVENTION）を記録する。乱数は鍵つきのストリームで決定的にする。因果ログに「なぜ」を残す。
+  地域ごとにデータへ合わせ込まない（P4.4 の方針）。
+- 凡例：**推奨**＝この文書の提案（所有者の判断を待つものは §11）。**要確認**＝確かめられなかった事実。**実測**＝
+  この文書のために 2026-12-14 に測った値（スクラッチのスクリプト。コードは変えていない）。
+
+## 0. 要約
+
+| 問い | 推奨 |
+|---|---|
+| 境界の時間変化の表し方（§3） | **操作の列（イベントソーシング）＋実体化した版**。連続な制御点の軌跡は採らない。境界は**2 層**：ほとんど動かない**行政単位の分割**（州・サトラピー・地区、`PartitionLayer` の面）と、単位ごとの**帰属**（主権者と実効支配者。状態）。割譲は帰属の付け替えだけで幾何を変えない。制御点の自由な移動は前線の漂い（drift）にだけ使う |
+| 史実の既定値（§3.4） | **Cliopatria**（Seshat、CC BY 4.0、13,246 行、3400 BCE–2024 CE）を既定の出典にし、単位ごとの帰属の年表に変換する。サーサーン朝・ローマ東方を含む（実測、§3.4）。日付の粗さと既知のずれ（363 年の割譲が 367 年の区切りに出る、サーサーン朝の最後の行が 643 年）は、出典つきの**手で選んだ出来事**で上書きする |
+| 史実とモデルの分岐（§3.5） | 系の組み合わせで選ぶ：`HistoricalBorders`（史実の操作をその時刻に適用、出所 HISTORICAL）、`BorderModel`（出所 MODEL）、`HistoricalBorders(until=t)` + `BorderModel(start=t)`（分岐）。反実仮想の介入は `BorderIntervention`（出所 INTERVENTION） |
+| 動かすもの（§4） | **支配のポテンシャル** `Φ_p(x) = ln S_p − c_p(x)/λ_L`（兵力 `S_p`、経路グラフ上の補給の費用 `c_p`、損耗の長さ `λ_L`。Boulding の「力の距離による減衰」）。川と山は経路の費用（渡河費用・地形の費用）を通して**すでに**効くので重ねて数えない。要塞（城壁の地物、要塞の都市）は守り手の倍率。戦争の年ごとに、前線の単位を確率的に占領し（Tullock の競争関数、鍵つきの乱数）、講和で占領を保持年数に応じて割譲にする。平時の漂いは既定で切る |
+| 政体の生成と消滅（§5） | 消滅：単位を 1 つも持たなくなったら（領域の外にしか残らないときを含む）。分裂：単位ごとの支配度 `C_u` が低い連結な単位群が離反する危険率（既定は切る）。併合：征服（全単位の喪失）と合意（シナリオの出来事）。ID は安定（作者の ID か `derived_id`）。名前は基盤の外 |
+| 既存の系との結合（§6） | 単位の切断積分は**開始時に 1 回**。政体の所属は `帰属行列 (P×U) @ 単位の割合 (U×N)`（疎行列の積、ミリ秒）。漂いの後は**差分の帯だけを切る**増分更新。境界を世界（`World.features`）ではなく**状態**に置き、経路グラフを作り直さない（作用は `feature_inputs` を宣言したときだけ作り直す） |
+| 市域の当てはめ直し（§7） | いまのメッシュ（5–25 km）は市域（半径 0.5–2.5 km）を解像しないので、等値線は意味を持たない。P6 では**人口から半径を決め直す規則**（P4 の市域の規則を、モデルの都市人口で周期的に）を選択肢にし、等値線はメッシュが市域を解像する場合の選択肢として契約だけ置く |
+| 検証（§8） | 史実モードの再現（単位の解像度による表現誤差の床、IoU）、史実の戦争の日付でのモデルモード、反実仮想 2 つ（363 年にユリアヌスが勝つ、アラブの征服がない）をアンサンブルの対で比べる。指標は政体ごとの面積・人口・IoU・出来事の時刻の差。**合わせ込みはしない** |
+| 実装（§10） | P6a（chart と操作）→ P6b（単位と帰属、所属の増分、エンジン）→ P6c（史実の年表）→ P6d（境界のモデル）→ P6e（生成と消滅）→ P6f（反実仮想のデモ）→ P6g（市域、任意）。合計 約 30–40 人日 |
+
+## 1. 現状（コードから）と、そこから来る制約
+
+### 1.1 いまの政体
+
+- 政体は `PartitionLayer`（地物名 `polities`）の**面そのもの**（`scenarios/sasanian.py` の `polities`：ローマ、サーサーン朝、
+  帰属しない砂漠の 3 面）。性質（`state.polity.POLITY_DEFAULTS`）は面の `properties`。
+- `Membership(layer, mesh)`：面ごとのノードの割合 `shares[f, i] = ∫_f φ_i / ∫ φ_i`（`cut_matrix`、厳密）。`main`（最大の割合の面）、
+  `totals`、`nodes_of`、`node_property`。系は `systems.common.membership(ctx)` で引き、レイヤ自身に
+  `cached(feature, ("membership",), ..., deps=(mesh,))` で結ぶ（物の同一性、P4.5）。
+- 読む系：政体（税・兵）、戦争（`frontier_distance` → `war_pressure`）、生産（`tech` をノードへ）、人口動態（疫病の政体、
+  地域の表）、移住（政体ごとの事象）、交易（`primary_face` で都市の政体、`cached(cities, ..., deps=(layer,))`）。
+- 戦争は**仮定**（`War(name, start, end, sides, intensity, width)`、`WARS` の 6 つ）。結果（勝敗・割譲）は無い。
+
+### 1.2 エンジン
+
+- `World` は不変で、`world.features` の同一性が変わると `_environment` が作用を適用し直し、**経路グラフを捨てて作り直す**
+  （`engine/simulation.py`。理由 `"world"`）。境界を毎年 `World.features` で差し替えると、毎年グラフ（河川の作用を含む）を
+  作り直すことになる。→ §6.1 で境界を状態に置く。
+- 系は状態変数を書き（`StateVar` と `NodalProvenance`）、系ごとに 1 本の乱数（`ctx.rng`）を持つ。
+
+### 1.3 分割の編集 API（`features.partition`）
+
+`move_control_point`・`insert_control_point`・`remove_control_point`・`move_vertex`・`split_face`・`cut_face`・
+`merge_faces`・`snap_edge`・`with_properties`。編集は新しいレイヤを返すか `TopologyError`（元は不変）、変わった辺と面だけを
+再検査する。履歴は `features.base.FeatureHistory`（時刻つきの版と `Change`）。出所の種類 `SourceKind.MODEL` の docstring は
+すでに「戦争のモデルが動かした境界」を例に挙げている。
+
+### 1.4 実測（サーサーン朝のメッシュ、キャッシュから）
+
+| 量 | 値 |
+|---|---|
+| メッシュ | 17,886 ノード、35,181 三角形 |
+| `Membership(polities).weights`（3 面の切断積分） | 0.096 s |
+| `move_control_point`（前線の辺、制御点 6 個、20 km 動かす。検証込み） | 1.3 ms（20 回で 21 ms） |
+| その移動で動いた帯（旧と新の面の対称差） | 1,593 km²、触れる三角形 61 個 |
+| 割合が相対 1e-6 を超えて変わったノード | 57 |
+
+1 回の全面の切断積分は軽いが、500 年 × 毎年では 50 s（基準の実行 1 回とほぼ同じ）になる。変わるのは帯の 61 三角形だけなので、
+増分にすれば 1 ms 程度になる見込み（§6.2）。
+
+## 2. 局所の平面（chart）
+
+### 2.1 目的
+
+全球化（`docs/plan.md`）では内部座標が球面の 3 次元単位ベクトルになり、shapely と切断積分は立方体球の心射図法のタイル上で行う。
+P6 の境界の操作（制御点の移動、面の分割と併合、制御点の挿入と削除、前線の法線、距離、吸着）を**「chart に写して平面で計算し、
+戻す」**形で書けば、全球化で替えるのは chart の実装と座標の型だけになる。P6 の時点では chart は恒等写像（LAEA の平面がそのまま
+大域の座標）で、振る舞いは今と**ビット単位で同じ**。
+
+### 2.2 契約（`eranshahr.space.chart`、新規。`space.projection` と同じ層）
+
+```python
+type GlobalPoints = Points
+"""大域の座標。P6 では投影平面の (n, 2) メートル（いまの Points と同じ）。全球化で (n, 3) の単位ベクトルになる。
+P6 の境界のコードはこの別名だけを使い、(n, 2) を前提にしない。"""
+
+class Chart(Protocol):
+    @property
+    def key(self) -> str: ...
+    """chart を識別する安定な文字列（辺の home chart の記録、キャッシュの鍵）。例 "identity:<crs>"、"gnomonic:face3:i2j5"。"""
+    def to_plane(self, pts: GlobalPoints) -> Points: ...
+    """大域 → chart の平面（メートル）。chart の外の点は ValueError（黙って写さない）。"""
+    def from_plane(self, xy: Points) -> GlobalPoints: ...
+    def covers(self, pts: GlobalPoints) -> NDArray[np.bool_]: ...
+    """chart が有効に写せる点（心射図法なら中心から 60° 以内など）。"""
+    def scale(self, xy: Points) -> NDArray[np.float64]: ...
+    """各点の平面の長さ / 真の長さの (最小, 最大) の (n, 2)。tol と距離の換算に使う。恒等写像では 1。"""
+    def area_density(self, xy: Points) -> NDArray[np.float64]: ...
+    """真の面積 / 平面の面積。恒等写像では 1。心射図法（R = 1、中心が原点）では (1 + x² + y²)^(-3/2)。"""
+
+@dataclass(frozen=True)
+class IdentityChart:
+    crs: str          # Mesh.crs。key は f"identity:{crs}"
+
+class ChartAtlas(Protocol):
+    def chart_for(self, pts: GlobalPoints) -> Chart: ...
+    """pts を全て覆う chart（決定的：同じ点なら同じ chart）。地域の実行は常に IdentityChart。"""
+```
+
+`World` に `atlas: ChartAtlas`（既定は `IdentityAtlas(mesh.crs)`）を足す。
+
+### 2.3 境界の操作は chart の上で書く（`eranshahr.features.border_ops`、新規）
+
+```python
+def frontier_normals(layer: PartitionLayer, edge_id: int, chart: Chart) -> Points
+    """辺の内部制御点での単位法線（chart の平面、辺の左の面から右の面へ）。"""
+
+def displaced(layer: PartitionLayer, edge_id: int, offsets: ArrayLike, chart: Chart) -> PartitionLayer
+    """内部制御点を chart の平面で法線方向に offsets（真のメートル。scale で換算）動かした新しいレイヤ。
+    位相を壊せば TopologyError（元は不変）。"""
+
+def resample_edge(layer, edge_id, *, max_spacing: float, min_spacing: float, chart: Chart) -> PartitionLayer
+    """制御点の間隔を保つ：max_spacing を超えれば曲線上の点を挿入、min_spacing 未満は削除。"""
+
+def distance_to_edges(layer, edge_ids, pts: GlobalPoints, chart: Chart) -> NDArray[np.float64]
+    """点から辺の集合までの真の距離（いまの frontier_distance を一般化）。"""
+```
+
+- 操作の記録（§3.3）は**大域の座標**で持つ（どの chart で計算したかに依らず再生できる）。
+- いまの `PartitionLayer` の編集メソッドは、恒等 chart では上の関数の中からそのまま呼ぶ。P6 のモデルのコード（§4）は
+  座標の配列を直接いじらず、この関数群だけを使う。
+
+### 2.4 全球化のときの注意（P6 では実装しない。契約に余地を残すだけ）
+
+- **辺の home chart**：Catmull–Rom の形は、どの平面で補間するかで変わる。同じ辺を操作ごとに別の chart で補間すると、両側の面の
+  共有が保てても形が揺れる。推奨：`PartitionEdge` に `chart: str | None`（home chart の `key`、P6 では `None` = 恒等）を
+  足す余地を残し、全球化では辺の生成時に決めて固定する。制御点が home chart の外へ出る編集は chart を替え（形が少し変わる）、
+  `Change.detail` に記録する。
+- **心射図法の利点**：大円が直線に写るので、`tol` の折れ線の各線分が測地線の弧になる。切断積分は平面の面積に `area_density`
+  を掛ける（P1 の重みの厳密さは心射図法の歪みで失われうる：全球化で確かめる、要確認）。
+- `tol` は真のメートルで持ち、chart では `tol × scale_min` で折れ線化する（平面で細かめ＝真の誤差は `tol` 以下）。
+
+## 3. 時間とともに変わる境界の表し方（問い 1）
+
+### 3.1 案の比較
+
+| 案 | 利点 | 欠点 |
+|---|---|---|
+| A. 変化の出来事ごとの版（スナップショット） | 史料（年ごとの地図）と同じ形。位相は各版で検査済み。いまの `FeatureHistory` で書ける | 版だけでは「なぜ」が残らない。モデルの小さな動きで版が増える |
+| B. 連続な制御点の軌跡 `x_k(t)` | 滑らか。補間で任意の時刻 | 鍵の時刻の間で位相の有効性が保証できない（2 つの有効な版の線形補間は交差しうる）。切断積分のキャッシュが毎時刻無効になる。史料は軌跡でなく年代つきの多角形。面の数が変わる変化（分割・併合）を表せない |
+| **C. 操作の列＋実体化した版（推奨）** | 各操作が出所と原因を持つ（「なぜ」）。再生で決定的に版を作れる。版は A と同じく位相検査済み。史実とモデルと介入を同じ列に並べ、分岐は列の継ぎ目になる | 操作の種類の契約が要る |
+
+推奨は C。A は C の実体化（キャッシュ）として持つ。B は採らない。前線の滑らかな動きが要るなら、小さな操作を毎年（閾値を超えたときだけ）
+積む（§4.5）。
+
+### 3.2 2 層：行政単位と帰属（推奨）
+
+政体の面を直接動かす（いまの「面＝政体」）と、割譲のたびに `split_face`・`merge_faces` で幾何を作り直し、ID が派生 ID に
+変わり、切断積分も全面でやり直しになる。史実の割譲はほぼ常に**単位ごと**（「ニシビスと 5 つのティグリス以東の地方」「アルメニアの
+5 分の 4」）なので、次の 2 層に分ける：
+
+1. **行政単位の分割**（`units`：`PartitionLayer`、面＝単位、例えば 100–300 面）。州・サトラピー・地区、海や湖、砂漠。
+   幾何は**ほとんど動かない**（動くのは前線の漂いと、まれな単位の分割・併合だけ）。
+2. **帰属**（状態）：単位 → 主権者（`owner`）と実効支配者（`controller`。平時は同じ。戦時の占領で違う）。割譲・征服・離反は
+   帰属の付け替えだけで、**幾何は変わらない**。
+
+政体の境界は「異なる政体に属する 2 単位の共有辺」から派生する（§6.1 の `frontier_edges`）。飛び地は単位の帰属で自然に表せる
+（いまは「同じラベルの複数の面」）。後方互換：単位の層だけが与えられ帰属が無ければ「単位＝政体」（いまのシナリオのまま）。
+
+### 3.3 データ構造（`eranshahr.state.borders`、新規）
+
+```python
+@dataclass(frozen=True)
+class PolityRecord:
+    id: FeatureId
+    properties: Properties              # いまの POLITY_DEFAULTS の性質 + capital（都市 ID の添字ではなく下の capital）
+    capital: FeatureId | None = None    # 首都の都市（cities の ID）。補給の起点（§4.2）
+    founded: float | None = None
+    ended: float | None = None          # 消滅した時刻（ID は再利用しない）
+    parents: tuple[FeatureId, ...] = () # 分裂・併合の元
+    external: bool = False              # 領域の外に本体がある（ローマ、ラーシドゥーン朝）。§4.2 の外部の兵力
+
+@dataclass(frozen=True)
+class Relation:
+    kind: Literal["client", "alliance"]   # 従属（ラフム朝 → サーサーン朝）、同盟
+    a: FeatureId; b: FeatureId; start: float; end: float | None
+
+@dataclass(frozen=True, eq=False)
+class PolityState:
+    units: PartitionLayer
+    owner: Mapping[FeatureId, FeatureId]        # 単位 → 主権者（帰属しない単位は政体 "polity:none"）
+    controller: Mapping[FeatureId, FeatureId]   # 単位 → 実効支配者
+    polities: Mapping[FeatureId, PolityRecord]
+    relations: tuple[Relation, ...] = ()
+    occupied_since: Mapping[FeatureId, float] = {}   # controller != owner になった時刻
+    version: int = 0                             # 適用した変更の数（キャッシュの鍵の補助。同一性で比べる）
+
+# 操作（大域の座標で持つ。すべて frozen、純粋）
+MovePoints(edge: int, indices: tuple[int, ...], xy: GlobalPoints)
+InsertPoint(edge: int, index: int, xy) / RemovePoint(edge: int, index: int) / MoveVertex(vertex: int, xy)
+SnapEdge(edge: int, tag: str)
+SplitUnit(unit: FeatureId, path: GlobalPoints, ids: tuple[FeatureId, FeatureId] | None)
+MergeUnits(a: FeatureId, b: FeatureId, new_id: FeatureId | None)
+Transfer(units: tuple[FeatureId, ...], to: FeatureId, kind: Literal["cession", "conquest", "secession", "union"])
+Occupy(units, by: FeatureId) / Release(units)            # controller だけを変える
+FoundPolity(record: PolityRecord, units: tuple[FeatureId, ...])
+EndPolity(id: FeatureId, reason: str)
+SetPolityProperties(id: FeatureId, properties: Properties)
+
+@dataclass(frozen=True)
+class BorderChange:
+    t: float
+    ops: tuple[BorderOp, ...]           # 一度に適用（途中で失敗すれば全体を取り消す）
+    source: Source                      # HISTORICAL / MODEL / INTERVENTION / OVERRIDE
+    operation: str                      # "treaty"、"campaign"、"drift"、"secession"、...
+    detail: str = ""
+    causes: tuple[Cause, ...] = ()      # 因果ログの原因（兵力、補給の費用、戦争の名前）
+
+def apply_change(state: PolityState, change: BorderChange, *, atlas: ChartAtlas) -> PolityState
+    """純粋。位相・参照の誤りは TopologyError / KeyError / ValueError で、state は変わらない。
+    不変条件：owner と controller は全単位を覆う。終わった政体は単位を持たない（持たせる操作は ValueError）。
+    単位を全て失った政体は自動では終わらせない（EndPolity は系が出す：§5）。"""
+
+@dataclass(frozen=True)
+class BorderHistory:
+    times: tuple[float, ...]; states: tuple[PolityState, ...]; changes: tuple[BorderChange | None, ...]
+    def at(self, t) -> PolityState; def changes_of(self, unit_or_polity) -> tuple[BorderChange, ...]
+    def replay(initial: PolityState, changes) -> BorderHistory   # 決定的
+```
+
+単位の幾何の変化は内部で `FeatureHistory[PartitionLayer]` にも記録し、P2 の `Change`（`added`・`removed`・`modified` は
+副作用で変わった単位を含む）を保つ。
+
+### 3.4 史実の年表をデータとして持つ
+
+**Cliopatria**（Seshat Global History Databank、`github.com/Seshat-Global-History-Databank/cliopatria`）を確かめた
+（2026-12-14 の main の `cliopatria.geojson.zip`、47,151,553 バイト。スクラッチに取得して読んだだけで、リポジトリには入れていない）：
+
+| 項目 | 内容 |
+|---|---|
+| ライセンス | **CC BY 4.0**（`LICENSE.md`）。帰属の表示と変更の明示が要る。本体の MIT と両立（データとして取得・キャッシュし、出所に `licence CC-BY-4.0 (attribution)` を記録） |
+| 引用 | Cioni, Reddish, Zsambok, Levine, Cook, Francois, Hoyer, Turchin (2025) *Scientific Data* 12, 247, doi:10.1038/s41597-025-04516-9。版は Zenodo 13363121 にも |
+| 形式 | GeoJSON 1 ファイル、EPSG:4326、13,246 行。列：`Name`、`FromYear`・`ToYear`（両端を含む整数の年、負は BCE）、`Type`（`POLITY` / `RELATION`）、`Area`（km²、EPSG:6933）、`Wikipedia`、`Wikidata`、`SeshatID`、`Components`・`MemberOf`（同盟や従属の関係） |
+| 作り方 | 前の時代の図を写して、記録された変化を手で直す（論文の要旨による。出典の地図帳の一覧は論文の本文、未読で**要確認**） |
+| 時間の解像度 | 一定の刻みではなく、変化のたびに行が切れる（サーサーン朝は 215–643 年に 39 行、区切りの間隔は 1–40 年） |
+| 空間の解像度 | 粗い：サーサーン朝の 592 年の外周の線分長は中央値 34 km、90% 分位 82 km（研究領域内、LAEA で実測）。メッシュ（5–25 km）より粗い |
+| 研究領域（150–750 年）の政体 | パルティア（–237）、サーサーン朝（215–643）、ローマ帝国（–394）→ 東ローマ帝国（395–632）→ ビザンツ帝国（633–）、ラーシドゥーン朝（633–665）、ウマイヤ朝（656–）、ラフム朝、ガッサーン朝、アルメニア王国（途切れあり）、カフカス・アルバニア、アディアベネ（–370）、エフタル、バラサガン、ダーブーイ朝など |
+| 重なりと隙間 | 調べた年（300、362、364、386、388、591、592、640、645、652）の `POLITY` の行どうしに 100 km² を超える重なりはない。隙間はある（海、砂漠、記録のない所）。従属国（ラフム朝）は宗主と別の多角形 |
+| 確かめたい区切り | 363 年（ヨウィアヌスの和約）は区切りにならず、ローマの研究領域内の面積は 358–366 → 367–370 の区切りで減る（割譲が 367 年に出る。意図かは**要確認**）。387 年（アルメニアの分割）は区切りがある（アルメニア王国 218,319 → 143,646 km²）。591 年（マウリキウスの和約）は 587–591 → 592–601 で東ローマの領域内の面積 161,844 → 226,211 km²。629 年（ヘラクレイオスの回復）にも区切り。サーサーン朝の最後の行は 641–643 で、ふつうの終わり（651 年、ヤズデギルド 3 世の死）より早い |
+
+他の候補：CShapes は 1886 年以降で使えない。Euratlas は世紀ごとの商用データ（ライセンス**要確認**）。historical-basemaps
+（aourednik）は GPL-3.0 と見られ（**要確認**）、本体に入れるならプラグインに隔離が要る。Barrington Atlas（地図 67、89–91）、
+Dodgeon & Lieu (1991)、Greatrex & Lieu (2002) は手で選ぶ出来事の出典として使う（データとしては取り込まない）。サーサーン朝の
+州（クスト、シャフル）の開いた幾何のデータは見つけていない（Gyselen の印章に基づく行政地理が文献の基準、**要確認**）。
+
+**変換（推奨）**：多角形を位相つきの分割に直接当てはめない（重なり・隙間・粗さを直すのは合わせ込みになる）。代わりに、
+各区切りの年に**単位ごとの帰属を多数決で決める**：
+
+```python
+# eranshahr.data.sources.cliopatria（DataSource、群 eranshahr.datasources。版は Zenodo のレコードと sha256 で固定）
+class Cliopatria(DataSource): ...   # 変数 "polities"：bbox と年の範囲で切り出した行（WKB と列）
+
+# eranshahr.data.borders
+@dataclass(frozen=True)
+class OwnershipRow:
+    unit: FeatureId; polity: FeatureId; start: float; end: float; source: Source; share: float
+
+def ownership_timeline(units: PartitionLayer, mesh: Mesh, rows, crosswalk: Mapping[str, FeatureId], *,
+                       weight: NDArray | None = None, min_share: float = 0.5,
+                       unclaimed: FeatureId) -> tuple[OwnershipRow, ...]
+    """各区切りの年に、単位の重み（既定はノードの集中質量 × 陸の割合）の min_share 以上を覆う政体を帰属にする。
+    なければ unclaimed。同率は ID の昇順。行の Name / Wikidata → 政体 ID は crosswalk（シナリオのデータ）。"""
+
+def timeline_changes(timeline, *, curated: Sequence[BorderChange] = ()) -> tuple[BorderChange, ...]
+    """隣り合う区切りの帰属の差を Transfer の BorderChange（出所 HISTORICAL:cliopatria）にし、手で選んだ出来事で
+    同じ単位・同じ期間の変化を置き換える（出所 HISTORICAL:<出典>）。"""
+```
+
+- **crosswalk**（シナリオのデータ）：`"Roman Empire"`（Q2277）・`"Eastern Roman Empire"`・`"Byzantine Empire"`（Q12544）→
+  `polity:rome`。名前が変わっても ID は 1 つ。`"Rashidun Caliphate"` → `polity:rashidun`、`"Umayyad Caliphate"` →
+  `polity:umayyad`（別の政体にするか、継承とするかはシナリオが決める）。従属国（ラフム朝、アルメニア王国）は別の政体にし、
+  `RELATION` の行と `MemberOf` から `Relation(kind="client")` を作る（宗主に数えるかはシナリオの選択、§11）。
+- **手で選んだ出来事**（`scenarios/sasanian_borders.py`、出典つき）：363 年（ニシビス、シンガラ、ティグリス以東の 5 地方の割譲：
+  Ammianus 25.7.9）、387 年ごろ（アルメニアの分割、年代は 384–387 で諸説、**要確認**）、591 年（マウリキウスの和約）、
+  628–630 年（591 年の境界の回復）、633–651 年（アラブの征服の段階、日付は**要確認**）、651 年（サーサーン朝の消滅）。
+  Cliopatria の日付の粗さ（367 年）はこれで直す。直したことは出所に残る（`because_of("jovian_treaty")` で引ける）。
+- **表現の誤差の床**：単位の解像度で多数決をとるので、史実モードでも Cliopatria の多角形とは一致しない。その差（§8 の IoU）は
+  モデルの誤差ではなく表現の誤差として報告する。
+
+### 3.5 モードと分岐
+
+| モード | 系 | 出所 |
+|---|---|---|
+| 史実 | `HistoricalBorders(changes)`：変更をその時刻に適用 | HISTORICAL |
+| モデル | `BorderModel(params)`（§4、§5） | MODEL |
+| 分岐 | `HistoricalBorders(changes, until=t_d)` + `BorderModel(params, start=t_d)` | t_d より前は HISTORICAL、後は MODEL |
+| 史実の出来事・モデルの幾何 | `HistoricalBorders(outcomes_only=True)`：戦争の勝敗と講和の日付だけを史実にし、割譲する単位はモデルが選ぶ | 勝敗は HISTORICAL、単位の選択は MODEL |
+| 介入 | `BorderIntervention(t, change)`（`engine.interventions` に足す）。`HistoricalBorders` の変更を名前で消す `suppress(names)` も | INTERVENTION |
+
+どのモードでも状態は同じ `PolityState` で、他の系はモードを知らない。
+
+## 4. 境界の動きのモデル（問い 2）
+
+### 4.1 何が動かすか
+
+| 要因 | 扱い | 理由 |
+|---|---|---|
+| 兵力 | `military_strength`（政体の系、兵 × 質）＋ 外部の兵力（`external_strength`、§4.2） | P4 で既にある |
+| 補給と距離 | 経路グラフの費用 `c_p(x)`（首都・自領の都市から）と損耗の長さ `λ_L` | Boulding (1962) の「力の距離による減衰」。経路グラフは道路・川の船・渡河・地形をすでに含む |
+| 川と山 | **重ねて数えない**：攻め手の `c_p` に渡河費用と地形の費用が入っているので、川の向こう・山の向こうでは攻め手のポテンシャルが自然に落ちる | 二重計算を避ける |
+| 要塞・城壁 | 守り手の倍率 `D_u = 1 + δ_f F_u`（`F_u`：単位内の要塞の都市（都市の性質 `fortified`）、城壁の地物との交わり） | ニシビス、ダラ、アミダは攻囲に何年も耐えた |
+| 住民の支配度 | 単位の状態 `C_u ∈ [0, 1]`（§5.2）。税の効率と離反の危険率に効く。前線の動きには既定では効かせない | 支配度のモデルは不確か。最初は切って足す |
+| 戦争の開始 | **仮定（いまの `War`）のまま**。戦争の内生的な開始は P6 の範囲外（§11） | 開始のモデルは結果より不確か |
+
+### 4.2 支配のポテンシャル
+
+政体 `p` の点 `x` での
+
+    S_p(x) = (S_p + E_p) · exp(−c_p(x) / λ_L),    Φ_p(x) = ln S_p(x)
+
+- `S_p`：前年の `military_strength`（遅れの読み）。`E_p`：外部の兵力（政体の性質 `external_strength`、既定 0。研究領域の外に
+  本体があるローマやラーシドゥーン朝のための仮定。出所 OVERRIDE）。
+- `c_p(x)`：経路グラフ上の最安の費用（m 相当）。起点は `p` が支配する単位の都市（首都は費用 0、他の都市は `c_garrison`
+  の割増）。外部の兵力は `p` が領域の境界に接する単位の境界ノードから入る（外部の政体は領域の端から来る）。
+  多始点の Dijkstra 1 回（政体ごと。§6 の費用）。
+- `λ_L`（損耗の長さ）：既定 500 km 相当（**要確認**：前近代の軍の作戦半径の目安。地域で合わせない。不確実なパラメータとして
+  `LogNormal` で引ける）。
+
+### 4.3 戦争の年ごとの進行（戦役）と講和
+
+戦争 `w = (A, B)` が続く年ごとに、**前線の単位**（相手が支配する単位と辺を共有する、自分が支配する単位）について、
+相手が奪う確率
+
+    π_{A→u} = q_u · S_A(x_u)^γ / ( S_A(x_u)^γ + (D_u · S_B(x_u))^γ ),    q_u = 1 / (1 + F_u (T_siege − 1))
+
+（Tullock の競争関数、指数 `γ`。`x_u` は単位の代表点（最大の都市、なければ重心）。`q_u` は 1 年で落ちる割合：要塞なら平均
+`T_siege` 年）。奪えば `Occupy(u, by=A)`（出所 MODEL、原因に両者の `S(x_u)`・`c`・`D_u`）。1 年に 1 側が奪える単位は
+`n_max`（既定 2）まで、`π` の大きい順。乱数は**出来事ごとの鍵つきストリーム**
+`streams.stream("system", "borders", "campaign", w.name, f"{t:g}", u)`（§6.6）で引くので、政体や戦争を足しても他の
+引きがずれない。
+
+**講和**（戦争の終わりの年、`War.end`）：`T_hold` 年（既定 2）以上占領した単位は `Transfer(kind="cession")`、それ未満は
+`Release`（返還）。史実モードで勝敗だけを史実にするとき（§3.5）は、`War.outcome`（新しい任意の欄：`"a"`・`"b"`・
+`"status_quo"`）が講和の規則を上書きする（勝者の占領は全て割譲、敗者の占領は返還）。事象 `treaty`（割譲した単位、人口、
+面積、原因に戦争・占領の事象を `caused_by`）。
+
+### 4.4 結果から幾何へ
+
+- **割譲・征服・占領は単位ごと**（§3.2）：幾何は変わらない。前線は単位の境界に沿う。
+- **前線の漂い**（選択肢、既定は切る：`drift_speed = 0`）：平時に、所有者の違う 2 単位の共有辺（吸着していない辺）の内部
+  制御点 `x_k` を、法線 `n_k`（A 側から B 側へ）の向きに
+
+      Δ_k = v_d · dt · tanh( (Φ_A(x_k) − Φ_B(x_k)) / s_d )
+
+  だけ動かす（`|Δ_k|` はさらに隣の辺までの距離の 1/4 で頭打ち）。動きは単位ごとに溜め、`|Σ Δ| ≥ d_min`（既定 2 km）で
+  1 つの `MovePoints` を出す（毎年の小さな変化でキャッシュを壊さない）。`TopologyError` なら 1 回だけ半分にして試し、
+  だめなら捨てる（決定的）。3 単位以上が会う頂点は動かさない（単位が他の単位を食わない）。制御点の間隔は `resample_edge`
+  （§2.3）で保つ。
+- **自然境界への吸着**：吸着した辺（`snapped`）は動かない。漂う辺がタグ（`"river"`、山稜）の鎖に長さの 8 割以上で
+  `d_snap` 以内に来たら `SnapEdge`（出所 MODEL、detail `"river frontier"`）。ユーフラテスやティグリスが前線になる過程を
+  表す（史実の 299–363 年のティグリス以東は川を越えた例：吸着は既定で切る選択肢にもする）。
+- **単位の分割**（`SplitUnit`）は、講和が単位の一部だけを渡す史実の出来事（手で選んだ出来事）のためだけに使う。
+  モデルは単位を分割しない（単位の解像度がモデルの解像度）。
+
+### 4.5 時間の刻み
+
+| 過程 | 刻み | 理由 |
+|---|---|---|
+| 戦役（占領） | 1 年（戦争の続く年） | 戦役の季節 |
+| 講和（割譲・返還） | 戦争の終わりの年 | 史実の和約の時点 |
+| 漂い | 1 年、閾値 `d_min` を超えたら適用 | キャッシュの無効化を減らす |
+| 支配度・離反（§5） | 1 年 | |
+| 帰属の表（出力） | 1 年（変化が無ければ同じ行） | P5 のアンサンブルで集計できるように |
+
+境界の系は年の**最初**に走る（前年の兵力を遅れで読み、その年の変更を適用する。他の系はその年の境界を見る）。
+`before=("production", "polity", "war", "demography", "migration", "trade")`。
+
+### 4.6 パラメータ（既定値は目安。地域で合わせない）
+
+| 名前 | 既定 | 意味 | 出典・注 |
+|---|---|---|---|
+| `lambda_logistics` | 5e5 | 損耗の長さ（経路の費用、m 相当） | 目安、**要確認** |
+| `gamma` | 1.0 | 競争関数の指数（1 で兵力の比に比例する勝率） | Tullock (1980)。1 は中立の選択 |
+| `siege_years` | 3.0 | 要塞の単位が落ちるまでの平均の年数 | ニシビスの 3 度の攻囲（338、346、350）から目安、**要確認** |
+| `fort_defence` | 1.0 | 要塞の守りの倍率の増分 `δ_f` | 目安 |
+| `max_occupations` | 2 | 1 側が 1 年に奪う単位の数の上限 | 目安 |
+| `hold_years` | 2.0 | 講和で割譲になる占領の年数 | 目安 |
+| `garrison_cost` | 0 | 首都以外の都市から出る補給の割増 | |
+| `drift_speed` | 0 | 漂いの速さ（m/年。0 で切る） | |
+| `drift_scale` | 1.0 | `s_d` | |
+| `drift_min_step` | 2,000 | 適用する最小の動き（m） | |
+
+すべて `Param`（`Uncertain` 可）で、ストリーム `("param", "borders.<欄>")` から引く（P4 の仕組み）。
+
+### 4.7 因果ログ
+
+事象 `occupation`・`treaty`・`cession`・`border_drift`・`snap`・`polity_founded`・`polity_ended`・`secession`。原因は
+両側の兵力・外部の兵力（出所つき）、`c_p(x_u)`、`D_u`、引いた乱数の値（再現の確認用）、戦争の仮定（`War` の出所 OVERRIDE、
+史実の結果なら HISTORICAL）。`caused_by` は占領 → 講和 → 割譲 → その年の移住・飢饉、とつながる。
+
+## 5. 政体の生成と消滅（問い 3）
+
+### 5.1 ID と名前
+
+- 政体の ID は安定：作者の ID（`polity:sasanian`）か、モデルが作る政体は `derived_id((親,), "secede", salt=単位の ID の
+  並びの ID)`（`features.ids` の規則。名前空間 `polity`）。消滅した ID は再利用しない（`PolityRecord.ended`）。
+- 名前は基盤の外（ラベル表）。Cliopatria の名前の変化（ローマ → 東ローマ → ビザンツ）は crosswalk で 1 つの ID にまとめる。
+- 領域の外にだけいる政体（633 年より前のラーシドゥーン朝）は単位を持たない `PolityRecord(external=True)` として、
+  史実の変更か外部の兵力で領域に入る。
+
+### 5.2 規則
+
+| 出来事 | 条件（モデル） | 操作 |
+|---|---|---|
+| 消滅 | 単位を 1 つも支配せず、占領もしていない（領域の外にしか残らない場合を含む） | `EndPolity(reason="no units")`、事象 `polity_ended` |
+| 征服による併合 | 上の消滅の原因が占領・割譲の連鎖（最後の単位を奪った政体を `caused_by` に） | `Transfer(kind="conquest")` と `EndPolity` |
+| 合意による併合 | シナリオの出来事だけ（婚姻・継承の合同） | `Transfer(kind="union")` と `EndPolity` |
+| 分裂（離反） | 支配度 `C_u` が `C_crit` 未満の、連結な単位群（主権者の首都を含まない）について、年の危険率 `h = h_0 · exp(β (C_crit − C̄))`。**既定は切る**（`h_0 = 0`） | `FoundPolity`（性質は親を写す）＋ `Transfer(kind="secession")` |
+| 継承の分裂 | シナリオの出来事だけ（例：590 年のバフラーム・チョービーン） | 同上、出所 HISTORICAL か OVERRIDE |
+
+支配度（P6e、選択肢）：`dC_u/dt = (C*_u − C_u)/τ_C`、
+`C*_u = σ( Φ_owner(x_u) − max_{q≠owner} Φ_q(x_u) − k_f f_u − k_w w_u )`（`f_u`：飢饉の不足、`w_u`：戦争の圧力、`σ`：ロジスティック）。
+税の効率 `e_i` に `C_u` を掛ける（P4 の `collection_slope` と並べる。P4.2 で P6 に回した「遠さ」と「支配の度合い」の項）。
+
+### 5.3 サーサーン朝の消滅の検査
+
+史実モードでは 651 年の手で選んだ出来事（`EndPolity`、出所 HISTORICAL）。Cliopatria だけなら 643 年の後に単位が無くなり、
+規則で 644 年に終わる（差を表に出す）。メルヴは研究領域の外なので、「領域内の最後の単位を失った」と「国家の終わり」は
+別の日付になりうる（§11）。
+
+## 6. 既存の系との結合（問い 4）
+
+### 6.1 境界は状態に置く（エンジンの変更）
+
+- 状態変数 `POLITY_STATE = "polity_state"`（`PolityState`、書き手は境界の系）。初期値はシナリオの `features`（単位の層）と
+  新しいフック `Scenario.polities(units, p) -> PolityState`。`World.features["polities"]` は初期の単位として残す。
+- `systems.common.membership(ctx)` は `POLITY_STATE` があればそこから政体の所属を、無ければいまの面＝政体を返す（後方互換）。
+  返す型は今の `Membership` と同じ口（`ids`・`shares`・`main`・`totals`・`nodes_of`・`node_property`）の Protocol にする。
+- 作用：`Effect.feature_inputs: tuple[str, ...] | None`（既定 `None`＝全ての地物を読む＝いまの保守的な振る舞い）。
+  `roads`・`rivers`・`irrigation` は `()` を宣言する（政体を読まない）。エンジンは、境界の状態が変わったとき、
+  `"polities"` を宣言した作用があるときだけ作用を適用し直す。いまの作用はどれも政体を読まないので、**境界が動いても経路グラフは
+  作り直さない**。
+- 出力：表 `borders`（`t`、`unit`、`owner`、`controller`。`TableSpec(("t", "unit"))`）を毎年、変化の版は `borders.parquet`
+  （時刻、単位、WKB、出所）に。P5 のアンサンブルで単位ごとの帰属の確率（`P(owner(u) = p, t)`）を集計できる。
+
+### 6.2 所属の計算と費用
+
+    U = UnitShares(units, mesh)            # (U, N)：単位ごとのノードの割合。切断積分、開始時に 1 回
+    O = ownership_matrix(state)            # (P, U)：0/1（controller。主権者の集計も別に）
+    shares_polity = O @ U                  # (P, N)
+
+| 変化 | 計算 | 見積もり |
+|---|---|---|
+| 開始 | `cut_matrix(mesh, 単位)` | 0.1–0.5 s（3 面で 0.096 s 実測。単位 100–300 面は**要測定**。P2 の目安は 5 万三角形・50 面で 0.16 s） |
+| 割譲・占領（帰属だけ） | `O @ U`（疎） | ミリ秒（要測定） |
+| 漂い（幾何） | 変わった 2 単位の行を差分で：`w_u' = w_u + cut(新 \ 旧) − cut(旧 \ 新)`（帯は共有辺の旧と新の折れ線の間の多角形） | 帯の三角形だけ（20 km の動きで 61 三角形、57 ノード：実測）。1 ms 程度 |
+| 丸めの累積 | 増分 `K` 回（既定 64）ごとか、列和と集中質量の差が相対 1e-10 を超えたら全面を切り直す | |
+
+`UnitShares.updated(new_units, changed: Mapping[FeatureId, (old_poly, new_poly)]) -> UnitShares`。`main` は密な行列を作らず
+（単位 300 × 17,886 = 43 MB になる）、疎行列の列ごとの argmax で求める。
+
+### 6.3 キャッシュの無効化（`systems.common.cached` は物の同一性に結ぶ）
+
+| キャッシュ | いまの鍵・依存 | P6 |
+|---|---|---|
+| 所属 | `cached(layer, ("membership",), deps=(mesh,))` | `cached(state, ("membership",), deps=(mesh,))`。前の版の `UnitShares` から増分で作る（`PolityState` に前の版への弱参照ではなく、境界の系が `UnitShares` を持ち回る） |
+| 都市の政体（交易） | `cached(cities, ("primary_face",), deps=(layer,))` | 単位に対して `primary_face` を 1 回（単位の幾何が変わったときだけ）、政体は `owner[unit]` で引く |
+| 戦争の圧力 | `cached(layer, ("war", sides, width), deps=(mesh,))` | `cached(state, ("war", sides, width), deps=(mesh,))`。前線の辺 `frontier_edges(state, a, b)` から `distance_to_edges`（17,886 点、ミリ秒〜数十ミリ秒、要測定） |
+| 生産の土地の潜在生産（`tech`） | 入力の SHA-1 にノードの `tech` を含む | `tech` が政体で違うときだけ、境界の変化で作り直しになる。サーサーン朝・ローマは同じ `tech = 1`、砂漠は 0.8 なので、砂漠の単位の帰属が変わると作り直し（費用は**要測定**）。推奨：`tech` は政体の性質のまま、作り直しは変化のあった年だけ（毎年の漂いでは `tech` の差が無い限り起きない） |
+| 補給の費用 `c_p` | 新規 | `cached(graph, ("supply", p), deps=(state,))`：政体ごとの多始点 Dijkstra。経路グラフ 1 つと政体の版ごと。打ち切り（`3 λ_L`）。移住の LRU と同じ大きさの見積もりで、政体 5 つなら 1 回 0.1–1 s（**要測定**）。版が変わったときだけ |
+
+### 6.4 税と兵
+
+- 政体の系は `O @ U` の所属で集計する（式は P4 のまま）。占領された単位の余剰は `controller` へ、効率 `e_occ`（既定 0.5）で。
+- 外部の兵力 `E_p` は戦役の計算にだけ使い、表 `polity` には別の列（`external_strength`）で出す。
+
+### 6.5 戦争・移住・交易
+
+- **戦争の系**：`War` は仮定のまま。`war_pressure` は政体の前線（`frontier_edges`）から。占領された単位は戦争の間は前線が
+  動くので、圧力も年ごとに動く。
+- **移住**：戦争の圧力による避難は既にある。割譲のときの退去は選択肢 `cession_flight`（既定 0：割譲された単位の人口の割合を、
+  元の主権者の単位へ、移住の行き先の重みで動かす。保存則つき）。史実の例（363 年のニシビスの住民のアミダへの移住、
+  Ammianus 25.9、**要確認**）は手で選んだ `StateIntervention` として書く。
+- **交易**：境界の摩擦は経路グラフに入れず、交易の系で経路ごとに足す：`c'_ab = c_ab + n_ab · c_border`（`n_ab`：最安経路の
+  弧のうち、両端の主たる支配者が違う弧の数。`c_border` 既定 0 = 切る、目安 1e5 m 相当で**要確認**）、交戦中の 2 政体の間は
+  `× (1 − closure)`。経路は経路グラフごとにキャッシュ済みなので、境界の変化では `n_ab` を数え直すだけ。関税の収入は
+  いまの `trade_tax_rate` のまま。
+
+### 6.6 乱数
+
+境界の系は、出来事ごとに `RngStreams` から鍵つきのストリームを作る（§4.3）。いまの `SystemContext` は系の 1 本の生成器
+（`ctx.rng`）しか渡さないので、`ctx.substream(*key) -> Generator`（`RngStreams(seed).stream("system", name, *key)`）を足す。
+こうすると、戦争・政体・単位を足しても他の引きがずれず、P5 の共通乱数の対で反実仮想の差がきれいに出る。
+
+## 7. 市域を人口密度の等値線から当てはめ直す（問い 5、選択肢）
+
+- **いまのメッシュでは意味がない**：サーサーン朝のメッシュは 5–25 km、市域は `r = sqrt(P/(π ρ))`（`ρ = 15,000 人/km²`）で
+  首都 30 万人でも 2.5 km。都市の人は市域の 1–2 ノードに住む（P4.2）ので、P1 の密度の等値線は市域ではなくメッシュの形を描く。
+- **P6 の推奨（P6g）**：人口から半径を決め直す規則（P4 の市域の規則を、交易の都市の質量 `M_c` かノードの都市人口で）を
+  `every` 年ごと（既定 25）に、変化が 20% を超えた都市だけに適用する。重なれば P4 と同じく最も近い都市までの距離の 0.45 倍に
+  縮める。`AreaLayer.replace` で、出所 MODEL、事象 `city_extent`。キャッシュ（`city_extents`、`supply`）は都市の層の
+  同一性で無効になる。
+- **等値線の方法（契約だけ、メッシュが市域を解像するときの選択肢）**：密度 `ρ = P/m` の P1 場で、閾値
+  `ρ_c = max(ρ_abs, f · ρ_peak)` の等値線を三角形ごとに厳密に切り（P1 は三角形の中で線形）、都市の代表点を含む連結成分の
+  外周を等弧長の K 点にとって閉じた Catmull–Rom にする（制御点を通るので等値線上に乗る）。重なり・最小面積は上と同じ。
+  P2c の書きにくさ 8（「場から領域を作る補助」）をこの機会にコアの `mesh.fields.isoline_region(field, level, seed_point)` に
+  する。
+- 境界（§3–§6）とは独立なので、P6 の最後か、全球化の後に回してよい。
+
+## 8. 検証の計画（問い 6）
+
+### 8.1 指標（すべてメッシュのノードの質量で重みづけ、研究領域の中で）
+
+- 政体ごとの面積 `A_p(t)` と人口 `P_p(t)`（所属 × 人口）。
+- 史実との一致：`IoU_p(t) = Σ_i m_i min(s_pi, h_pi) / Σ_i m_i max(s_pi, h_pi)`（`s`：モデルの所属、`h`：史実の多角形の
+  切断積分の割合）。全政体の面積加重平均も。
+- 出来事の時刻の差：名前つきの単位群（「ティグリス以東」「ペルサルメニア」「ダラ」）の帰属が変わった年の、史実との差。
+- 消滅の時刻（サーサーン朝）。
+
+### 8.2 段階
+
+1. **史実モードの再現**（P6c の完了条件）：`HistoricalBorders` の再生で、各区切りの年の単位の帰属が年表と一致する（厳密）。
+   Cliopatria の多角形との IoU は**表現の誤差の床**として記録する（目安：主要な政体で 0.9 以上を期待するが、目標にして単位を
+   調整はしない）。決定性：同じ入力で同じ版の列。
+2. **モデルモード（史実の戦争の日付）**：300 年から、戦争は `WARS`（＋アラブの征服を外部の政体の戦争として）、結果はモデル。
+   16 メンバーのアンサンブルで指標の分位点を出し、史実の線を重ねる。合わせ込みはしない（§4.6 の既定値のまま）。
+3. **勝敗だけ史実**：割譲する単位の選び方（§4.3）だけを試す。363 年・591 年の割譲の単位が史実とどれだけ重なるか。
+4. **反実仮想**（P5 の対の比較、共通乱数）：
+   - 「ユリアヌスが 363 年に勝つ」：`War("Shapur II's war", outcome="a")`（ローマの勝ち）を介入にし、363 年の手で選んだ
+     割譲を `suppress`。ティグリス以東とニシビスがローマに残り、その後の前線・戦争の圧力・税と兵・移住が分かれる。
+   - 「アラブの征服がない」：633 年以降のラーシドゥーン朝の変更を `suppress` し、外部の兵力を 0 にする。サーサーン朝が 700 年まで
+     残り、人口・交易・飢饉が分かれる。
+   - どちらも、分かれた後の政体ごとの面積・人口の差の分位点と `P(<0)`、単位ごとの帰属の確率の地図、`attribution` で
+     割譲・征服の事象の因果の連鎖に介入が含まれる割合。
+
+### 8.3 見せるもの
+
+`scripts/p6_run.py`：史実モード・モデルモード・反実仮想 2 つ。図は政体ごとの面積と人口の時系列（史実の線と扇形）、
+年ごとの帰属の地図（300、363、387、591、640、651、700）、単位ごとの帰属の確率の地図、IoU の時系列。
+
+## 9. テストの計画
+
+| 確かめること | テスト |
+|---|---|
+| chart：恒等 chart は今の編集とビット単位で同じ | `tests/space/test_chart.py`：hypothesis で `displaced` の結果と `move_control_point` の結果の制御点が一致、往復 `from_plane(to_plane(x)) == x`。合成の chart（回転と平行移動の chart）で操作しても、戻した結果が恒等 chart の結果と丸め誤差で一致（chart に依らない） |
+| 操作と再生 | `tests/state/test_borders.py`：`apply_change` は純粋（元は不変）、失敗は全体を取り消す、`replay` は決定的で版の列が一致、`changes_of` |
+| 位相 | 漂いの hypothesis：ランダムな動きで常に有効か `TopologyError`、成功時は全単位の面積の和と全積分が不変（P2 の性質を単位の層で） |
+| 所属の増分 | 増分の `UnitShares` と全面の切断積分が相対 1e-12 で一致（漂い 100 回）、列和 = 1、`K` 回ごとの切り直し |
+| 帰属の付け替え | 割譲は幾何を変えず、政体の人口の和は不変、割譲された単位の人口が移る |
+| 境界の系 | 兵力の比と補給の費用に単調（強い側・近い側が奪いやすい）、要塞が占領を遅らせる（期待値 `T_siege` 年）、`hold_years` の規則、講和の事象と原因、川を越えると攻め手のポテンシャルが落ちる（渡河費用を通して） |
+| 生成と消滅 | 最後の単位を失うと `polity_ended`（`caused_by` に占領）、ID は再利用しない、離反の ID は単位の並びに依らない、危険率 0 なら離反しない |
+| 乱数 | 政体・戦争を足しても他の出来事の引きが変わらない（`substream`）、同じシードで同じ結果 |
+| キャッシュ | 境界の版が変わると所属・戦争の圧力・都市の政体が作り直され、変わらなければ再利用（`test_cache_identity` の形）。境界の変化で経路グラフを作り直さない（`graph_builds` が増えない）。`feature_inputs=("polities",)` の作用があれば作り直す |
+| 後方互換 | `POLITY_STATE` の無いシナリオ（P4・P5 の全テスト）の出力がバイト単位で変わらない |
+| 史実の年表 | 合成の GeoJSON（重なり・隙間・名前の変化を含む）で `ownership_timeline` の多数決・同率・`unclaimed`・crosswalk、手で選んだ出来事の置き換え。Cliopatria の取得は `-m data` |
+| 交易・移住 | 境界の摩擦で流れが減る（`c_border` に単調）、`cession_flight` の保存則 |
+| 実データ（`-m data`） | 史実モードで 363・387・591・651 年の帰属、200–700 年が走る、境界の系の追加の時間が基準の実行の 10% 以内（目安） |
+
+## 10. 段階的な実装計画
+
+| 段階 | 内容 | 完了条件 | 見積もり |
+|---|---|---|---|
+| **P6a** chart と操作 | `space.chart`（`Chart`、`IdentityChart`、`ChartAtlas`）、`features.border_ops`、`state.borders`（`PolityState`、操作、`BorderChange`、`apply_change`、`BorderHistory`） | §9 の chart・操作・再生・位相のテスト | 4–5 人日 |
+| **P6b** 単位と帰属、エンジン | 単位の生成（下記）、`UnitShares`（増分つき）、所属の Protocol と `membership` の切り替え、`POLITY_STATE`、`Effect.feature_inputs`、`ctx.substream`、表 `borders`、各系のキャッシュの付け替え | 後方互換、所属の増分、キャッシュ、経路グラフを作り直さない | 6–8 人日 |
+| **P6c** 史実の年表 | `data.sources.cliopatria`（版と sha256 の固定、ライセンスの記録）、`data.borders`、crosswalk と手で選んだ出来事（`scenarios/sasanian_borders.py`）、`HistoricalBorders`、`BorderIntervention`、IoU などの指標 | 史実モードの再現（§8.2-1） | 5–6 人日 |
+| **P6d** 境界のモデル | 支配のポテンシャル、戦役と講和、漂い（選択肢）、吸着、外部の兵力、事象と因果ログ | §9 の境界の系のテスト、モデルモードのアンサンブル（§8.2-2、3） | 7–9 人日 |
+| **P6e** 生成と消滅 | 消滅・征服・合意の併合、支配度と離反（既定は切る）、関係（従属） | §9 の生成と消滅のテスト、サーサーン朝の消滅 | 4–5 人日 |
+| **P6f** 反実仮想のデモ | 2 つの反実仮想、`scripts/p6_run.py`、図、`docs/p6-borders.md` を結果で更新、`plan.md` | §8.2-4 | 3–4 人日 |
+| **P6g**（任意）市域 | 人口から半径の規則、等値線の領域の補助（契約とテスト） | §7 | 2–3 人日 |
+
+合計 約 31–40 人日（P6g を除けば 29–37）。
+
+**単位の生成（P6b）**：推奨の既定は**地域に依らない生成器**：集落（都市の一覧と Pleiades の集落、間隔 `≥ d_seed`）を種にした
+経路グラフ上の費用のボロノイ（多始点 Dijkstra の最寄りの種）。境界は異なる種のノードを結ぶメッシュの辺の双対（三角形の
+中点を結ぶ折れ線）を Douglas–Peucker で間引いて Catmull–Rom にする（位相が壊れれば `Polyline`）。渡河費用と山の費用があるので、
+境界は大河と稜線に寄る（自然な前線）。海と大きな湖は陸の割合 < 0.5 の連結成分ごとに 1 単位。シナリオは手で選んだ州の分割で
+差し替えられる（ローマのオスロエネ・メソポタミア州、サーサーン朝のクスト、アルメニアの地方など。出典つき）。
+
+## 11. 所有者の決定（2026-12-14）
+
+§11 の 12 点はすべて推奨どおりとする（所有者の承認）。以下は承認時点の論点の一覧（記録として残す）。
+
+
+1. **2 層（単位と帰属）にするか**（§3.2）。推奨は 2 層。面＝政体のまま幾何を動かす案は、割譲ごとに分割・併合と全面の切断積分が要る。
+2. **単位の既定の出どころ**（§10）：地域に依らない費用のボロノイ（推奨）か、手で選んだ歴史的な州か。粒度（100–300 単位、
+   `d_seed` 50–100 km）も。
+3. **史実の既定の出典を Cliopatria にするか**（§3.4）：CC BY 4.0 の帰属表示を受け入れるか。日付の手直し（363 年、651 年）を
+   手で選んだ出来事で上書きする方針でよいか。従属国（ラフム朝、アルメニア王国）を別の政体にするか、宗主に数えるか。
+4. **外部の兵力**（§4.2）：研究領域の外に本体がある政体（ローマ、ラーシドゥーン朝）の兵力を外生の仮定（性質 `external_strength`、
+   出所 OVERRIDE）で与えるか、領域の中の余剰だけで数えるか（後者ではローマがいつも弱すぎる見込み）。全球化までのつなぎ。
+5. **前線の漂いを既定で切るか**（§4.4）：前近代の前線は帯で、和約の間の動きは小さいので、既定は切る（割譲は単位ごと）を推奨。
+6. **戦争の開始をモデルにするか**：推奨は P6 では仮定（`War`）のまま、結果だけモデル。
+7. **支配度と離反**（§5.2）：P6e に入れて既定で切るか、P6 から外すか。
+8. **境界を状態に置き、`Effect.feature_inputs` を足すエンジンの変更**（§6.1）でよいか（`World` は静的なまま）。
+9. **国家の終わりの定義**（§5.3）：領域内の最後の単位を失った時か、史実の終わり（651 年、領域外のメルヴ）か。
+10. **市域**（§7）：P6 では人口から半径の規則だけにし、等値線は細かいメッシュか全球化の後に回すか。
+11. **辺の home chart**（§2.4）：全球化で辺ごとに chart を固定する案でよいか（P6 では余地を残すだけ）。
+12. **`ctx.substream`**（§6.6）：系の乱数を出来事ごとの鍵つきストリームに広げるエンジンの変更でよいか。
