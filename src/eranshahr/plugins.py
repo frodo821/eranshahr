@@ -90,6 +90,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "river": "eranshahr.features.base:river_kind",
     },
     SYSTEMS: {
+        "borders": "eranshahr.systems.borders:BorderSystem",
         "demography": "eranshahr.systems.demography:DemographySystem",
         "diffusion": "eranshahr.systems.movement:Diffusion",
         "local_exchange": "eranshahr.systems.movement:LocalExchange",

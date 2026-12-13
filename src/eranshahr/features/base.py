@@ -422,7 +422,10 @@ class EffectContext:
       overrides of the effect's *ancestors* in the ordering graph
       (:func:`effect_order_graph`), and nothing else;
     - ``rng``: the run's random streams, if the effect needs randomness (draw from
-      ``rng.stream("effect", effect.name, ...)`` so other consumers are unaffected).
+      ``rng.stream("effect", effect.name, ...)`` so other consumers are unaffected);
+    - ``polity_state``: the run's current ``state.borders.PolityState`` (units and their
+      ownership, P6), or ``None``. Effects that read it declare ``"polities"`` in
+      :attr:`Effect.feature_inputs`.
     """
 
     t: float
@@ -430,6 +433,7 @@ class EffectContext:
     features: Mapping[str, FeatureLayer]
     layers: LayerSet = field(default_factory=LayerSet)
     rng: RngStreams | None = None
+    polity_state: Any = None
 
 
 class EffectOrderError(ValueError):
@@ -478,6 +482,12 @@ class Effect:
     """Layers the :meth:`routing` hook reads at ``ctx.t`` (beyond the terrain cost): the
     simulation watches them and rebuilds the routing graph when they change enough
     (:class:`~eranshahr.engine.simulation.Simulation`, ``graph_change``)."""
+    feature_inputs: tuple[str, ...] | None = None
+    """Feature layers the hooks read from ``ctx.features`` (P6). ``None`` (the default)
+    means "possibly any": the simulation re-applies the effect whenever the borders
+    change (``ctx.polity_state``, the feature ``"polities"``). An effect that declares
+    the names it reads (``("roads",)``) is re-applied for border changes only if it
+    names ``"polities"``, so moving a border does not rebuild the routing graph."""
 
     def overrides(self, ctx: EffectContext) -> Mapping[str, Sequence[Override]]:
         """Overrides to stack on named layers, e.g. ``{"water": [Override(...)]}``.

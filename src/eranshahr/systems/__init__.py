@@ -11,11 +11,13 @@ plugin name               class                                                 
 ``trade``                 :class:`~.trade.TradeSystem`                          5
 ``polity``                :class:`~.polity.PolitySystem`                        1
 ``war``                   :class:`~.polity.WarSystem` (war hooks)               1
+``borders``               :class:`~.borders.BorderSystem` (border state, P6)    1
 ========================  ====================================================  =========
 
 The equations and defaults are in each module's docstring and ``docs/p4-engine.md``.
 """
 
+from eranshahr.systems.borders import BorderParams, BorderSystem
 from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
 from eranshahr.systems.movement import (
     Diffusion,
@@ -30,6 +32,8 @@ from eranshahr.systems.production import ProductionParams, ProductionSystem
 from eranshahr.systems.trade import TradeParams, TradeSystem
 
 __all__ = [
+    "BorderParams",
+    "BorderSystem",
     "DemographyParams",
     "DemographySystem",
     "Diffusion",

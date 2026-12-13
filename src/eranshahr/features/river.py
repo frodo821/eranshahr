@@ -1034,6 +1034,7 @@ class RiverEffect(Effect):
         if not isinstance(roads, str) or not roads:
             raise ValueError(f"roads must be an effect name, got {roads!r}")
         self.layer = layer
+        self.feature_inputs = (layer,)
         self.roads = roads
         self.access_spacing = access_spacing
         self.boats = boats or Boats()

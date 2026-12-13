@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from eranshahr.core.provenance import Provenance, Source, SourceKind
+from eranshahr.engine.simulation import POLITIES_FEATURE as POLITIES
 from eranshahr.engine.simulation import RunInfo, Simulation
 from eranshahr.engine.system import Update
 from eranshahr.features.base import FeatureLayer
@@ -22,6 +24,7 @@ from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import POPULATION_DENSITY
 from eranshahr.mesh.spec import Mesh
 from eranshahr.scenario.dsl import Scenario
+from eranshahr.state.borders import POLITY_STATE
 from eranshahr.state.variables import NodalProvenance
 from eranshahr.state.world import World
 
@@ -67,13 +70,21 @@ def simulation(
         projection=projection,
         data=data or {},
     )
+    initial = dict(scenario.initial(r.layers, world, r.params, t0))
+    borders = scenario.polities(r.features.get(POLITIES), r.params)
+    if borders is not None:
+        if POLITY_STATE in initial:
+            raise ValueError(f"the scenario sets {POLITY_STATE!r} twice (initial and polities)")
+        initial[POLITY_STATE] = Update(
+            borders, Provenance.of(Source(SourceKind.OVERRIDE, r.scenario, "initial borders"))
+        )
     return Simulation(
         world,
         scenario.systems(r.params),
         t0=t0,
         t1=t1,
         seed=seed,
-        initial=scenario.initial(r.layers, world, r.params, t0),
+        initial=initial,
         interventions=scenario.interventions(r.params),
         params=r.params,
         snapshot_times=snapshot_times,

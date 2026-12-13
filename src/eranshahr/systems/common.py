@@ -10,7 +10,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from eranshahr.engine.system import SystemContext
-from eranshahr.state.polity import Membership
+from eranshahr.state.borders import POLITY_STATE, UNOWNED, GroupedMembership, PolityState
+from eranshahr.state.polity import Membership, PolityMembership, UnitShares
 
 __all__ = [
     "CARRYING_CAPACITY",
@@ -25,6 +26,7 @@ __all__ = [
     "LIVELIHOODS",
     "MILITARY_STRENGTH",
     "POLITIES",
+    "POLITY_STATE",
     "POPULATION",
     "SURPLUS",
     "TRADE_INCOME",
@@ -33,7 +35,10 @@ __all__ = [
     "Pin",
     "cached",
     "membership",
+    "polity_state",
     "regions",
+    "seed_unit_shares",
+    "unit_shares",
 ]
 
 POPULATION: Final = "population"
@@ -90,6 +95,26 @@ class _Store(dict[Hashable, "_Entry"]):
 
 _caches: weakref.WeakKeyDictionary[Any, _Store] = weakref.WeakKeyDictionary()
 
+CACHE_ATTRIBUTE: Final = "_cached_store"
+"""Attribute holding the entries of an owner whose class sets ``CACHE_ON_SELF = True``."""
+
+
+def _store_of(owner: Any) -> _Store:
+    """The owner's entries. Kept in a global weak-keyed table, except for owners whose
+    class sets ``CACHE_ON_SELF`` (P6: border states, units layers): their entries live
+    on the owner itself, because the cached values refer back to the owner (a
+    membership to its state, unit shares to their layer). In the weak-keyed table such a
+    value would keep its key alive forever; on the owner it is an ordinary cycle that the
+    garbage collector frees with the owner. Such classes leave the attribute out when
+    pickled."""
+    if getattr(type(owner), "CACHE_ON_SELF", False):
+        store: _Store | None = owner.__dict__.get(CACHE_ATTRIBUTE)
+        if store is None:
+            store = _Store()
+            object.__setattr__(owner, CACHE_ATTRIBUTE, store)
+        return store
+    return _caches.setdefault(owner, _Store())
+
 
 class Pin:
     """A reference to an object that is valid only while that very object lives: a weak
@@ -138,7 +163,7 @@ def cached(
     member's world on the same mesh) and the cache would hand out another object's
     result. An entry is dropped when a weakly pinned dependency dies. Values equal by
     ``key`` but made for different dependencies are kept side by side."""
-    store = _caches.setdefault(owner, _Store())
+    store = _store_of(owner)
     full = (key, tuple(id(d) for d in deps))
     entry = store.get(full)
     if entry is not None and all(pin.holds(d) for pin, d in zip(entry.pins, deps, strict=True)):
@@ -157,8 +182,53 @@ def cached(
     return fresh.value
 
 
-def membership(ctx: SystemContext, layer: str = POLITIES) -> Membership | None:
-    """The node shares of the polity layer ``layer`` (``None`` if the world has none)."""
+def polity_state(ctx: SystemContext) -> PolityState | None:
+    """The run's border state (``state.borders.POLITY_STATE``) if there is one and the
+    system declared it (``optional``); else ``None``."""
+    if POLITY_STATE in ctx.state:
+        out: PolityState = ctx.state[POLITY_STATE]
+        return out
+    return None
+
+
+def unit_shares(units: Any, mesh: Any) -> UnitShares:
+    """The node shares of the units layer ``units`` on ``mesh``, cached on the layer
+    (identity-pinned to the mesh): cut once per units layer, or seeded incrementally by
+    :func:`seed_unit_shares`."""
+    out: UnitShares = cached(
+        units, ("unit_shares",), lambda: UnitShares.of(units, mesh), deps=(mesh,)
+    )
+    return out
+
+
+def seed_unit_shares(shares: UnitShares) -> UnitShares:
+    """Register ``shares`` (e.g. ``old.updated(new_units)``) as the shares of its layer, so
+    :func:`unit_shares` returns it instead of cutting afresh (a border system calls this
+    after a geometry change). An existing entry for that layer wins."""
+    out: UnitShares = cached(shares.layer, ("unit_shares",), lambda: shares, deps=(shares.mesh,))
+    return out
+
+
+def membership(ctx: SystemContext, layer: str = POLITIES) -> PolityMembership | None:
+    """The polities' node shares: with a border state (:func:`polity_state`), the
+    polities of that state (``GroupedMembership``, cached on the state object; ``layer``
+    must be the name of the layer the state replaces, ``PolityState.layer``, else
+    ``ValueError``); otherwise the faces of the feature layer ``layer`` (``None`` if the
+    world has none)."""
+    state = polity_state(ctx)
+    if state is not None:
+        if layer != state.layer:
+            raise ValueError(
+                f"polities of layer {layer!r} asked for, but the run's border state replaces "
+                f"{state.layer!r}: configure the system with {state.layer!r}"
+            )
+        grouped: GroupedMembership = cached(
+            state,
+            ("membership",),
+            lambda: GroupedMembership(state, unit_shares(state.units, ctx.mesh)),
+            deps=(ctx.mesh,),
+        )
+        return grouped
     feature = ctx.world.features.get(layer)
     if feature is None:
         return None
@@ -170,8 +240,14 @@ def membership(ctx: SystemContext, layer: str = POLITIES) -> Membership | None:
 
 def regions(ctx: SystemContext, layer: str = POLITIES) -> list[tuple[str, NDArray[np.intp]]]:
     """``(region id, nodes)`` for reporting: each polity's main nodes, or the whole
-    domain as ``"domain"`` without a polity layer."""
+    domain as ``"domain"`` without a polity layer. With a border state, the nodes mostly
+    in units of no polity are a last region ``"polity:none"`` (``UNOWNED``)."""
     m = membership(ctx, layer)
     if m is None:
         return [("domain", np.arange(ctx.mesh.n_nodes, dtype=np.intp))]
-    return [(str(f), m.nodes_of(f)) for f in m.ids]
+    out = [(str(f), m.nodes_of(f)) for f in m.ids]
+    if isinstance(m, GroupedMembership):
+        rest = m.unowned_nodes()
+        if len(rest):
+            out.append((str(UNOWNED), rest))
+    return out

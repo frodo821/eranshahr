@@ -124,6 +124,8 @@ class SystemContext:
     :class:`~eranshahr.engine.events.EventRecorder` for this system and time),
     ``params`` (the scenario's realised parameters) and :meth:`record` for output tables.
     :meth:`sample` reads a layer at the mesh nodes (cached for the instant).
+    :meth:`substream` gives a fresh generator per event key (P6), so that a system's draws
+    for one event do not depend on how many other events it drew for before.
     """
 
     def __init__(
@@ -141,6 +143,8 @@ class SystemContext:
         params: Mapping[str, float],
         record: Callable[[str, Mapping[str, Any]], None],
         sample: Callable[[str, float], Sample],
+        streams: RngStreams | None = None,
+        system: str = "",
     ) -> None:
         self.t = t
         self.dt = dt
@@ -154,10 +158,24 @@ class SystemContext:
         self.params = params
         self._record = record
         self._sample = sample
+        self._streams = streams
+        self._system = system
 
     @property
     def graph(self) -> RoutingGraph:
         return self._graph()
+
+    def substream(self, *key: object) -> np.random.Generator:
+        """A fresh generator for the event ``key`` of this system:
+        ``RngStreams(seed).stream("system", <system>, *map(str, key))``. The same seed,
+        system and key always give the same numbers, whatever else was drawn (P6: one
+        stream per war, year and unit, so adding a polity or a war shifts no other
+        draw). ``RuntimeError`` without the run's streams."""
+        if self._streams is None or not self._system:
+            raise RuntimeError("this context has no random streams for substreams")
+        if not key:
+            raise ValueError("a substream needs a key")
+        return self._streams.stream("system", self._system, *(str(k) for k in key))
 
     @property
     def mesh(self) -> Any:

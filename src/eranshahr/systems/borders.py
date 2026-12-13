@@ -1,0 +1,235 @@
+"""The border system: the run's border state, its scheduled changes and the ``borders``
+table (P6, ``docs/p6-borders.md`` §3.5, §6.1).
+
+:class:`BorderSystem` (plugin ``borders``) owns the state variable
+``state.borders.POLITY_STATE``:
+
+- **initial state**: the one the scenario put into the initial state
+  (``Scenario.polities``), else every face of the feature layer ``params.layer``
+  (``"polities"``) as a unit owned by the polity of the same id
+  (``PolityState.from_faces``; then every result equals the P4 run's);
+- **changes**: ``params.changes`` (:class:`~eranshahr.state.borders.BorderChange`), each
+  applied at the first step at or after its time, with
+  :func:`~eranshahr.state.borders.apply_change`. The changes due at a step (from
+  ``params.changes`` and from :meth:`BorderSystem.changes_due` of subclasses) are applied
+  in the order of their nominal times (stable: equal times keep their order); a change
+  whose time falls between steps is applied at the next step. A change before the run's
+  start, or one ``changes_due`` hands in before its time, is a ``ValueError`` naming it.
+  The history records the step a change was applied at (``BorderHistory.times``), the
+  change keeps its nominal time. A change that cannot be applied is an
+  error of the scenario (raised with the change's name). Each applied change is a
+  ``border_change`` event whose causes carry the change's source (HISTORICAL, MODEL,
+  INTERVENTION, OVERRIDE) and its own causes; the state's provenance gains the source.
+  The historical timeline (P6c) and the border model (P6d) are subclasses that make
+  changes;
+- **shares**: after a change that edits the units' geometry, the new units' node shares
+  are derived incrementally from the old ones (``UnitShares.updated``) and registered
+  for the new layer (``systems.common.seed_unit_shares``), so the systems'
+  ``membership`` does not cut every unit afresh;
+- **table** ``borders``: per step and unit, its ``owner`` and ``controller`` (keys
+  ``t``, ``unit``), for ensembles to count ownership;
+- **table** ``border_versions``: the units' geometry versions: every unit at the first
+  step, then at each change the units it added or reshaped (``wkb``: the polygon at the
+  layer's ``tol``, WKB) and those it removed (``wkb`` empty), with the state's
+  ``version``, the change's ``operation``, ``name`` and ``source``. Ownership changes
+  write no rows here (they are in ``borders``).
+
+The system runs first in each year (``before`` the systems that read the polities) so
+that they see the year's borders. :attr:`BorderSystem.history` is the run's
+:class:`~eranshahr.state.borders.BorderHistory` (reset by ``initialize``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
+
+import shapely
+
+from eranshahr.core.provenance import Provenance, Source, SourceKind
+from eranshahr.engine.events import Cause
+from eranshahr.engine.output import TableSpec
+from eranshahr.engine.scheduler import TIME_TOL
+from eranshahr.engine.system import System, SystemContext, Update
+from eranshahr.features.ids import FeatureId
+from eranshahr.state.borders import (
+    POLITY_STATE,
+    BorderChange,
+    BorderHistory,
+    PolityState,
+    apply_change,
+    state_diff,
+)
+from eranshahr.systems.common import POLITIES, seed_unit_shares, unit_shares
+
+__all__ = ["BorderParams", "BorderSystem"]
+
+
+@dataclass(frozen=True)
+class BorderParams:
+    layer: str = POLITIES
+    """Feature layer whose faces make the initial state when the scenario gives none."""
+    changes: tuple[BorderChange, ...] = ()
+    """Changes to apply at their times."""
+    table: bool = True
+    """Record the ``borders`` table."""
+
+
+class BorderSystem(System):
+    """The border state and its scheduled changes (see the module docstring)."""
+
+    tables = MappingProxyType(
+        {
+            "borders": TableSpec(("t", "unit")),
+            "border_versions": TableSpec(("t", "version", "unit"), values=()),
+        }
+    )
+
+    def __init__(
+        self,
+        params: BorderParams | None = None,
+        *,
+        name: str = "borders",
+        before: tuple[str, ...] = (
+            "production",
+            "demography",
+            "local_exchange",
+            "migration",
+            "trade",
+            "polity",
+            "war",
+        ),
+    ):
+        self.params = params or BorderParams()
+        self.name = name
+        self.outputs = (POLITY_STATE,)
+        self.before = before
+        self.step = 1.0
+        self.history: BorderHistory | None = None
+        self._pending: list[BorderChange] = []
+        self._versions_started = False
+        self._t0 = 0.0
+
+    def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
+        self._t0 = ctx.t
+        for change in self.params.changes:
+            self._check_time(change, None)
+        self._pending = sorted(self.params.changes, key=lambda c: c.t)
+        self._versions_started = False
+        if POLITY_STATE in ctx.state:
+            state: PolityState = ctx.state[POLITY_STATE]
+            self.history = BorderHistory.start(ctx.t, state, mesh=ctx.mesh)
+            return {}
+        layer = ctx.world.features.get(self.params.layer)
+        if layer is None:
+            raise KeyError(
+                f"the border system needs an initial border state or the feature layer "
+                f"{self.params.layer!r}"
+            )
+        state = PolityState.from_faces(layer, name=self.params.layer)  # type: ignore[arg-type]
+        self.history = BorderHistory.start(ctx.t, state, mesh=ctx.mesh)
+        source = Source(SourceKind.OVERRIDE, self.params.layer, "units are the polity faces")
+        return {POLITY_STATE: Update(state, Provenance.of(source))}
+
+    def _check_time(self, change: BorderChange, t: float | None) -> None:
+        """``ValueError`` if ``change`` is before the run's start or after the step ``t``
+        (``None``: no upper bound)."""
+        what = f"border change {change.name or change.operation!r} at {change.t:g}"
+        if change.t < self._t0 - TIME_TOL * max(1.0, abs(self._t0)):
+            raise ValueError(f"{what} is before the run's start {self._t0:g}")
+        if t is not None and change.t > t + TIME_TOL * max(1.0, abs(t)):
+            raise ValueError(f"{what} is due later than the step {t:g} it was handed in at")
+
+    def changes_due(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
+        """The changes to apply at ``ctx.t`` (subclasses add theirs)."""
+        due = []
+        while self._pending and self._pending[0].t <= ctx.t + TIME_TOL:
+            due.append(self._pending.pop(0))
+        return due
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        var = ctx.state.var(POLITY_STATE)
+        state: PolityState = var.value
+        prov = var.provenance if isinstance(var.provenance, Provenance) else None
+        changed = False
+        if self.params.table and not self._versions_started:
+            self._versions_started = True
+            self._record_versions(ctx, state, state.units.ids, (), "initial", "", str(prov or ""))
+        due = self.changes_due(ctx, state)
+        for change in due:
+            self._check_time(change, ctx.t)
+        for change in sorted(due, key=lambda c: c.t):
+            try:
+                new = apply_change(state, change, mesh=ctx.mesh)
+            except (ValueError, KeyError) as exc:
+                raise type(exc)(
+                    f"border change {change.name or change.operation!r} at {change.t:g}: {exc}"
+                ) from exc
+            if new.units is not state.units:
+                seed_unit_shares(unit_shares(state.units, ctx.mesh).updated(new.units))
+                if self.params.table:
+                    old_ids, new_ids = set(state.units.ids), set(new.units.ids)
+                    reshaped = [
+                        u
+                        for u in new.units.ids
+                        if u not in old_ids or new.units.geometry(u) is not state.units.geometry(u)
+                    ]
+                    self._record_versions(
+                        ctx,
+                        new,
+                        reshaped,
+                        sorted(old_ids - new_ids),
+                        change.operation,
+                        change.name,
+                        str(change.source),
+                    )
+            touched = sorted(state_diff(state, new))
+            ctx.log.event(
+                "border_change",
+                f"{change.operation}: {change.name or change.detail or 'border change'} "
+                f"({len(touched)} units or polities)",
+                magnitude=float(len(touched)),
+                unit="features",
+                region="|".join(str(f) for f in touched[:20]),
+                causes=(
+                    Cause(
+                        change.name or change.operation,
+                        None,
+                        detail=change.detail or f"{change.operation} at {change.t:g}",
+                        provenance=(Provenance.of(change.source),),
+                    ),
+                    *change.causes,
+                ),
+            )
+            assert self.history is not None
+            self.history = self.history.record(new, change, t=ctx.t)
+            prov = Provenance.of(change.source) if prov is None else prov.then(change.source)
+            state, changed = new, True
+        if self.params.table:
+            for unit in state.units.ids:
+                ctx.record(
+                    "borders",
+                    unit=str(unit),
+                    owner=str(state.owner[unit]),
+                    controller=str(state.controller[unit]),
+                )
+        return {POLITY_STATE: Update(state, prov)} if changed else {}
+
+    @staticmethod
+    def _record_versions(
+        ctx: SystemContext,
+        state: PolityState,
+        units: Iterable[FeatureId],
+        removed: Iterable[FeatureId],
+        operation: str,
+        name: str,
+        source: str,
+    ) -> None:
+        common = {"version": state.version, "operation": operation, "name": name, "source": source}
+        for u in units:
+            wkb = shapely.to_wkb(state.units.geometry(u))
+            ctx.record("border_versions", unit=str(u), wkb=bytes(wkb), **common)
+        for u in removed:
+            ctx.record("border_versions", unit=str(u), wkb=b"", **common)

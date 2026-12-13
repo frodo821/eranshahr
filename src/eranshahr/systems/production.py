@@ -236,6 +236,7 @@ from eranshahr.systems.common import (
     LABOUR_SHARES,
     LIVELIHOODS,
     POLITIES,
+    POLITY_STATE,
     POPULATION,
     SURPLUS,
     Pin,
@@ -1231,6 +1232,7 @@ class ProductionSystem(System):
         self.params = params or ProductionParams()
         self.name = name
         self.lagged = (POPULATION,)
+        self.optional = (POLITY_STATE,)
         self.outputs = (
             CARRYING_CAPACITY,
             FOOD,

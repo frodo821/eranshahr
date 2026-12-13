@@ -75,12 +75,16 @@ from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import MOVEMENT_COST
 from eranshahr.mesh.fields import MeshField
 from eranshahr.space.routing import RoutingGraph
+from eranshahr.state.borders import POLITY_STATE
 from eranshahr.state.variables import NodalProvenance, StateVar, merge
 from eranshahr.state.world import World
 
 __all__ = ["RunInfo", "Simulation"]
 
 _SAMPLE_CACHE = 64
+POLITIES_FEATURE: Final = "polities"
+"""The feature name effects declare in ``feature_inputs`` to be re-applied when borders
+change."""
 _TERRAIN_INPUTS: Final = ("elevation", "land_fraction", "precipitation", "water_depth")
 """The layers behind ``World.cost`` (``TerrainCost``), named in rebuild events."""
 
@@ -213,6 +217,9 @@ class Simulation:
         self._graph_why = "start"
         self._inputs_key: tuple[Any, tuple[str, ...]] | None = None
         self._effect_ctx: EffectContext | None = None
+        self._env_polities: Any = None
+        self._reads_key: Any = None
+        self._reads_polities = False
         self._samples: OrderedDict[tuple[str, float], Sample] = OrderedDict()
 
     # -- running -----------------------------------------------------------------------
@@ -381,12 +388,48 @@ class Simulation:
 
     # -- environment -------------------------------------------------------------------
 
+    def _polity_state(self) -> Any:
+        """The current border state (``state.borders.POLITY_STATE``), if any."""
+        var = self.state.get(POLITY_STATE)
+        return None if var is None else var.value
+
+    def _effects_read_polities(self) -> bool:
+        """Whether an effect of the world reads the borders: it declares ``"polities"``
+        in ``feature_inputs``, or declares nothing (``None``: possibly any feature)."""
+        from eranshahr.features.base import load_effects
+
+        key = self.world.effects
+        if self._reads_key is not key:
+            self._reads_key = key
+            self._reads_polities = any(
+                e.feature_inputs is None or POLITIES_FEATURE in e.feature_inputs
+                for e in load_effects(key)
+            )
+        return self._reads_polities
+
     def _environment(self, t: float) -> None:
-        if self._env_world is self.world and not (self.effects_every_step and self._env_t != t):
+        polities = self._polity_state()
+        borders_moved = (
+            polities is not self._env_polities
+            and bool(self.world.effects)
+            and self._effects_read_polities()
+        )
+        if (
+            self._env_world is self.world
+            and not borders_moved
+            and not (self.effects_every_step and self._env_t != t)
+        ):
             return
         start = time.perf_counter()
         world = self.world
-        ctx = EffectContext(t, world.mesh, dict(world.features), world.layers, rng=self.streams)
+        ctx = EffectContext(
+            t,
+            world.mesh,
+            dict(world.features),
+            world.layers,
+            rng=self.streams,
+            polity_state=polities,
+        )
         self._layers = apply_effects(world.effects, ctx) if world.effects else world.layers
         self._effect_ctx = ctx
         if (
@@ -395,11 +438,13 @@ class Simulation:
             or (self._env_world.effects != world.effects)
             or self.effects_every_step
             or self._env_world.layers is not world.layers
+            or borders_moved
         ):
             if self._graph is not None:
-                self._graph_why = "world"
+                self._graph_why = "world" if self._env_world is not world else "polities"
             self._graph = None
         self._env_world = world
+        self._env_polities = polities
         self._env_t = t
         self._samples.clear()
         self.timings["environment"] += time.perf_counter() - start
@@ -430,7 +475,12 @@ class Simulation:
                 ctx = self._effect_ctx
                 if ctx.t != t:  # rebuilt with time: the routing effects read the inputs now
                     ctx = EffectContext(
-                        t, mesh, dict(world.features), world.layers, rng=self.streams
+                        t,
+                        mesh,
+                        dict(world.features),
+                        world.layers,
+                        rng=self.streams,
+                        polity_state=ctx.polity_state,
                     )
                 graph = apply_routing_effects(world.effects, graph, ctx)
             self._graph = graph
@@ -579,6 +629,8 @@ class Simulation:
             params=self.params,
             record=record,
             sample=self._sample,
+            streams=self.streams,
+            system=system.name,
         )
 
     # -- results -----------------------------------------------------------------------

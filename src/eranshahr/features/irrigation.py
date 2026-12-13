@@ -50,6 +50,7 @@ class IrrigationEffect(Effect):
         if not (reach > 0 and min_width >= 0 and max_rise >= 0 and 0 <= share <= 1):
             raise ValueError("need reach > 0, min_width >= 0, max_rise >= 0, 0 <= share <= 1")
         self.layer = layer
+        self.feature_inputs = (layer,)
         self.reach = float(reach)
         self.min_width = float(min_width)
         self.max_rise = float(max_rise)

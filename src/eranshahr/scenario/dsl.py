@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from eranshahr.engine.interventions import Intervention
     from eranshahr.engine.system import System
     from eranshahr.features.base import Effect, FeatureLayer
+    from eranshahr.state.borders import PolityState
     from eranshahr.state.world import World
 
 type Params = Mapping[str, float]
@@ -81,6 +82,14 @@ class Scenario:
     def initial(self, layers: LayerSet, world: World, p: Params, t0: float) -> Mapping[str, Any]:
         """The initial state of a run starting at ``t0`` (by state variable name)."""
         return {}
+
+    def polities(self, units: FeatureLayer | None, p: Params) -> PolityState | None:
+        """The initial borders (P6): units and their ownership, from the run's feature
+        ``"polities"`` (``units``; ``None`` if absent). ``None`` (the default): no border
+        state, polities are the faces of the ``"polities"`` layer as in P4, unless a
+        border system (``systems.borders.BorderSystem``) makes one from those faces.
+        Put into the initial state as ``state.borders.POLITY_STATE``."""
+        return None
 
     @classmethod
     def all_params(cls) -> dict[str, Param]:

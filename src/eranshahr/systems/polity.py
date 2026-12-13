@@ -39,7 +39,7 @@ into flight **in the same year** (the war system runs before them: ``before=
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -51,18 +51,22 @@ from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.engine.events import Cause
 from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext
+from eranshahr.features.border_ops import distance_to_edges
 from eranshahr.features.ids import FeatureId
-from eranshahr.state.polity import War, frontier_distance, polity_property
+from eranshahr.state.borders import frontier_edges
+from eranshahr.state.polity import War, frontier_distance
 from eranshahr.systems.common import (
     FOOD,
     MILITARY_STRENGTH,
     POLITIES,
+    POLITY_STATE,
     POPULATION,
     SURPLUS,
     TRADE_INCOME,
     WAR_PRESSURE,
     cached,
     membership,
+    polity_state,
 )
 
 __all__ = ["PolityParams", "PolitySystem", "WarParams", "WarSystem"]
@@ -93,22 +97,29 @@ class PolitySystem(System):
         self.params = params or PolityParams()
         self.name = name
         self.inputs = (POPULATION, FOOD, SURPLUS)
-        self.optional = (TRADE_INCOME, WAR_PRESSURE)
+        self.optional = (TRADE_INCOME, WAR_PRESSURE, POLITY_STATE)
         self.outputs = (MILITARY_STRENGTH,)
         self.after = ("war",)
         self.step = 1.0
 
     def _city_polity(self, ctx: SystemContext) -> dict[FeatureId, FeatureId | None]:
+        """The polity holding most of each city's area: with a border state, the
+        controller of the city's main unit (the units are cut once per units layer);
+        otherwise the city's main face."""
         cities = ctx.world.features.get(self.params.cities)
-        layer = ctx.world.features[self.params.layer]
         if cities is None:
             return {}
-        return cached(  # type: ignore[no-any-return]
+        state = polity_state(ctx)
+        layer = state.units if state is not None else ctx.world.features[self.params.layer]
+        faces: dict[FeatureId, FeatureId | None] = cached(
             cities,
             ("primary_face",),
             lambda: {f: cities.primary_face(f, layer) for f in cities.ids},  # type: ignore[attr-defined]
             deps=(layer,),
         )
+        if state is None:
+            return faces
+        return {c: (None if u is None else state.controller[u]) for c, u in faces.items()}
 
     def _slopes(self, ctx: SystemContext) -> NDArray[np.float64]:
         """Node slopes (m/m) of the elevation at the start, cached per mesh."""
@@ -133,7 +144,6 @@ class PolitySystem(System):
         m = membership(ctx, self.params.layer)
         if m is None:
             raise KeyError(f"the polity system needs the feature layer {self.params.layer!r}")
-        layer = ctx.world.features[self.params.layer]
         pop = m.totals(ctx.state[POPULATION])
         food = m.totals(ctx.state[FOOD])
         surplus = m.totals(ctx.state[SURPLUS])
@@ -147,7 +157,7 @@ class PolitySystem(System):
             owner = self._city_polity(ctx)
             for city, volume in ctx.state[TRADE_INCOME].items():
                 face = owner.get(city)
-                if face is not None:
+                if face in trade:  # not None, nor a city of no polity
                     trade[face] += float(volume)
         war = (
             np.asarray(ctx.state[WAR_PRESSURE], dtype=np.float64)
@@ -157,15 +167,15 @@ class PolitySystem(System):
         at_war = {f: bool(np.any(war[m.nodes_of(f)] > 0)) for f in m.ids}
         strength: dict[FeatureId, float] = {}
         for f in m.ids:
-            grain = polity_property(layer, f, "tax_rate") * taxable[f]
-            dues = polity_property(layer, f, "trade_tax_rate") * trade[f]
-            cost = polity_property(layer, f, "soldier_cost")
+            grain = m.property(f, "tax_rate") * taxable[f]
+            dues = m.property(f, "trade_tax_rate") * trade[f]
+            cost = m.property(f, "soldier_cost")
             soldiers = min(
                 grain / cost if cost > 0 else 0.0,
-                polity_property(layer, f, "mobilization") * pop[f],
+                m.property(f, "mobilization") * pop[f],
             )
             military_grain = soldiers * cost
-            strength[f] = polity_property(layer, f, "military_quality") * soldiers
+            strength[f] = m.property(f, "military_quality") * soldiers
             ctx.record(
                 "polity",
                 polity=str(f),
@@ -196,19 +206,52 @@ class WarSystem(System):
     ):
         self.params = params or WarParams()
         self.name = name
-        self.optional = (MILITARY_STRENGTH,)
+        self.optional = (MILITARY_STRENGTH, POLITY_STATE)
         self.outputs = (WAR_PRESSURE,)
         self.before = before
         self.step = 1.0
+        self._stopped: set[str] = set()
+
+    def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
+        self._stopped = set()
+        return {}
+
+    def _stop_if_side_gone(self, ctx: SystemContext, war: War, ids: Sequence[FeatureId]) -> bool:
+        """Whether ``war`` has a side that is not (or no longer) a polity of the run (it
+        ended, ``EndPolity``, or is ``polity:none``): such a war stops, with a
+        ``war_stopped`` event the first time."""
+        gone = [s for s in war.sides if s not in ids]
+        if not gone:
+            return False
+        if war.name not in self._stopped:
+            self._stopped.add(war.name)
+            ctx.log.event(
+                "war_stopped",
+                f"{war.name} stops: {', '.join(map(str, gone))} is no polity of the run",
+                unit="",
+                region="|".join(map(str, war.sides)),
+                causes=(Cause(f"{gone[0]} gone", None, detail="the side has ended or never was"),),
+            )
+        return True
 
     def _pressure(self, ctx: SystemContext, war: War) -> NDArray[np.float64]:
-        layer = ctx.world.features[self.params.layer]
+        """``exp(-d / width)`` on both sides' nodes (``d``: distance to their frontier),
+        cached on the border state (or, without one, on the polity layer)."""
+        state = polity_state(ctx)
+        owner: Any = state if state is not None else ctx.world.features[self.params.layer]
         m = membership(ctx, self.params.layer)
         assert m is not None
 
+        def distance(a: FeatureId, b: FeatureId) -> NDArray[np.float64]:
+            if state is None:
+                return frontier_distance(owner, a, b, ctx.mesh.nodes)
+            nodes = ctx.mesh.nodes
+            chart = ctx.world.charts.chart_for(nodes)
+            return distance_to_edges(state.units, frontier_edges(state, a, b), nodes, chart)
+
         def make() -> NDArray[np.float64]:
             a, b = war.sides
-            d = frontier_distance(layer, a, b, ctx.mesh.nodes)
+            d = distance(a, b)
             sides = np.zeros(ctx.mesh.n_nodes, dtype=bool)
             sides[m.nodes_of(a)] = True
             sides[m.nodes_of(b)] = True
@@ -216,10 +259,14 @@ class WarSystem(System):
             out.setflags(write=False)
             return out
 
-        return war.intensity * cached(layer, ("war", war.sides, war.width), make, deps=(ctx.mesh,))  # type: ignore[no-any-return]
+        return war.intensity * cached(owner, ("war", war.sides, war.width), make, deps=(ctx.mesh,))  # type: ignore[no-any-return]
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         active = [w for w in self.params.wars if w.active(ctx.t)]
+        if active:
+            m = membership(ctx, self.params.layer)
+            if m is not None:
+                active = [w for w in active if not self._stop_if_side_gone(ctx, w, m.ids)]
         strength: Mapping[FeatureId, float] = ctx.state.get(MILITARY_STRENGTH, {})
         pressure = np.zeros(ctx.mesh.n_nodes)
         for war in active:

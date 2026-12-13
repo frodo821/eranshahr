@@ -38,7 +38,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from eranshahr.mesh.spec import Mesh
 
-__all__ = ["cut_matrix", "cut_weights", "integrate_p1"]
+__all__ = ["cut_matrix", "cut_matrix_on", "cut_weights", "integrate_p1"]
 
 _POLYGON = 3
 _MULTIPOLYGON = 6
@@ -93,11 +93,9 @@ def cut_matrix(mesh: Mesh, polygons: Sequence[Any]) -> scipy.sparse.csr_matrix:
     of ``polygons[r]``. Integrals of a field are ``cut_matrix(...) @ values``; of several
     fields at once, ``@ values_matrix`` with shape ``(N, F)``."""
     polys = _check_polygons(polygons)
-    n_rows, n_nodes = len(polys), mesh.n_nodes
-    if n_rows == 0:
-        return scipy.sparse.csr_matrix((0, n_nodes))
+    if len(polys) == 0:
+        return scipy.sparse.csr_matrix((0, mesh.n_nodes))
     tree = mesh.triangle_tree
-    tris = mesh.triangles
     # Triangles strictly inside a polygon: area / 3 to each node.
     in_r, in_t = tree.query(polys, predicate="contains_properly")
     # Every triangle touching a polygon; those not strictly inside are clipped.
@@ -106,8 +104,57 @@ def cut_matrix(mesh: Mesh, polygons: Sequence[Any]) -> scipy.sparse.csr_matrix:
     inside_key = in_r.astype(np.int64) * n_tri + in_t
     hit_key = hit_r.astype(np.int64) * n_tri + hit_t
     cross = ~np.isin(hit_key, inside_key)
-    cr, ct = hit_r[cross], hit_t[cross]
+    return _assemble(mesh, polys, in_r, in_t, hit_r[cross], hit_t[cross])
 
+
+def cut_matrix_on(
+    mesh: Mesh, polygons: Sequence[Any], triangles: ArrayLike
+) -> scipy.sparse.csr_matrix:
+    """Like :func:`cut_matrix`, but only the contributions of the mesh triangles
+    ``triangles`` (indices): row ``r`` holds ``∫_{polygons[r] ∩ T} φ_i`` summed over those
+    triangles ``T``. Exact per triangle in the same way, so for a node all of whose
+    triangles are listed the entry equals :func:`cut_matrix`'s up to the summation order
+    (P6: incremental node shares after a border moves, ``state.polity.UnitShares``)."""
+    polys = _check_polygons(polygons)
+    n_rows, n_nodes = len(polys), mesh.n_nodes
+    tri_idx = np.unique(np.asarray(triangles, dtype=np.intp).reshape(-1))
+    if n_rows == 0 or len(tri_idx) == 0:
+        return scipy.sparse.csr_matrix((n_rows, n_nodes))
+    geoms = mesh.triangle_tree.geometries[tri_idx]
+    in_r_l, in_t_l, cr_l, ct_l = [], [], [], []
+    for r, poly in enumerate(polys):
+        shapely.prepare(poly)  # in place; exact predicates either way, only faster
+        hit = shapely.intersects(poly, geoms)
+        inside = np.zeros(len(geoms), dtype=bool)
+        inside[hit] = shapely.contains_properly(poly, geoms[hit])
+        cross = hit & ~inside
+        in_t_l.append(tri_idx[inside])
+        in_r_l.append(np.full(int(inside.sum()), r, dtype=np.intp))
+        ct_l.append(tri_idx[cross])
+        cr_l.append(np.full(int(cross.sum()), r, dtype=np.intp))
+    return _assemble(
+        mesh,
+        polys,
+        np.concatenate(in_r_l),
+        np.concatenate(in_t_l),
+        np.concatenate(cr_l),
+        np.concatenate(ct_l),
+    )
+
+
+def _assemble(
+    mesh: Mesh,
+    polys: NDArray[Any],
+    in_r: NDArray[np.intp],
+    in_t: NDArray[np.intp],
+    cr: NDArray[np.intp],
+    ct: NDArray[np.intp],
+) -> scipy.sparse.csr_matrix:
+    """The weights of the triangles ``in_t`` inside polygons ``in_r`` (area / 3 per node)
+    and of the clipped triangles ``ct`` crossing polygons ``cr``."""
+    n_rows, n_nodes = len(polys), mesh.n_nodes
+    tree = mesh.triangle_tree
+    tris = mesh.triangles
     rows = [np.repeat(in_r, 3)]
     cols = [tris[in_t].ravel()]
     data = [np.repeat(mesh.triangle_areas[in_t] / 3.0, 3)]

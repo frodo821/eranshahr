@@ -83,27 +83,35 @@ type GlobalPoints = Points
 """大域の座標。P6 では投影平面の (n, 2) メートル（いまの Points と同じ）。全球化で (n, 3) の単位ベクトルになる。
 P6 の境界のコードはこの別名だけを使い、(n, 2) を前提にしない。"""
 
+
 class Chart(Protocol):
     @property
-    def key(self) -> str: ...
-    """chart を識別する安定な文字列（辺の home chart の記録、キャッシュの鍵）。例 "identity:<crs>"、"gnomonic:face3:i2j5"。"""
-    def to_plane(self, pts: GlobalPoints) -> Points: ...
-    """大域 → chart の平面（メートル）。chart の外の点は ValueError（黙って写さない）。"""
+    def key(self) -> str:
+        """chart を識別する安定な文字列（辺の home chart の記録、キャッシュの鍵）。例 "identity:<crs>"、"gnomonic:face3:i2j5"。"""
+
+    def to_plane(self, pts: GlobalPoints) -> Points:
+        """大域 → chart の平面（メートル）。chart の外の点は ValueError（黙って写さない）。"""
+
     def from_plane(self, xy: Points) -> GlobalPoints: ...
-    def covers(self, pts: GlobalPoints) -> NDArray[np.bool_]: ...
-    """chart が有効に写せる点（心射図法なら中心から 60° 以内など）。"""
-    def scale(self, xy: Points) -> NDArray[np.float64]: ...
-    """各点の平面の長さ / 真の長さの (最小, 最大) の (n, 2)。tol と距離の換算に使う。恒等写像では 1。"""
-    def area_density(self, xy: Points) -> NDArray[np.float64]: ...
-    """真の面積 / 平面の面積。恒等写像では 1。心射図法（R = 1、中心が原点）では (1 + x² + y²)^(-3/2)。"""
+
+    def covers(self, pts: GlobalPoints) -> NDArray[np.bool_]:
+        """chart が有効に写せる点（心射図法なら中心から 60° 以内など）。"""
+
+    def scale(self, xy: Points) -> NDArray[np.float64]:
+        """各点の平面の長さ / 真の長さの (最小, 最大) の (n, 2)。tol と距離の換算に使う。恒等写像では 1。"""
+
+    def area_density(self, xy: Points) -> NDArray[np.float64]:
+        """真の面積 / 平面の面積。恒等写像では 1。心射図法（R = 1、中心が原点）では (1 + x² + y²)^(-3/2)。"""
+
 
 @dataclass(frozen=True)
 class IdentityChart:
-    crs: str          # Mesh.crs。key は f"identity:{crs}"
+    crs: str  # Mesh.crs。key は f"identity:{crs}"
+
 
 class ChartAtlas(Protocol):
-    def chart_for(self, pts: GlobalPoints) -> Chart: ...
-    """pts を全て覆う chart（決定的：同じ点なら同じ chart）。地域の実行は常に IdentityChart。"""
+    def chart_for(self, pts: GlobalPoints) -> Chart:
+        """pts を全て覆う chart（決定的：同じ点なら同じ chart）。地域の実行は常に IdentityChart。"""
 ```
 
 `World` に `atlas: ChartAtlas`（既定は `IdentityAtlas(mesh.crs)`）を足す。
@@ -595,3 +603,114 @@ def timeline_changes(timeline, *, curated: Sequence[BorderChange] = ()) -> tuple
 10. **市域**（§7）：P6 では人口から半径の規則だけにし、等値線は細かいメッシュか全球化の後に回すか。
 11. **辺の home chart**（§2.4）：全球化で辺ごとに chart を固定する案でよいか（P6 では余地を残すだけ）。
 12. **`ctx.substream`**（§6.6）：系の乱数を出来事ごとの鍵つきストリームに広げるエンジンの変更でよいか。
+
+## 12. P6a・P6b の実装（2026-12-14）
+
+### 12.1 作ったもの
+
+| モジュール | 内容 |
+|---|---|
+| `space.chart`（新規） | `GlobalPoints`、`Chart`（`runtime_checkable` の Protocol：`key`・`to_plane`・`from_plane`・`covers`・`scale`・`area_density`）、`ChartAtlas`、`IdentityChart(crs)`、`IdentityAtlas(crs)`、`is_identity` |
+| `features.partition`（追加） | `move_control_points(edge, indices, xy)`（複数の内部制御点を 1 回の検査で。1 点なら `move_control_point` と同じ結果）、`replace_edge_points(edge, points)`（端点は元の頂点と厳密に一致しなければ `ValueError`） |
+| `features.cut`（追加） | `cut_matrix_on(mesh, polygons, triangles)`：指定した三角形だけの寄与。全三角形を挙げたノードの値は `cut_matrix` と和の順序の丸めまで一致。`cut_matrix` は計算を `_assemble` に括り出しただけ（結果はビット単位で同じ） |
+| `features.border_ops`（新規） | `frontier_normals`、`displaced`、`resample_edge`、`distance_to_edges`。すべて chart を引数に取り、恒等 chart では今の平面のコードとビット単位で同じ（`distance_to_edges` は `frontier_distance` と同じ式） |
+| `features.units`（新規） | `thin_seeds(points, min_spacing, *, priority=None)`、`units_from_seeds(mesh, graph, seeds, *, tol, ids=None, simplify=None, water=None, namespace="unit")` |
+| `state.polity`（追加） | `PolityMembership`（Protocol）、`UnitShares`（`of`・`shares`・`updated`）、`Membership.property`、`REFRESH_EVERY = 64`、`REFRESH_TOL = 1e-10` |
+| `state.borders`（新規） | `POLITY_STATE`、`PolityRecord`、`Relation`、`PolityState`（`from_faces`・`active`・`units_of`・`property`）、`frontier_edges`、`ownership_matrix`、操作 11 種と `BorderOp`、`BorderChange`、`apply_change`、`state_diff`、`BorderHistory`（`start`・`record`・`apply`・`latest`・`at`・`changes_between`・`changes_of`・`units_history`）、`replay`、`GroupedMembership` |
+| `systems.borders`（新規、プラグイン `borders`） | `BorderSystem(BorderParams(layer="polities", changes=(), table=True))`。表 `borders` と `border_versions` |
+| `systems.common` | `polity_state(ctx)`、`unit_shares(units, mesh)`、`seed_unit_shares(shares)`。`membership(ctx)` は `POLITY_STATE` があれば `GroupedMembership`（状態の物に `cached`）、無ければ今の `Membership` |
+| エンジン | `SystemContext.substream(*key)`、`Effect.feature_inputs`、`EffectContext.polity_state`、`World.atlas`（既定 `IdentityAtlas(mesh.crs)`）と `World.charts`、`Scenario.polities(units, p)` のフック（`build.simulation` が `initial[POLITY_STATE]` に置く。出所 OVERRIDE）、境界の状態の同一性を見て作用を適用し直す（経路グラフを作り直した理由は `"polities"`） |
+| 各系 | 政体・戦争・生産・人口・移住が `POLITY_STATE` を `optional` に宣言。政体の系は `m.property` と単位経由の都市の政体、戦争の圧力は `frontier_edges` と `distance_to_edges` で状態に `cached`、人口の疫病のマスクは状態を依存に持つ |
+
+### 12.2 単位の生成器
+
+- 標識：多始点 Dijkstra（`min_only=True`）を経路グラフの**メッシュの辺の弧だけ**で（並行する弧は最も安いもの。長い弧と道路の
+  節点は使わないので、単位はメッシュの辺で連結）。`water`（ノードごとの真偽。例：陸の割合 < 0.5）の連結成分は 1 つずつ単位
+  （`unit:water<k>`、性質 `water = 1`）。陸で種から届かないノード（島）は直線で最寄りの種へ。
+- 幾何：単位はノードの**中線の双対セル**（三角形を辺の中点と重心を結ぶ線で切ったもの）の和。境界は異なる単位のノードを結ぶ
+  辺の中点と三角形の重心を結ぶ鎖、領域境界はメッシュの境界（`Polyline`、`snapped="boundary"`、単位が変わる所は境界辺の中点）。
+  次数 3 以上の点（と、単位が変わらない閉じた境界ごとに 1 点）を頂点に、鎖を辺に、面は単位を左に見る鎖をたどる。
+- `simplify`（m）を与えると内部の鎖を Douglas–Peucker で間引いた Catmull–Rom にし、`tol` で交差・自己交差すれば間引いた
+  `Polyline`、それでもだめなら厳密な鎖に戻す（厳密な鎖は交わらない）。
+- 1 つの単位のノードが離れた塊に分かれる（島）と、種を含む塊が ID を持ち、他は `<key>.1`、`<key>.2`…。
+- 決定的：ID は種の順、頂点・辺の番号はメッシュのノード・辺・三角形の番号の順。
+
+### 12.3 実測（サーサーン朝のメッシュ、17,886 ノード・35,181 三角形）
+
+| 測ったもの | 結果 |
+|---|---|
+| 100 年の基準の実行（200–300 年、seed 1）：変更の前と後 | 全表（cities・demography・local_exchange・migration・polity・production・provisioning・routes・trade）、イベント、スナップショット、`run.json`（時間を除く）が**一致**（`production.capacity` の NaN は NaN として一致） |
+| 同じ実行に `BorderSystem`（面＝政体、変更なし）を足す | 上の全表とスナップショットが**一致**。違いは `run.json` の系の一覧と、表 `borders` が増えたことだけ。`borders` の系の時間 2 ms / 100 年 |
+| 単位の生成（Pleiades の 200–300 年に存在した精確な集落 1,523、`thin_seeds` 25 km で 471 種、陸の割合 < 0.5 を水） | 485 面・1,429 辺。厳密な鎖 0.37 s、`simplify=2000` で 1.70 s（Catmull–Rom 1,363、`Polyline` 66）。2 回の実行で同一。面積の和 / メッシュの面積 = 1（丸めまで） |
+| `UnitShares.of`（全面の切断積分） | 3 面 64 ms、485 面 677 ms |
+| `UnitShares.updated`（3 面、1 点 20 km） | 18 ms（全面 66 ms）。辺全体 5 km・30 km：36 ms・34 ms（全面 64–75 ms）。全面との差 最大 3e-16（相対） |
+| `UnitShares.updated`（485 面、辺全体を 3 km、19 例） | 中央値 18 ms、最大 35 ms（全面 677 ms、約 38 倍）。全面との差 最大 1.6e-16（相対） |
+
+3 面のときの増分の時間は、大きな多角形（数百頂点）と三角形の木の問い合わせ・切断が支配的で、§6.2 の見積もり（1 ms）より大きい。
+`cut_matrix_on` は多角形を `shapely.prepare` する（その場で。厳密な述語は変わらない）ことで 30 ms → 18 ms にした。
+単位が数百あれば、変わる 2 単位は小さいので増分の利点が大きい。
+
+### 12.4 テスト
+
+| §9 の項目 | テスト |
+|---|---|
+| chart（恒等はビット単位で同じ、回転の chart は丸めまで同じ） | `tests/features/test_border_geometry.py` |
+| `move_control_points`・`replace_edge_points`・法線・再配置 | 同上 |
+| 操作と再生（純粋、全体の取り消し、決定的、`at`・`changes_between`・`changes_of`・`units_history`） | `tests/state/test_borders.py` |
+| 位相と漂い（hypothesis：成功すれば面積の和が不変、増分の所属で人口の和が不変、最後に全面と一致） | 同上 |
+| 所属の増分（全面と相対 1e-12、変わらない面の行はそのまま、64 回で切り直し、分割の新しい面） | 同上 |
+| 帰属の付け替え（幾何は不変、政体の人口の和は不変、割譲された単位の人口が移る） | 同上と `tests/systems/test_border_system.py` |
+| `GroupedMembership`（面＝政体）が `Membership` とビット単位で同じ | `tests/state/test_borders.py` |
+| 単位の生成器（領域を覆う、決定的、重みの和 = 質量、費用で決まる、水と島、誤った種） | `tests/features/test_units.py` |
+| 境界の系（P4 の実行と同じ、予定の割譲・占領、表 `borders`・`border_versions`、事象と出所、シナリオのフック） | `tests/systems/test_border_system.py` |
+| キャッシュ（変化が無ければ所属を再利用、幾何の変化で増分の `UnitShares`、帰属だけの変化は単位の切断を再利用） | 同上 |
+| 経路グラフ（道路の作用だけなら作り直さない、`feature_inputs=None` の作用があれば `"polities"` で作り直す） | 同上 |
+| `substream`（同じ鍵は同じ数、他の引きに依らない、鍵・時刻・シードで変わる） | 同上 |
+| 後方互換 | 既存の全テスト（`make check`、`pytest -m data`）と §12.3 の 100 年の比較 |
+
+### 12.5 設計からの逸脱
+
+1. `apply_change(state, change, *, mesh=None)`：§3.3 の `atlas` ではなく `mesh`（`SnapEdge` だけが使う）。操作は大域の座標を
+   持つので、適用に chart は要らない（chart は操作を**作る**側、`border_ops` が使う）。
+2. `replay(initial, changes, *, t0, mesh=None)` はモジュールの関数（§3.3 では `BorderHistory` のメソッド）。同じ時刻の変更は
+   与えた順（安定な整列）。`t0` より前の変更は `ValueError`。
+3. `BorderChange` に `name` を足した（事象の要約と `changes_of` の表示用）。
+4. `UnitShares.updated(new_units)`：§6.2 の `changed` 引数は取らない。面の多角形が同じ物（`is`）かで変わった面を見分ける
+   （`PartitionLayer` は変わらない面の多角形を再利用する）。差分は `w + cut(新 \ 旧) − cut(旧 \ 新)` ではなく、旧と新の
+   対称差（と境界の対称差）に触れる三角形のノードについて、それらのノードの全三角形を新しい多角形で切り直して置き換える
+   （同じノードの値は全面の切断と和の順序の丸めまで一致。差分の式は打ち消しの誤差が残る）。
+5. 作用の `feature_inputs`：道路・川・灌漑（と例の壁・ダム・運河）は §6.1 の `()` ではなく自分の層の名前 `(layer,)` を宣言した。
+   エンジンが見るのは `"polities"` を含むか `None` かだけなので振る舞いは同じで、読む層の記録として正確。
+6. 表 `border_versions`（`t`・`version`・`unit`・`wkb`・`operation`・`name`・`source`）：§6.1 の「変化の版は `borders.parquet`」を、
+   表 `borders`（帰属、毎年）とは別の表にした（同じ鍵で幾何と帰属を混ぜないため）。最初の段で全単位、以後は幾何を変えた変更
+   ごとに変わった単位（消えた単位は空の `wkb`）。
+7. 単位の生成器は水の判定をしない（`water` をノードの真偽で受ける。陸の割合の閾値はシナリオが決める）。種の選び方
+   （都市の一覧と Pleiades、`d_seed`）もシナリオの仕事で、生成器は点と `thin_seeds` だけを持つ（地域に依らない）。
+   境界は §10 の「三角形の中点を結ぶ折れ線」を正確に言うと中線の双対（辺の中点と三角形の重心を結ぶ鎖）。
+8. `GroupedMembership.main` は政体の数 × ノードの密な配列で argmax する（政体は数個なので小さい。§6.2 の 43 MB は単位 × ノードの
+   ときの話で、`UnitShares` は `main` を作らない）。
+9. `Chart` は `runtime_checkable` にした。`World.atlas` は `None` を受けて構築時に `IdentityAtlas(mesh.crs)` にする（`World.charts`
+   は `None` でない型で返す）。
+10. P6b に入れなかったもの（§6 にあるが境界のモデル・史実の年表と一緒に作るもの）：占領された単位の余剰の効率 `e_occ`（§6.4。
+    いまは controller が全額を集める）、外部の兵力の列、交易の境界の摩擦 `c_border` と `closure`、割譲のときの退去
+    `cession_flight`（§6.5）、補給の費用のキャッシュ（§6.3）。いずれも既定では効かない（0 か切る）ので、後方互換には関わらない。
+11. 交易の系は所属を使わない（都市の政体は政体の系が引く）ので、`POLITY_STATE` を宣言していない。
+
+### 12.6 レビューを受けた修正（2026-12-14）
+
+1. `SplitUnit` で元の ID を新しい面の片方に使えるようにした（元の単位を先に消し、分割で生じた ID すべてに帰属を移す）。
+2. 境界の系の時刻：開始より前の変更と、`changes_due` が時刻より早く渡した変更は、変更の名前つきの `ValueError`。
+   1 つの段で適用する変更は名目の時刻の順（同時刻は渡された順）。歴史には**適用した段の時刻**を記録し（`BorderHistory.times`）、
+   変更は名目の時刻を保つ。`history.at(t)` は実行が使った状態を返す。
+3. メモリ：`BorderHistory` は変更の記録と、最初・`CHECKPOINT_EVERY`（16）ごと・最新の状態だけを持ち、他は `apply_change` の
+   再生で作り直す（同じ値の新しい物）。`systems.common.cached` は、クラスが `CACHE_ON_SELF = True` を持つ物（`PolityState`、
+   `PartitionLayer`）では項目を物自身に置く（大域の弱参照辞書では、所有者を参照し返す値＝所属・単位の割合が所有者を
+   生かし続けていた）。pickle では落とす。80 年毎年の変更で、生きている `PolityState`・`GroupedMembership`・`UnitShares` は
+   9 個以下（修正前は 81 個）。
+4. `UNOWNED`（`polity:none`）は政体ではない予約 ID：記録を持たず、`active`・税・兵・前線（`frontier_edges` は `()`）に入らない。
+   所属は `GroupedMembership.unowned`（ノードごとの割合）と `unowned_nodes()`（政体より多く持つノード）で、報告の地域
+   （`regions`）では最後の `"polity:none"` として別に出す。`Transfer` で `UNOWNED` へ移せる（放棄）が、占領はできない。
+   その単位の都市の交易は課税しない。
+5. `membership(ctx, layer)` は境界の状態があるとき `layer` が `PolityState.layer`（置き換えた層の名前、既定 `"polities"`）と
+   違えば `ValueError`。戦争の片方が政体でなくなった（`EndPolity`、`UNOWNED`）ら、その戦争は止まり、最初の 1 回だけ
+   事象 `war_stopped` を出す。

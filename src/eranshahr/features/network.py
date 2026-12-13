@@ -687,6 +687,7 @@ class RoadEffect(Effect):
 
     def __init__(self, layer: str = "roads", *, access_spacing: float | None = None) -> None:
         self.layer = layer
+        self.feature_inputs = (layer,)
         self.access_spacing = access_spacing
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:

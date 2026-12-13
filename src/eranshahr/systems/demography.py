@@ -62,10 +62,12 @@ from eranshahr.systems.common import (
     FOOD_RATIO,
     HARVEST,
     POLITIES,
+    POLITY_STATE,
     POPULATION,
     WAR_PRESSURE,
     cached,
     membership,
+    polity_state,
     regions,
 )
 from eranshahr.systems.production import Harvest
@@ -152,7 +154,7 @@ class DemographySystem(System):
         self.params = params or DemographyParams()
         self.name = name
         self.inputs = (FOOD_RATIO, HARVEST)
-        self.optional = (FOOD_CAPACITY, WAR_PRESSURE)
+        self.optional = (FOOD_CAPACITY, WAR_PRESSURE, POLITY_STATE)
         self.outputs = (POPULATION,)
         self.step = 1.0
 
@@ -174,7 +176,11 @@ class DemographySystem(System):
                 mask &= sel
             return mask
 
-        polities = ctx.world.features.get(self.params.polities) if shock.polities else None
+        polities = (
+            (polity_state(ctx) or ctx.world.features.get(self.params.polities))
+            if shock.polities
+            else None
+        )
         out: NDArray[np.bool_] = cached(
             self, ("shock_mask", shock.name), make, deps=(ctx.mesh, polities)
         )

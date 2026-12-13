@@ -286,6 +286,7 @@ class WallEffect(Effect):
         if penalty is not None and not (math.isfinite(penalty) and penalty >= 1):
             raise ValueError(f"penalty must be finite and >= 1, got {penalty}")
         self.layer = layer
+        self.feature_inputs = (layer,)
         self.penalty = penalty
         self.gate_labels = None if gate_labels is None else tuple(gate_labels)
         self.after = tuple(after)

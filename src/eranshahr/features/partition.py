@@ -63,7 +63,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 import numpy as np
 import scipy.sparse
@@ -136,6 +136,9 @@ class PartitionLayer:
     as the default for geometry queries."""
 
     kind: Final = PARTITION
+    CACHE_ON_SELF: ClassVar[bool] = True
+    """``systems.common.cached`` keeps this layer's entries on the layer (P6: unit shares
+    refer back to their layer, and superseded units layers must be freed)."""
 
     _tol: float
     _vertices: dict[int, tuple[float, float]]
@@ -209,6 +212,11 @@ class PartitionLayer:
         pts = np.concatenate([arr, arr[:1]])
         edge = PartitionEdge(Polyline(pts), 0, 0, snapped=BOUNDARY)
         return cls({0: pts[0]}, {1: edge}, {face_id: Face(((1,),))}, tol=tol)
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        state.pop("_cached_store", None)  # run-time caches are not pickled
+        return state
 
     @classmethod
     def _derive(
@@ -606,6 +614,48 @@ class PartitionLayer:
         if not 0 < index < n - 1:
             raise ValueError(f"edge {edge_id}: index {index} is not an interior control point")
         curve = _edit_curve(edge_id, lambda: edge.curve.removed(index))
+        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+
+    def move_control_points(
+        self, edge_id: int, indices: Sequence[int], xy: ArrayLike
+    ) -> PartitionLayer:
+        """Move several *interior* control points of one non-snapped edge at once
+        (``xy``: ``(k, 2)`` for the ``k`` distinct ``indices``), validating only the result
+        (P6: a frontier moves as a whole; its intermediate states need not be valid).
+        Moving one point gives exactly :meth:`move_control_point`'s layer.
+
+        ``ValueError`` for a non-interior or repeated index or a bad ``xy``;
+        ``TopologyError`` as for :meth:`move_control_point`."""
+        edge = self._editable_edge(edge_id)
+        n = len(edge.curve.control_points)
+        idx = [int(i) for i in indices]
+        if len(set(idx)) != len(idx):
+            raise ValueError(f"edge {edge_id}: repeated control point index in {idx}")
+        if any(not 0 < i < n - 1 for i in idx):
+            raise ValueError(f"edge {edge_id}: indices {idx} are not all interior (n={n})")
+        pts_new = np.array(xy, dtype=np.float64).reshape(-1, 2)
+        if len(pts_new) != len(idx) or not np.all(np.isfinite(pts_new)):
+            raise ValueError(f"edge {edge_id}: need {len(idx)} finite (x, y) pairs")
+        pts = edge.curve.control_points.copy()
+        pts[idx] = pts_new
+        curve = _edit_curve(edge_id, lambda: _with_control_points(edge.curve, pts))
+        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+
+    def replace_edge_points(self, edge_id: int, points: ArrayLike) -> PartitionLayer:
+        """Replace every control point of a non-snapped edge (P6: resampling a frontier),
+        keeping its curve type and phantom points. The first and last points must equal
+        the edge's end vertices exactly (move vertices with :meth:`move_vertex`).
+
+        ``ValueError`` for fewer than 2 points, non-finite values or moved ends;
+        ``TopologyError`` for an invalid result."""
+        edge = self._editable_edge(edge_id)
+        pts = np.array(points, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 2 or not np.all(np.isfinite(pts)):
+            raise ValueError(f"edge {edge_id}: need (k >= 2, 2) finite control points")
+        old = edge.curve.control_points
+        if not (np.array_equal(pts[0], old[0]) and np.array_equal(pts[-1], old[-1])):
+            raise ValueError(f"edge {edge_id}: the end points must stay on the edge's vertices")
+        curve = _edit_curve(edge_id, lambda: _with_control_points(edge.curve, pts))
         return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
 
     def move_vertex(self, vertex_id: int, xy: ArrayLike) -> PartitionLayer:
@@ -1409,6 +1459,13 @@ def _signed_area(ring: NDArray[np.float64]) -> float:
     d = np.asarray(ring, dtype=np.float64) - ring[0]
     x, y = d[:, 0], d[:, 1]
     return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
+
+
+def _with_control_points(curve: EdgeCurve, pts: NDArray[np.float64]) -> EdgeCurve:
+    """``curve`` with new control points (same type, alpha and phantoms)."""
+    if isinstance(curve, CatmullRom):
+        return curve._with_points(pts)
+    return Polyline(pts, curve.closed)
 
 
 def _edit_curve[C](edge_id: int | None, make: Callable[[], C]) -> C:

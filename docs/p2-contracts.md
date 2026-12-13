@@ -344,6 +344,12 @@ scikit-fem（`MeshTri` と `ElementTriP1`、DOF i ＝ 節点 i）で組み立て
   3 種類から一つの順序グラフを作り、位相順（同順位は名前順）に適用する。制約のない作用どうしは名前順で並ぶので、
   他の作用の弧に作用する（切る・費用を課す）作用はそれを `after`/`before`/`depends_on` で宣言しなければならない
   （名前順に頼らない）。例：城壁は `after=("canals", "rivers", "roads")`、水路は `before=("rivers",)`、河川は `after=("roads",)`。
+- P6 で追加（`docs/p6-borders.md` §6.1、§12）：`Effect.feature_inputs: tuple[str, ...] | None`（フックが `ctx.features` から読む
+  地物レイヤの名前。既定 `None`＝どれでも読みうる）と `EffectContext.polity_state`（実行中の境界の状態 `PolityState`、無ければ
+  `None`）。シミュレーションは境界の状態が変わると、`feature_inputs` が `None` か `"polities"` を含む作用があるときだけ作用を
+  適用し直し、経路グラフを作り直す。組み込みの道路・川・灌漑と例の壁・ダム・運河は自分の層の名前 `(layer,)` を宣言する。
+  エンジン側の追加：`SystemContext.substream(*key)`（`RngStreams(seed).stream("system", 系の名前, *map(str, key))`。
+  出来事ごとの鍵つきの生成器。他の引きに依らない）、`World.atlas`（局所の平面の `ChartAtlas`、既定 `IdentityAtlas(mesh.crs)`）。
 - `load_effects(effects)`：`Effect` はそのまま、文字列は `eranshahr.effects` プラグイン名として作る
   （`Effect` でなければ `TypeError`、未知の名前は `PluginError`）。
 - `effect_order_graph(effects) -> EffectOrder`（P2d）：解決済みの順序グラフ。`EffectOrder(names, edges)` の `names` は適用順、
@@ -388,6 +394,9 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
 - 実装：`mesh.triangle_tree` で候補を絞り、shapely 2 の配列関数で内外判定・切断・面積・重心をまとめて計算する。
   三角形についての Python ループは書かない。目安：5 万三角形・50 面で 1 秒以内（実測 約 0.16 秒）。
   多角形でない入力は `TypeError`、無効な多角形は `ValueError`。
+- P6 で追加：`cut_matrix_on(mesh, polygons, triangles) -> csr (R, N)`：指定した三角形だけの寄与（増分の所属
+  `state.polity.UnitShares` 用）。あるノードの全三角形を挙げれば、その値は `cut_matrix` と和の順序の丸めまで一致する。
+  多角形をその場で `shapely.prepare` する（述語は厳密なまま）。
 
 ### `eranshahr.features.partition`（実装済・impl-partition）
 平面グラフ：頂点 `int ≥ 0 → (x, y)`、辺 `int ≥ 1 → PartitionEdge(curve, start, end, snapped=None)`、
@@ -430,6 +439,9 @@ P1 場の多角形上の積分を**重み**に還元する：`∫_{R∩mesh} f =
   - ループ辺の `snap_edge` はタグ付き辺の最短の閉路に沿い、ループの向きを保つ。
   - 追加の公開 API：`PartitionLayer.edge_polyline(edge_id)`（両側の面と検査が使う `tol` での折れ線）、定数 `BOUNDARY`（境界辺の `snapped`）。
   - 編集後は変わった辺と面だけを検査し直す。変わらない折れ線・多角形は再利用する。
+- P6 で追加（`docs/p6-borders.md` §12）：`move_control_points(edge_id, indices, xy)`（同じ辺の複数の内部制御点を動かし、
+  検査は結果に 1 回。1 点なら `move_control_point` と同じ結果）、`replace_edge_points(edge_id, points)`（辺の制御点を
+  置き換える。曲線の種類は保つ。端点は元の頂点と厳密に一致しなければ `ValueError`）。
 
 ### `eranshahr.features.area`（実装済・impl-areanet）
 `AreaLayer(areas=None, *, tol, properties=None)`：閉曲線（閉じた `CatmullRom` か `Polyline`）の集合。

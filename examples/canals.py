@@ -206,6 +206,7 @@ class CanalEffect(Effect):
         if not (math.isfinite(yield_factor) and yield_factor >= 0):
             raise ValueError(f"yield_factor must be finite and >= 0, got {yield_factor}")
         self.layer = layer
+        self.feature_inputs = (layer,)
         self.yield_layer = yield_layer
         self.irrigation_reach = float(irrigation_reach)
         self.yield_factor = float(yield_factor)

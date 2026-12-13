@@ -254,6 +254,7 @@ class DamEffect(Effect):
         if not (math.isfinite(downstream_reach) and downstream_reach >= 0):
             raise ValueError(f"downstream_reach must be finite and >= 0, got {downstream_reach}")
         self.layer = layer
+        self.feature_inputs = (layer,)
         self.elevation = elevation
         self.water = water
         self.reservoir_factor = float(reservoir_factor)

@@ -78,6 +78,7 @@ from eranshahr.systems.common import (
     FOOD_CAPACITY,
     FOOD_RATIO,
     POLITIES,
+    POLITY_STATE,
     POPULATION,
     URBAN_PULL,
     WAR_PRESSURE,
@@ -433,7 +434,7 @@ class Migration(System):
         self.params = params or MigrationParams()
         self.name = name
         self.inputs = (POPULATION, FOOD_CAPACITY, FOOD_RATIO)
-        self.optional = (WAR_PRESSURE, URBAN_PULL)
+        self.optional = (WAR_PRESSURE, URBAN_PULL, POLITY_STATE)
         self.outputs = (POPULATION,)
         self.after = after
         self.step = 1.0
