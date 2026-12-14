@@ -349,6 +349,31 @@ class BorderModelParams(BorderParams):
     siege_loss: Param = 0.05
     """Share of a besieging army lost to disease in a year of siege (camp disease;
     Landers 2003; 要確認), besides the campaign's attrition."""
+    field_share: Param = 1.0
+    """``c``: the share of a polity's soldiers it can field against one enemy in a year's
+    campaign (projection, §13.17): its army on a front is ``min(c, 1/k)`` of its soldiers
+    with ``k`` wars (other frontiers and garrisons hold the rest), and the losses of the
+    campaign (attrition, battle, siege) are shares of that army. Contests compare the two
+    sides' fielded strengths and a unit's defence is scaled by its defender's ``c``, so
+    with equal ``c`` only the costs of a war year change. A polity's ``field_share``
+    property overrides it (an era's or a state's capacity). 1: every soldier in the field
+    every year (the P6d.2 model). Pre-modern: 0.2 (§13.17: Justinian's army c. 150,000,
+    Agathias 5.13; field armies of 20,000-30,000 against Persia, Procopius *Wars* 1.13,
+    1.18; 要確認)."""
+    war_weariness: bool = False
+    """Weariness of the war (§13.17): a side's willingness to make peace in a war
+    (``X`` of the peace hazard) counts the weariness of *this* war only: its years, its
+    casualties, the people its enemy occupies, its share of the extra spending (Mueller
+    1973; Bennett & Stam 1996; Goemans 2000: the costs of the war at hand). The polity's
+    weariness from all its wars, decaying in peace, still sets what it can field
+    (fitness), its collapse and its cohesion. Off: the polity's weariness in every war
+    (the P6d.2 model)."""
+    winter_quarters: bool = False
+    """Seasonal campaigns (§13.17): an army that ends a campaign outside its side's own
+    land goes back to winter quarters in the nearest unit its side owns, and the next
+    year's campaign starts from there (occupied units stay garrisoned). Pre-modern armies
+    did not stay in the field between seasons (Lee 1993; Greatrex & Lieu 2002; Engels
+    1978 on supply). Off: an army stays where its campaign ended (the P6d.2 model)."""
     army_recovery_years: Param = 2.0
     """Years for a beaten army to recover its full condition (linear; 要確認)."""
     belief_bias: Param = 0.5
@@ -712,7 +737,10 @@ class BorderModel(HistoricalBorders):
         self._crisis_now: float | None = None
         self._armies: dict[tuple[str, FeatureId], _Army] = {}
         self._battle_loss: dict[FeatureId, float] = {}
+        self._war_loss: dict[tuple[FeatureId, str], float] = {}
+        self._war_weariness: dict[tuple[FeatureId, str], float] = {}
         self._army_share: dict[FeatureId, float] = {}
+        self._field: dict[FeatureId, float] = {}
         self._unit_costs: tuple[Any, Any, NDArray[np.float64]] | None = None
         self._rebel_shift: dict[FeatureId, tuple[FeatureId, float]] = {}
         self._ended_early: dict[str, float] = {}
@@ -978,6 +1006,7 @@ class BorderModel(HistoricalBorders):
         else:  # nothing accumulates for a mechanism that is off
             self._enemy_share.clear()
             self._battle_loss.clear()
+            self._war_loss.clear()
         if self.params.cohesion:
             secession = self._update_cohesion(ctx, work)
             if secession is not None:
@@ -990,6 +1019,57 @@ class BorderModel(HistoricalBorders):
             if drift is not None:
                 out.append(drift)
         return out
+
+    def _lose(self, polity: FeatureId, war: str, share: float) -> None:
+        """Count a battle's or a siege's loss (a share of the polity's soldiers) for the
+        weariness of the war (``war_weariness``)."""
+        if self.params.war_weariness:
+            key = (polity, war)
+            self._war_loss[key] = self._war_loss.get(key, 0.0) + share
+
+    def _war_gain(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        pol: FeatureId,
+        shares: Mapping[str, list[float]],
+        people: Mapping[FeatureId, float],
+        fiscal: float,
+    ) -> None:
+        """Add the year's weariness of each war ``pol`` fights to that war's (§13.17):
+        its war year, its casualties (attrition and battle and siege losses in it), the
+        people its enemies occupy, and an equal share of the polity's extra spending."""
+        p = self.params
+        dt = ctx.dt
+        wars = [w for w in self._active_wars(ctx.t) if pol in w.sides]
+        if not wars:
+            return
+        owned = [u for u in state.units.ids if state.owner[u] == pol]
+        total = sum(people.get(u, 0.0) for u in owned)
+        for w in wars:
+            enemy = next(s for s in w.sides if s != pol)
+            them = set(self._members(state, enemy, ctx.t))
+            share = float(np.mean(shares[w.name])) if w.name in shares else 0.0
+            cas = param(p.campaign_attrition) * share + self._war_loss.pop((pol, w.name), 0.0)
+            occ = (
+                sum(people.get(u, 0.0) for u in owned if state.controller[u] in them) / total
+                if total > 0
+                else 0.0
+            )
+            gain = (
+                param(p.war_year_weariness)
+                + param(p.casualty_weariness) * cas
+                + param(p.occupation_weariness) * occ
+            )
+            key = (pol, w.name)
+            self._war_weariness[key] = (
+                self._war_weariness.get(key, 0.0) + dt * gain + fiscal / len(wars)
+            )
+
+    def war_exhaustion(self, polity: FeatureId, war: str) -> float:
+        """``X`` of ``polity`` in the war ``war`` (``war_weariness``): ``1 - exp(-W)`` of
+        that war's weariness."""
+        return 1.0 - math.exp(-self._war_weariness.get((polity, war), 0.0))
 
     def _update_weariness(self, ctx: SystemContext, state: PolityState) -> None:
         """Weariness after the year's campaigns (§13.1) and the ``war_exhaustion`` rows."""
@@ -1042,7 +1122,10 @@ class BorderModel(HistoricalBorders):
                     + param(p.casualty_weariness) * (casualties / soldiers if soldiers > 0 else 0.0)
                     + param(p.occupation_weariness) * occupied
                 )
-                w1 = w0 + dt * gain + param(p.fiscal_weariness) * (max(0.0, f1) - max(0.0, f0))
+                fiscal = param(p.fiscal_weariness) * (max(0.0, f1) - max(0.0, f0))
+                w1 = w0 + dt * gain + fiscal
+                if p.war_weariness:
+                    self._war_gain(ctx, state, pol, shares.get(pol, {}), people, fiscal)
             else:
                 if measured:
                     self._peace_burden[pol] = level
@@ -1319,6 +1402,9 @@ class BorderModel(HistoricalBorders):
         if max(xa, xb) >= collapse:
             who = w.sides[0] if xa >= xb else w.sides[1]
             return Cause("collapse", max(xa, xb), detail=f"{who} exhausted beyond {collapse:g}")
+        if p.war_weariness:  # the will to make peace: this war's weariness (§13.17)
+            xa = self.war_exhaustion(w.sides[0], w.name)
+            xb = self.war_exhaustion(w.sides[1], w.name)
         ua, ub, score, sc = xa, xb, "", 0.0
         if p.bargaining:  # a losing side is the more willing: u = 1 - (1 - X)(1 - max(0, -s))
             sc = self._war_score(ctx, state, w)[0]
@@ -2595,6 +2681,12 @@ class BorderModel(HistoricalBorders):
             return state.units.ids[0]
         return max(pool, key=lambda u: (people.get(u, 0.0), str(u)))
 
+    def _field_share(self, state: PolityState, polity: FeatureId) -> float:
+        """``c`` of ``polity``: its ``field_share`` property, else the parameter."""
+        rec = state.polities.get(polity)
+        own = rec.properties.get("field_share") if rec is not None else None
+        return float(own) if own is not None else float(param(self.params.field_share))
+
     def _army_campaigns(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
         """The year's campaigns by field armies (§13.4): each side's army moves toward its
         objective, fights the enemy army where they meet, takes the units it enters
@@ -2626,7 +2718,8 @@ class BorderModel(HistoricalBorders):
         for w in wars:
             for s_ in w.sides:
                 fronts[s_] = fronts.get(s_, 0) + 1
-        self._army_share = {s_: 1.0 / n for s_, n in fronts.items()}
+        self._field = {s_: self._field_share(state, s_) for s_ in fronts}
+        self._army_share = {s_: min(self._field[s_], 1.0 / n) for s_, n in fronts.items()}
         for key in [k for k in self._armies if k not in live]:
             del self._armies[key]
         for w in wars:
@@ -2659,6 +2752,11 @@ class BorderModel(HistoricalBorders):
                 else:
                     army.condition = min(1.0, army.condition + recover + army.dispersed)
                     army.dispersed = 0.0
+                    if p.winter_quarters and state.owner[army.unit] not in sets[s_]:
+                        own = [u for u in ids if state.owner[u] in sets[s_]]
+                        if own:
+                            here_ = index[army.unit]
+                            army.unit = min(own, key=lambda u: (dist[here_, index[u]], str(u)))
                 army.trail = [army.unit]
                 army.besieged = None
             first = float(ctx.substream("armies", w.name, f"{t:g}").random()) < 0.5
@@ -2852,7 +2950,7 @@ class BorderModel(HistoricalBorders):
             fortified = places.fortified[u]
             pi = capture_probability(
                 strength_at(x, me, u),
-                float(pot[y][index[u]]) * (1.0 if them.unit == u else 0.5),
+                float(pot[y][index[u]]) * self._field[y] * (1.0 if them.unit == u else 0.5),
                 gamma=gamma,
                 fortified=fortified,
                 fort_defence=fort,
@@ -2892,6 +2990,7 @@ class BorderModel(HistoricalBorders):
                 sl = param(self.params.siege_loss)
                 f_ = self._army_share[x]
                 self._battle_loss[x] = self._battle_loss.get(x, 0.0) + sl * me.condition * f_
+                self._lose(x, w.name, sl * me.condition * f_)
                 me.condition *= 1.0 - sl
                 me.besieged = u
             if fortified or draw >= pi or last:
@@ -2989,6 +3088,8 @@ class BorderModel(HistoricalBorders):
         share = {x: fx, y: fy}
         self._battle_loss[lp] = self._battle_loss.get(lp, 0.0) + ll * lose.condition * share[lp]
         self._battle_loss[wp] = self._battle_loss.get(wp, 0.0) + lw * win.condition * share[wp]
+        self._lose(lp, w.name, ll * lose.condition * share[lp])
+        self._lose(wp, w.name, lw * win.condition * share[wp])
         self._signal(w, wp, 1.0)
         lose.dispersed += ld * lose.condition
         lose.condition *= max(0.0, 1.0 - ll - ld)

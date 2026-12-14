@@ -1607,3 +1607,75 @@ def test_a_gateway_borders_the_holders_of_its_entry_units() -> None:
     assert {r["a"], r["b"]} == {str(W), str(E)}
     # NW and SW: 200 km of perimeter less the 100 km they share with E's other units
     assert r["length_km"] == pytest.approx(200.0)
+
+
+# -- projection: the field share and winter quarters (§13.17) -------------------------
+
+
+def test_the_field_share_scales_the_costs_of_a_war_year_not_its_contests() -> None:
+    war = War("w-e", 1.0, 6.0, (W, E))
+    base = NoArmies(wars=(war,), armies=True, peace_hazard=0.0)
+    full = go([BorderModel(base)], state(west=1e3, east=2e3), years=6.0)
+    part = go([BorderModel(replace(base, field_share=0.2))], state(west=1e3, east=2e3), years=6.0)
+    assert owners(part) == owners(full)  # equal shares: the same contests
+    cas = {(r["t"], r["polity"]): r["casualties"] for r in full.recorder.rows("war_exhaustion")}
+    rows = [r for r in part.recorder.rows("war_exhaustion") if r["casualties"] > 0]
+    assert rows
+    for r in rows:  # exactly in the first year; later the lighter weariness keeps more men
+        tol = 1e-9 if r["t"] == 1.0 else 0.05
+        assert r["casualties"] == pytest.approx(0.2 * cas[(r["t"], r["polity"])], rel=tol)
+    # a polity's own field_share overrides the parameter
+    own = state(west=1e3, east=2e3)
+    recs = {
+        pid: PolityRecord(pid, {**rec.properties, "field_share": 0.2}, external=rec.external)
+        for pid, rec in own.polities.items()
+    }
+    own = PolityState(own.units, own.owner, own.controller, recs)
+    prop = go([BorderModel(base)], own, years=6.0)
+    assert [r["casualties"] for r in prop.recorder.rows("war_exhaustion")] == pytest.approx(
+        [r["casualties"] for r in part.recorder.rows("war_exhaustion")]
+    )
+
+
+def test_armies_go_back_to_winter_quarters_in_their_own_land() -> None:
+    war = War("w-e", 1.0, 8.0, (W, E))
+    p = armies_only(wars=(war,), army_table=True, winter_quarters=True)
+    sim = go([BorderModel(p)], state(west=10.0, east=5000.0), years=8.0)
+    rows = [r for r in sim.recorder.rows("armies") if r["side"] == str(E)]
+    o = owners(sim)
+    away = [r for r in rows if o[r["t"]][r["unit"]][0] != str(E)]
+    assert away  # E's army ends campaigns in W's land ...
+    for r in away:
+        nxt = next((q for q in rows if q["t"] == r["t"] + 1.0), None)
+        if nxt is not None:  # ... and starts the next one from its own
+            start = nxt["trail"].split(";")[0]
+            assert o[r["t"]][start][0] == str(E)
+    stay = go([BorderModel(replace(p, winter_quarters=False))], state(west=10.0, east=5000.0))
+    rows = [r for r in stay.recorder.rows("armies") if r["side"] == str(E)]
+    starts = [q["trail"].split(";")[0] for q in rows[1:]]
+    assert any(
+        owners(stay)[q["t"] - 1.0][u][0] != str(E) for q, u in zip(rows[1:], starts, strict=True)
+    )
+
+
+def test_the_will_to_make_peace_counts_the_weariness_of_this_war() -> None:
+    first, second = War("a", 1.0, 5.0, (W, E)), War("b", 6.0, 9.0, (W, E))
+    p = NoArmies(  # weariness from the war years only, so no side collapses
+        wars=(first, second),
+        peace_hazard=0.0,
+        war_weariness=True,
+        renewal=False,
+        campaign_attrition=0.0,
+        occupation_weariness=0.0,
+        fiscal_weariness=0.0,
+    )
+    model = BorderModel(p)
+    go([model], state(west=1e3, east=1e3), years=8.0)
+    for side in (W, E):
+        assert model.war_exhaustion(side, "a") > model.war_exhaustion(side, "b") > 0.0
+        # the polity's weariness carries the first war into the second
+        assert model.exhaustion(side) > model.war_exhaustion(side, "b")
+    off = BorderModel(replace(p, war_weariness=False))
+    go([off], state(west=1e3, east=1e3), years=8.0)
+    assert off.war_exhaustion(W, "a") == 0.0
+    assert off.exhaustion(W) == pytest.approx(model.exhaustion(W))

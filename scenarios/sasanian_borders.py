@@ -100,6 +100,8 @@ __all__ = [
     "EXTERNAL_PARAMS",
     "FORTRESSES",
     "NO_ARAB_CONQUEST",
+    "ONSET_PARAMS",
+    "PRE_MODERN_FIELD_SHARE",
     "ROME_PERSIA_BEFORE",
     "WAR_OUTCOMES",
     "Historical",
@@ -909,6 +911,26 @@ def units_at(timeline: Timeline, polity: FeatureId, t: float) -> tuple[FeatureId
     return tuple(sorted((u for u, o in timeline.owners[k].items() if o == polity), key=str))
 
 
+PRE_MODERN_FIELD_SHARE: Final = 0.2
+"""The share of its soldiers a pre-modern state fields against one enemy in a campaign
+(``docs/p6-borders.md`` §13.17): Justinian's army numbered some 150,000 (Agathias,
+*Histories* 5.13.7-8) and its field armies against Persia 20,000-30,000 (Procopius,
+*Wars* 1.13.23 Dara 530: 25,000; 1.18 Callinicum 531: 20,000), 0.13-0.2; the rest held
+the other frontiers and the garrisons (Lee 1993, *Information and Frontiers*; Haldon
+1999, *Warfare, State and Society in the Byzantine World*; 要確認)."""
+
+ONSET_PARAMS: Final[Mapping[str, Any]] = {
+    "onset": True,
+    "onset_history": ROME_PERSIA_BEFORE,
+    "field_share": PRE_MODERN_FIELD_SHARE,
+    "winter_quarters": True,
+    "war_weariness": True,
+}
+"""The border model's parameters of :class:`ModelledOnset`: onset with the wars before the
+branch, pre-modern projection (seasonal campaigns, a fifth of the soldiers in the field)
+and the weariness of each war for the will to make peace (§13.17)."""
+
+
 class ModelledOnset(Modelled):
     """:class:`Modelled` with war onset (``docs/p6-borders.md`` §13.16;
     ``docs/war-onset-survey.md`` §6): after the branch no Roman-Persian war hooks, the
@@ -917,9 +939,7 @@ class ModelledOnset(Modelled):
     at the branch, the Rashidun through :func:`entry_units` from 633). The Arab conquest
     stays a hook: the Rashidun's rise is outside the model, and not a test of onset."""
 
-    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        onset=True, onset_history=ROME_PERSIA_BEFORE
-    )
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(**ONSET_PARAMS)
 
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = dict(super().system_params(p))
@@ -940,11 +960,7 @@ class ModelledOnset(Modelled):
 
 
 def _without(term: str) -> BorderModelParams:
-    return BorderModelParams(
-        onset=True,
-        onset_history=ROME_PERSIA_BEFORE,
-        onset_terms=ONSET_TERMS - {term},
-    )
+    return BorderModelParams(**ONSET_PARAMS, onset_terms=ONSET_TERMS - {term})
 
 
 class ModelledOnsetNoLength(ModelledOnset):
