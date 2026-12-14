@@ -818,6 +818,24 @@ class ModelledInformationFuture(Modelled):
     )
 
 
+class ModelledInformationNoReputation(Modelled):
+    """:class:`ModelledInformation` without reputation in the stakes (``reputation_weight
+    = 0``, §13.13): the sensitivity's lower end."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        peace_hazard_form="information", reputation_weight=0.0
+    )
+
+
+class ModelledInformationReputation2(Modelled):
+    """:class:`ModelledInformation` with twice the reputation weight (``2``, §13.13): the
+    sensitivity's upper end."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        peace_hazard_form="information", reputation_weight=2.0
+    )
+
+
 class ModelledInformationOutcomes(ModelledInformation):
     """:class:`ModelledInformation` with the historical outcomes (the settlement sets
     only the size of the cession)."""

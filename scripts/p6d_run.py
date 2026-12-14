@@ -57,9 +57,9 @@ from scenarios.sasanian_borders import (  # noqa: E402
     Historical,
     Modelled,
     ModelledInformation,
-    ModelledInformationFuture,
+    ModelledInformationNoReputation,
     ModelledInformationOutcomes,
-    ModelledOutcomes,
+    ModelledInformationReputation2,
     history_data,
     model_wars,
 )
@@ -75,11 +75,12 @@ SCENARIOS = (
     Historical,
     Modelled,
     ModelledInformation,
-    ModelledInformationFuture,
-    ModelledOutcomes,
+    ModelledInformationNoReputation,
+    ModelledInformationReputation2,
     ModelledInformationOutcomes,
 )
 MODELS = tuple(c.__name__ for c in SCENARIOS[1:])
+OUTCOMES = next(m for m in MODELS if m.endswith("Outcomes"))  # the outcomes mode drawn
 
 
 def war_label(treaty: Any) -> str:
@@ -518,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
     for ax, p in zip(axes, (SAS, ROME, ARAB), strict=True):
         ref_line = [areas(tl_owner(t), unit_area).get(p, 0.0) / 1e9 for t in years_all]
         ax.plot(years_all, ref_line, color="k", lw=1.5, label="timeline")
-        for name, colour in (("Modelled", COLOURS[p]), ("ModelledOutcomes", "#2c3e50")):
+        for name, colour in (("Modelled", COLOURS[p]), (OUTCOMES, "#2c3e50")):
             grid = np.array(
                 [
                     [areas(o[t], unit_area).get(p, 0.0) / 1e9 for t in years_all]
@@ -539,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     dense = [float(t) for t in range(300, 701, 10)]
     fig, ax = plt.subplots(figsize=(9, 4))
     for p in (SAS, ROME, ARAB):
-        for name, ls in (("Modelled", "-"), ("ModelledOutcomes", "--")):
+        for name, ls in (("Modelled", "-"), (OUTCOMES, "--")):
             grid = np.array(
                 [[iou(o[t], tl_owner(t), unit_area, p) for t in dense] for o in owners[name]]
             )

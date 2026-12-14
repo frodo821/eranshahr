@@ -336,6 +336,11 @@ class BorderModelParams(BorderParams):
     the stake (Goemans 2000, *War and Punishment*; Iklé 1971; Fearon 1994; Staw 1976;
     0: off; 要確認). A succession crisis (a new ruler) starts the count again (Goemans
     2000; Croco 2011)."""
+    reputation_weight: Param = 1.0
+    """``ρ``: the weight of reputation in a side's stake (§13.13): what conceding here
+    puts at risk elsewhere (its other frontiers in a war between polities; its units
+    prone to secede in a civil war), counted at ``ρ`` of their surplus (Walter 2006;
+    Weisiger & Yarhi-Milo 2015; 1: at par with the front, 0: off; 要確認)."""
     siege_signal: Param = 1.0
     """The weight of a fortress's fall as a signal, against a battle's 1 (要確認)."""
 
@@ -545,6 +550,10 @@ class BorderModel(HistoricalBorders):
         self._losers: set[FeatureId] = set()
         self._beliefs: dict[str, _Beliefs] = {}
         self._gain: dict[FeatureId, float] = {}
+        self._far: tuple[float, dict[tuple[FeatureId, int], NDArray[np.float64]]] = (
+            math.nan,
+            {},
+        )
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -1216,17 +1225,18 @@ class BorderModel(HistoricalBorders):
         self, ctx: SystemContext, state: PolityState, w: War
     ) -> tuple[float, float, float, float]:
         """Each side's expected cost of one more year of war and the raise of its demand
-        by the costs it has paid, both in units of the stake (§13.8, §13.11):
+        by the costs it has paid, both in units of the side's stake (§13.8, §13.11-13):
         ``(c_a, c_b, d_a, d_b)``.
 
         The year's expected weariness gain ``ΔW`` (the last war year's, else ``w_dur``) is
         a cost in years of the side's surplus ``Y`` (``W`` = 1: one year's surplus, §13.6);
         it costs more the less capacity is left (over ``fitness``: exhaustion and crisis);
-        the stake is worth ``v / r`` (``v``: the yearly surplus of both sides' front units,
-        ``r``: ``discount_rate``): ``c = r ΔW Y / (fitness v)``. The paid costs ``σ = r
-        (W - W_0) Y / v`` (``W_0``: at the war's start or the side's last new ruler) raise
-        the demand by ``d = κ (1 - exp(-σ))``. A side without surplus in the area (an
-        external polity) counts the stake as its resources (``Y = v``)."""
+        the side's stake is worth ``V / r`` (``r``: ``discount_rate``), ``V`` the yearly
+        surplus of both sides' front units ``v`` plus its reputation ``ρ R`` (§13.13,
+        :meth:`_stakes`): ``c = r ΔW Y / (fitness V)``. The paid costs ``σ = r (W - W_0)
+        Y / V`` (``W_0``: at the war's start or the side's last new ruler) raise the demand
+        by ``d = κ (1 - exp(-σ))``. A side without surplus in the area (an external
+        polity) counts its stake as its resources (``Y = V``)."""
         p = self.params
         t = ctx.t
         sa, sb = set(self._members(state, w.sides[0], t)), set(self._members(state, w.sides[1], t))
@@ -1236,21 +1246,89 @@ class BorderModel(HistoricalBorders):
         v = sum(unit_surplus.get(u, 0.0) for u in stake)
         if not v > 0:
             return 1.0, 1.0, 0.0, 0.0  # nothing of value is contested: nothing to fight for
+        stakes = self._stakes(ctx, state, w, (sa, sb), stake, unit_surplus, v)
         surplus = self._totals(ctx, state, SURPLUS)
         r = param(p.discount_rate)
         kappa = param(p.sunk_commitment)
         beliefs = self._beliefs.get(w.name)
         costs, raises = [], []
         for k, (s_, members) in enumerate(zip(w.sides, (sa, sb), strict=True)):
+            big_v = stakes[k]
             gain = self._gain.get(s_, param(p.war_year_weariness))
             y = sum(surplus.get(m, 0.0) for m in members)
             if not y > 0:
-                y = v
+                y = big_v
             fit = max(self.fitness(s_), 1e-9)
-            costs.append(r * gain * y / (fit * v))
+            costs.append(r * gain * y / (fit * big_v))
             paid = self._weariness.get(s_, 0.0) - (beliefs.paid_from[k] if beliefs else 0.0)
-            raises.append(kappa * (1.0 - math.exp(-r * max(0.0, paid) * y / v)))
+            raises.append(kappa * (1.0 - math.exp(-r * max(0.0, paid) * y / big_v)))
         return costs[0], costs[1], raises[0], raises[1]
+
+    def _stakes(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        w: War,
+        sides: tuple[set[FeatureId], set[FeatureId]],
+        stake: set[FeatureId],
+        unit_surplus: Mapping[FeatureId, float],
+        v: float,
+    ) -> tuple[float, float]:
+        """Each side's yearly stake ``V`` (§13.13): the front ``v`` plus its reputation
+        ``ρ R`` (``ρ``: ``reputation_weight``).
+
+        - A civil war (Walter 2006, 2009): the parent's ``R`` is the surplus of its other
+          units weighted by their own secession propensity ``1 - exp(-c/λ)`` (``c``: route
+          cost from its capital, as the secession hazard, §13.3): conceding invites more
+          secessions. The rebels' stake is their whole polity: ``v`` plus the surplus of
+          their units off the front (no reputation).
+        - A war between polities (Fearon 1995; Powell 2006; Weisiger & Yarhi-Milo 2015):
+          a side's ``R`` is the surplus of its units on its other frontiers (next to a
+          unit of a polity on neither side), not on this front: conceding here invites
+          challenges there."""
+        rho = param(self.params.reputation_weight)
+        a = w.sides[0]
+        sa, sb = sides
+        if any(w is c for c in self._civil):
+            rebels = sum(
+                unit_surplus.get(u, 0.0)
+                for u in state.units.ids
+                if state.owner[u] in sb and u not in stake
+            )
+            if not rho > 0:
+                return v, v + rebels
+            places = self._places(ctx, state)
+            if self._far[0] != ctx.t:  # once a year per parent and units layer
+                self._far = (ctx.t, {})
+            key = (a, id(state.units))
+            if key not in self._far[1]:
+                self._far[1][key] = self._capital_cost(ctx, state, a)
+            far = self._far[1][key]
+            lam = param(self.params.lambda_logistics)
+            rep = 0.0
+            for u in state.units.ids:
+                if u in stake or state.owner[u] not in sa or state.controller[u] not in sa:
+                    continue
+                c = float(far[places.node[u]])
+                if math.isfinite(c):
+                    rep += unit_surplus.get(u, 0.0) * (1.0 - math.exp(-c / lam))
+            return v + rho * rep, v + rebels
+        if not rho > 0:
+            return v, v
+        adj = state.units.adjacency()
+        both = sa | sb
+        out = []
+        for mine in (sa, sb):
+            rep = 0.0
+            for u in state.units.ids:
+                if u in stake or state.owner[u] not in mine:
+                    continue
+                if any(
+                    state.owner[n] not in both and state.owner[n] != UNOWNED for n in adj.get(u, ())
+                ):
+                    rep += unit_surplus.get(u, 0.0)
+            out.append(v + rho * rep)
+        return out[0], out[1]
 
     def _settlement(
         self, ctx: SystemContext, state: PolityState, w: War

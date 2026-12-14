@@ -1183,3 +1183,55 @@ def test_costs_paid_raise_the_demand_and_a_new_ruler_forgets_them() -> None:
     shaken = paid(cohesion=True, crisis_rate=1e3, crisis_years=1.0, secession_rate=0.0)
     ds = [r["paid_a"] for r in shaken]
     assert any(b < a for a, b in itertools.pairwise(ds))
+
+
+def test_reputation_raises_the_stake_of_a_side_with_other_frontiers() -> None:
+    """§13.13: W also borders R (its unit SW): conceding to E puts that frontier at
+    risk, so W's stake is larger and each year of war costs it less of it; E has no other
+    frontier off the front."""
+    own = {NW: W, SW: W, NE: E, SE: R}
+    recs = {W: PolityRecord(W, PROPS), E: PolityRecord(E, PROPS), R: PolityRecord(R, PROPS)}
+    start = PolityState(layer(), own, own, recs)
+    war = War("w-e", 1.0, 30.0, (W, E))
+
+    def rows(rho: float) -> dict[float, dict[str, Any]]:
+        p = informed(wars=(war,), peace_hazard=0.0, reputation_weight=rho)
+        sim = go([BorderModel(p), PolitySystem()], start, years=4.0)
+        return {r["t"]: r for r in sim.recorder.rows("war_beliefs")}
+
+    off, on = rows(0.0), rows(1.0)
+    assert off
+    for t, r in off.items():
+        assert on[t]["cost_a"] < r["cost_a"]
+        assert on[t]["cost_b"] == pytest.approx(r["cost_b"])
+
+
+def test_a_parent_with_restless_provinces_fights_a_secession_harder() -> None:
+    """§13.13 (Walter 2006): the parent's stake in a civil war counts its other units by
+    their own propensity to secede; the rebels' stake is their whole polity."""
+
+    def rows(rho: float) -> list[dict[str, Any]]:
+        p = informed(
+            cohesion=True,
+            crisis_rate=1e3,
+            secession_rate=5.0,
+            crisis_years=30.0,
+            peace_hazard=0.0,
+            reputation_weight=rho,
+        )
+        far = cities(("cap", (5_000.0, 5_000.0), 1000.0))
+        recs = {W: PolityRecord(W, PROPS, capital=feature_id("city", "cap"))}
+        own = {NW: W, SW: W, NE: W, SE: W}
+        start = PolityState(layer(), own, own, recs)
+        sim = go([_Shaken(p), PolitySystem()], start, years=3.0, seed=6, features={"cities": far})
+        return sorted(
+            (r for r in sim.recorder.rows("war_beliefs") if "civil war" in r["war"]),
+            key=lambda r: (r["t"], r["war"]),
+        )
+
+    off, on = rows(0.0), rows(1.0)
+    assert off
+    assert [(r["t"], r["war"]) for r in on] == [(r["t"], r["war"]) for r in off]
+    assert any(b["cost_a"] < a["cost_a"] for a, b in zip(off, on, strict=True))
+    assert all(b["cost_a"] <= a["cost_a"] + 1e-12 for a, b in zip(off, on, strict=True))
+    assert all(b["cost_b"] == pytest.approx(a["cost_b"]) for a, b in zip(off, on, strict=True))
