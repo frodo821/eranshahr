@@ -191,6 +191,17 @@ P3 で取り込んだデータ（版を固定。詳細と API は `docs/p3-data.
 | Natural Earth | 5.1.1、10m の coastline・land | スクリプト（`naciscdn.org`） | パブリックドメイン（free） | land はカスピ海を水域とし、ウルミア湖は陸に含む |
 | Pleiades（P4） | places の日次ダンプ `20261212`（大きさと sha256 を固定） | スクリプト（`atlantides.org/downloads/pleiades/dumps/`。日付つきのダンプは約 1 週間で消えるので、消えたら `Pleiades("latest")`） | CC-BY-3.0（attribution。© Ancient World Mapping Center and Institute for the Study of the Ancient World） | 都市の位置（代表点）と年代。都市の一覧そのものはシナリオで選ぶ（`scenarios/sasanian_cities.py`）。詳細は `docs/p4-engine.md` |
 
+G2 で取り込んだ全球のデータ（`docs/global.md` §3.1、§6 G2。ライセンスは 2026-12-15 に確かめ直した）：
+
+| データ | 版・解像度 | 取得 | ライセンス（再配布の区分） | 決定・注意 |
+|---|---|---|---|---|
+| ETOPO 2022（60″） | v1、60″ の surface、全球 1 ファイル `ETOPO_2022_v1_60s_N90W180_surface.tif`（465,969,062 B） | スクリプト（`ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/`、`Etopo2022("60s")`） | CC0-1.0（free）。P3 と同じ製品の別の解像度。NCEI のメタデータの頁はこの日 503 で読めず、利用者の手引きにライセンスの文は無い：P3 の記録を継ぐ | 版の文字列 `2022v1-60s-surface`（15″ の製品と鍵が分かれる）。標高は 5′ に、`subgrid_terrain` は 10′ のブロックに |
+| CHELSA-TraCE21k bio18・bio19 | v1.0、30″、最も暖かい・寒い四半期の降水（kg m⁻² quarter⁻¹）。1 世紀あたり bio18 約 208 MB、bio19 約 179 MB | スクリプト（bio01・bio12 と同じ URL の形） | **CC-BY-SA-4.0 として扱う**（EnviDat の license 欄は CC BY-SA 4.0、説明文は CC BY 2.0：揺れはそのまま） | 全球は 30″ を 10 倍に間引いて 5′（帯ごとに読む） |
+| HydroRIVERS（9 地域） | v1.0、af・ar・as・au・eu・gr・na・sa・si（計 555,124,304 B） | スクリプト（`HydroRivers(HYDRORIVERS_REGIONS)`） | HydroSHEDS v1 License Agreement（**restricted**）。全地域で同じ（技術文書 v1.4 の付録 A）：商用も含めて無料で使えるが、データ単体の再配布はできない | 上流面積 1000 km² 以上を全球の製品に |
+| Natural Earth の湖 | `ne_10m_lakes`（リリースは 5.1.1、zip の `VERSION.txt` は 5.0.0。coastline は 5.0.0-pre9、land は 5.1.1） | スクリプト | パブリックドメイン（free）。ただし利用規約は、欧州の河川・湖の一部が JRC から「世界の基図を作るため」の非独占の許諾で来たと書く | 貯水池（`featurecla = 'Reservoir'`、1,355 のうち 230：ナセル湖、ヴォルタ湖など）を除く。湖岸は現代（アラル海は南北に分かれた形）。カスピ海は湖ではなく陸の外 |
+| HYDE 3.5（全球） | P3 と同じファイル | **手動**（§3.3） | CC-BY-4.0（attribution） | 全球の切り出しは bbox が違うので別の鍵。lower/upper はファイルの `source` 属性で確かめる（違えば拒む） |
+| 全球の都市（Reba, Reitsma & Seto 2016） | — | **取り込んでいない**（ライセンスが不明確） | NASA の記録（Earthdata CMR、`CIESIN_SEDAC_USPAT_HUP`）の利用条件は「非商用・帰属・継承」（CC BY-NC-SA に相当、SPDX は書かれていない）。figshare の 3 件（doi:10.6084/m9.figshare.2059494・2059497・2059500）はライセンス欄が空。論文は CC BY 4.0 だがデータとは別 | 所有者の判断を待つ（`docs/global.md` §6 G2 の状況） |
+
 ライセンスは各層の出所（`Source.detail`）に `licence <SPDX> (<区分>)` として記録され、`check_export` が restricted を含む
 書き出しに警告（`strict=True` で例外）を出す。
 

@@ -22,6 +22,15 @@ Units are converted to the standard layers (:mod:`eranshahr.layers.names`):
   (dimensionless; divided by the cell's ellipsoidal area), so it integrates to an area.
   Already-fractional data (``1``, ``fraction``, ``%``) are accepted too.
 
+Global extraction (G2, ``docs/global.md`` §3.3): ``extract`` with the bbox
+``(-180, -90, 180, 90)`` cuts the whole grid (a different key from the regional crops;
+``data/cache/hyde35`` is untouched). The ``lower`` and ``upper`` files have the same names
+and differ only in their global attribute ``source`` (``gbc2025_7apr_lower`` / ``_upper``
+/ ``_base``): a file whose ``source`` names another variant than its directory is refused
+(:func:`file_variant`). :data:`HYDE_FILES` pins the size and SHA-256 of the files the
+regional products were cut from; :func:`check_files` compares the files in place with
+them (a different version must be reported before it is extracted).
+
 Uncertainty: the ``lower`` and ``upper`` variants bound the estimate. See
 :func:`eranshahr.data.layers.blend_layers` for a layer interpolating between them by a
 parameter ``q`` in [0, 1], which a scenario can declare uncertain.
@@ -30,15 +39,17 @@ parameter ``q`` in [0, 1], which a scenario can declare uncertain.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
 import numpy as np
+import rasterio
 from numpy.typing import NDArray
 
-from eranshahr.data.cache import Product
+from eranshahr.data.cache import Product, file_sha256
 from eranshahr.data.grid import GeoRaster, GridSpec, cell_areas
 from eranshahr.data.licence import Licence, Redistribution
 from eranshahr.data.paths import DataPaths
@@ -53,10 +64,13 @@ from eranshahr.data.sources.base import (
 
 __all__ = [
     "HYDE_DOI_URL",
+    "HYDE_FILES",
     "HYDE_LICENCE",
     "HYDE_VARIANTS",
     "Hyde35",
+    "check_files",
     "convert_units",
+    "file_variant",
     "hyde_year",
     "select_times",
 ]
@@ -84,6 +98,33 @@ _FILES: Final = MappingProxyType(
         "total_irrigated": "total_irrigated.nc",
     }
 )
+HYDE_FILES: Final = MappingProxyType(
+    {
+        "base/population_density.nc": (
+            671_927_878,
+            "af7dc3caee97d51d29646e9e7602ccceac2dd3491c3bc0b5f1296ff1e3bb229a",
+        ),
+        "base/cropland.nc": (
+            460_859_103,
+            "ea71b622de314bc79649cab79c8bc5587e50fe512ba1661b8115c9bb07ad9d26",
+        ),
+        "base/total_irrigated.nc": (
+            77_161_027,
+            "8caf51fe08cf26bc6d9ed5a29eb56d325ba75c5a0353bc7b5bf7dceda53caeb5",
+        ),
+        "lower/population_density.nc": (
+            664_259_208,
+            "e597c2226d1a229528178ebe27c15cebd77177491a01a14d37c67a8d49464110",
+        ),
+        "upper/population_density.nc": (
+            672_534_149,
+            "b69528e3d2d30abdee13ecf2e766541cbf8f308c49c61b216bc0ea48aead7b3c",
+        ),
+    }
+)
+"""``<variant>/<file>`` -> (bytes, SHA-256) of the HYDE 3.5 files the regional products
+were extracted from (their sidecars, 2026-12-13; ``docs/global.md`` §3.3)."""
+
 _NAMES: Final = MappingProxyType(
     {
         "population_density": ("population_density", "popd", "popdens"),
@@ -153,6 +194,39 @@ def select_times(available: Sequence[float], times: Sequence[float]) -> tuple[in
     return tuple(range(first, last + 1))
 
 
+_VARIANT_TAG: Final = re.compile(r"_(base|lower|upper)\b")
+
+
+def file_variant(path: Path) -> str | None:
+    """The variant named by a HYDE netCDF file's global attribute ``source``
+    (``gbc2025_7apr_upper`` -> ``"upper"``), or ``None`` if it names none."""
+    with rasterio.open(path) as ds:
+        subs = list(ds.subdatasets)
+        tags = ds.tags() if not subs else {}
+    if subs:
+        with rasterio.open(subs[0]) as ds:
+            tags = ds.tags()
+    found = _VARIANT_TAG.search(str(tags.get("NC_GLOBAL#source", "")))
+    return found.group(1) if found else None
+
+
+def check_files(paths: DataPaths, *, sha256: bool = True) -> dict[str, str]:
+    """The HYDE files present under ``<raw>/hyde35/`` that differ from :data:`HYDE_FILES`
+    (``{"<variant>/<file>": "what differs"}``; empty when all present files match). Sizes
+    are compared first, SHA-256 (slow: ~2 GB) only if ``sha256``."""
+    out: dict[str, str] = {}
+    for name, (size, digest) in HYDE_FILES.items():
+        path = paths.raw_dir("hyde35", *name.split("/"))
+        if not path.is_file():
+            continue
+        actual = path.stat().st_size
+        if actual != size:
+            out[name] = f"size {actual} != {size}"
+        elif sha256 and file_sha256(path) != digest:
+            out[name] = "sha256 differs"
+    return out
+
+
 class Hyde35(SourceBase):
     """HYDE 3.5 for one uncertainty ``variant`` (``base``, ``lower`` or ``upper``)."""
 
@@ -174,7 +248,9 @@ class Hyde35(SourceBase):
                 "(Utrecht University Yoda; a browser check blocks scripts.)\n"
                 f"Open the data package and its netCDF files for the '{variant}' estimate\n"
                 "(base = baseline, lower / upper = the uncertainty bounds), and download\n"
-                "the files listed below (population_density.nc at least)."
+                "the files listed below (population_density.nc at least).\n"
+                "lower and upper have the same file names: check that the global attribute\n"
+                f"'source' ends in _{variant} (ncdump -h <file> | grep source)."
             ),
         )
 
@@ -205,6 +281,12 @@ class Hyde35(SourceBase):
 
         def compute() -> ExtractResult:
             (path,) = self.require(paths, variable)
+            named = file_variant(path)
+            if named is not None and named != self.variant:
+                raise ValueError(
+                    f"{path}: the file's 'source' attribute names the {named!r} estimate, "
+                    f"but it sits in the {self.variant!r} directory"
+                )
             info = netcdf_info(path, _NAMES[variable])
             available = [hyde_year(t) for t in info.times]
             idx = tuple(range(len(available))) if times is None else select_times(available, times)

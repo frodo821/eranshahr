@@ -3,15 +3,20 @@
 ====================  =====================================================================
 name                  source
 ====================  =====================================================================
-``chelsa``            :class:`~.chelsa.ChelsaTrace21k` (CHELSA-TraCE21k v1.0: bio01, bio12)
+``chelsa``            :class:`~.chelsa.ChelsaTrace21k` (CHELSA-TraCE21k v1.0: bio01, bio12,
+                      bio18, bio19)
 ``cliopatria``        :class:`~.cliopatria.Cliopatria` (polity borders v0.2.2, CC BY 4.0)
-``etopo``             :class:`~.etopo.Etopo2022` (ETOPO 2022 15" surface elevation)
+``etopo``             :class:`~.etopo.Etopo2022` (ETOPO 2022 15" tiles; ``"60s"``: global file)
 ``hyde35``            :class:`~.hyde.Hyde35` (HYDE 3.5, base variant; manual download)
-``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region)
+``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region;
+                      any of the 9 regions)
 ``grwl``              :class:`~.grwl.Grwl` (GRWL v01.01 river widths)
-``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land)
+``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land,
+                      lakes)
 ``pleiades``          :class:`~.pleiades.Pleiades` (Pleiades places dump, CC BY 3.0)
 ====================  =====================================================================
+
+Every source reads a window across the antimeridian (a bbox with east up to 360, G2).
 """
 
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
