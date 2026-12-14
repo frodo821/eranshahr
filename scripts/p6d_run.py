@@ -57,9 +57,8 @@ from scenarios.sasanian_borders import (  # noqa: E402
     Historical,
     Modelled,
     ModelledInformation,
-    ModelledInformationNoReputation,
     ModelledInformationOutcomes,
-    ModelledInformationReputation2,
+    ModelledOutcomes,
     history_data,
     model_wars,
 )
@@ -75,8 +74,7 @@ SCENARIOS = (
     Historical,
     Modelled,
     ModelledInformation,
-    ModelledInformationNoReputation,
-    ModelledInformationReputation2,
+    ModelledOutcomes,
     ModelledInformationOutcomes,
 )
 MODELS = tuple(c.__name__ for c in SCENARIOS[1:])
@@ -410,8 +408,17 @@ def main(argv: list[str] | None = None) -> int:
         hits = 0
         n_treaties = 0
         crisis_scores: list[float] = []
+        rate: dict[str, list[float]] = {}  # battles per war-year, per member
+        declined: dict[str, list[float]] = {}
         for s in seeds:
             evs = list(e.events(s))
+            n_battles: dict[str, int] = {}
+            n_declined: dict[str, int] = {}
+            for ev in evs:
+                if ev.kind in ("battle", "battle_declined") and " (" in ev.summary:
+                    war_ = ev.summary.rsplit(" (", 1)[1].split(",", 1)[0]
+                    into = n_battles if ev.kind == "battle" else n_declined
+                    into[war_] = into.get(war_, 0) + 1
             spells: dict[str, list[tuple[float, float]]] = {}
             for ev in evs:
                 if ev.kind == "succession_crisis" and " until " in ev.summary:
@@ -424,6 +431,9 @@ def main(argv: list[str] | None = None) -> int:
                 if war not in starts:
                     continue
                 dur.setdefault(war, []).append(ev.t - starts[war])
+                years_ = max(ev.t - starts[war], 1.0)
+                rate.setdefault(war, []).append(n_battles.get(war, 0) / years_)
+                declined.setdefault(war, []).append(float(n_declined.get(war, 0)))
                 n_treaties += 1
                 sides = str(ev.region).split("|")
                 score = next((c.value for c in ev.causes if c.name == "war score"), None)
@@ -438,12 +448,27 @@ def main(argv: list[str] | None = None) -> int:
             "coincident": hits,
             "treaties": n_treaties,
             "crisis_side_score": crisis_scores,
+            "battles_per_year": rate,
+            "declined": declined,
         }
         print(f"  {name}")
         print(
             "    "
             + "  ".join(
                 f"{w[:14]}: {q(v)}" for w, v in sorted(dur.items(), key=lambda kv: starts[kv[0]])
+            )
+        )
+        print(
+            "    battles/war-year "
+            + "  ".join(
+                f"{w[:14]}: {q(v)}" for w, v in sorted(rate.items(), key=lambda kv: starts[kv[0]])
+            )
+        )
+        print(
+            "    battles declined "
+            + "  ".join(
+                f"{w[:14]}: {q(v)}"
+                for w, v in sorted(declined.items(), key=lambda kv: starts[kv[0]])
             )
         )
         print(

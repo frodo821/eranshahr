@@ -310,10 +310,25 @@ class BorderModelParams(BorderParams):
     march_range: Param = 1.5e6
     """Route cost (m-equivalent) an army covers in a year's campaign: about 20 km a day
     for 75 days (Engels 1978; 要確認)."""
-    battle_loss_loser: Param = 0.3
-    """Share of its army the loser of a battle loses (要確認)."""
-    battle_loss_winner: Param = 0.1
-    """Share of its army the winner of a battle loses (要確認)."""
+    battle_loss_loser: Param = 0.15
+    """Share of its army the loser of a battle loses killed or captured: most losses of
+    a pre-modern battle fall on the beaten side in the rout (Sabin 2000, "The Face of
+    Roman Battle"; Bodart 1916; Clodfelter 2017: losers some 10-20 %; 要確認)."""
+    battle_loss_winner: Param = 0.05
+    """Share of its army the winner of a battle loses killed (Sabin 2000: victors about
+    5 %; 要確認)."""
+    battle_dispersal: Param = 0.15
+    """Share of its army the loser of a battle loses for the year by dispersal in the
+    rout: men who scatter and come back by the next campaign (Delbrück; 要確認). Not
+    casualties (no weariness)."""
+    seek_battle: Param = 0.6
+    """An army seeks battle only with a clear advantage: its chance in the contest there
+    at least this (Vegetius III.9, III.26; the Strategikon of Maurice, VIII; the Fabian
+    strategy). A weaker army declines and withdraws (to a neighbouring unit its side
+    holds, or into a fortress) unless it is caught or defends its capital (要確認)."""
+    siege_loss: Param = 0.05
+    """Share of a besieging army lost to disease in a year of siege (camp disease;
+    Landers 2003; 要確認), besides the campaign's attrition."""
     army_recovery_years: Param = 2.0
     """Years for a beaten army to recover its full condition (linear; 要確認)."""
     belief_bias: Param = 0.5
@@ -441,6 +456,8 @@ def _components(
 class _Army:
     unit: FeatureId
     condition: float
+    dispersed: float = 0.0
+    """The share scattered in a rout this year: back by the next campaign."""
 
 
 @dataclass
@@ -1977,7 +1994,8 @@ class BorderModel(HistoricalBorders):
                 if army is None:
                     self._armies[(w.name, s_)] = _Army(self._home(ctx, state, s_), 1.0)
                 else:
-                    army.condition = min(1.0, army.condition + recover)
+                    army.condition = min(1.0, army.condition + recover + army.dispersed)
+                    army.dispersed = 0.0
             first = float(ctx.substream("armies", w.name, f"{t:g}").random()) < 0.5
             for x, y in ((a, b), (b, a)) if first else ((b, a), (a, b)):
                 self._march(
@@ -2068,10 +2086,16 @@ class BorderModel(HistoricalBorders):
         # objective: an enemy army in our land; else the enemy army if within reach and
         # the odds there favour us; else the most valuable enemy-held unit, by distance
         here = index[me.unit]
+        seek = param(self.params.seek_battle)
+
+        def odds(u: FeatureId) -> float:
+            """``x``'s chance in a battle at ``u`` (0.5 if neither has strength there)."""
+            sx_, sy_ = strength_at(x, me, u), strength_at(y, them, u)
+            return capture_probability(sx_, sy_, gamma=gamma) if sx_ + sy_ > 0 else 0.5
+
         goal: FeatureId | None = None
-        if held_by(them.unit, mine) or (
-            dist[here, index[them.unit]] <= reach
-            and strength_at(x, me, them.unit) >= strength_at(y, them, them.unit)
+        if odds(them.unit) >= seek and (
+            held_by(them.unit, mine) or dist[here, index[them.unit]] <= reach
         ):
             goal = them.unit
         else:
@@ -2117,13 +2141,31 @@ class BorderModel(HistoricalBorders):
             if u == them.unit:  # the armies meet (or already share a unit)
                 if w.name in fought:  # one battle a war a year; else they face off
                     return
-                fought.add(w.name)
-                won = self._battle(
-                    ctx, state, w, x, y, me, them, u, pot, index, gamma, held_by, causes_all
-                )
-                if not won:
+                if odds(u) < seek:  # no clear advantage: no attack, the armies face off
                     return
-                last = True  # the victor holds the field and may take the unit this year
+                # the weaker army declines battle if it can: into a fortress, or back to a
+                # neighbouring unit its side holds; not from its capital (§13.4, A)
+                refuge = self._refuge(ctx, state, y, them, u, held_by, index)
+                if refuge is not None:
+                    self._decline(ctx, w, x, y, them, u, refuge, odds(u), causes_all)
+                    if refuge != u:
+                        them.unit = refuge
+                    if i > 0:
+                        me.unit = u
+                    if not held_by(u, theirs) or u in taken:
+                        continue
+                    # the unit (or the fortress the army shut itself in) is attacked below
+                fought.add(w.name)
+                won = (
+                    None
+                    if refuge is not None
+                    else self._battle(
+                        ctx, state, w, x, y, me, them, u, pot, index, gamma, held_by, causes_all
+                    )
+                )
+                if won is False:
+                    return
+                last = won is True  # the victor holds the field and may take the unit
             if i > 0:
                 me.unit = u
             if not held_by(u, theirs) or u in taken:
@@ -2169,8 +2211,66 @@ class BorderModel(HistoricalBorders):
                     occupy.append((u, x, _Occupation(w.name, x, t, ev.id)))
                 if not causes_all or causes_all[-1].name != f"war {w.name}":
                     causes_all.append(Cause(f"war {w.name}", None, detail="field armies"))
+            if fortified:  # a year of siege: camp disease (§13.4, A)
+                sl = param(self.params.siege_loss)
+                f_ = self._army_share[x]
+                self._battle_loss[x] = self._battle_loss.get(x, 0.0) + sl * me.condition * f_
+                me.condition *= 1.0 - sl
             if fortified or draw >= pi or last:
                 return  # a siege, a check or a battle takes the rest of the year
+
+    def _refuge(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        y: FeatureId,
+        them: _Army,
+        u: FeatureId,
+        held_by: Callable[[FeatureId, set[FeatureId]], bool],
+        index: Mapping[FeatureId, int],
+    ) -> FeatureId | None:
+        """Where side ``y``'s army at ``u`` avoids a battle it would likely lose (§13.4,
+        A): ``u`` itself if it holds a fortress there (it shuts itself in: a siege), else
+        the neighbouring unit its side holds nearest its home; ``None`` if it cannot
+        (caught in the open, or at its capital, which it will not abandon)."""
+        home = self._home(ctx, state, y)
+        if u == home:
+            return None
+        side = set(self._members(state, y, ctx.t))
+        if self._places(ctx, state).fortified[u] and held_by(u, side):
+            return u
+        own = [v for v in state.units.adjacency().get(u, ()) if held_by(v, side)]
+        if not own:
+            return None
+        dist = self._unit_cost_matrix(ctx, state)
+        return min(own, key=lambda v: (dist[index[v], index[home]], str(v)))
+
+    def _decline(
+        self,
+        ctx: SystemContext,
+        w: War,
+        x: FeatureId,
+        y: FeatureId,
+        them: _Army,
+        u: FeatureId,
+        refuge: FeatureId,
+        pi: float,
+        causes_all: list[Cause],
+    ) -> None:
+        """The ``battle_declined`` event: ``y``'s army avoids ``x``'s at ``u``."""
+        how = "shuts itself in the fortress" if refuge == u else f"withdraws to {refuge}"
+        ctx.log.event(
+            "battle_declined",
+            f"{y} declines battle at {u} and {how} ({w.name}, π={pi:.2f} for {x})",
+            magnitude=pi,
+            unit="probability",
+            region=str(u),
+            causes=(
+                Cause(f"war {w.name}", None),
+                Cause("pi", pi, detail=f"{x}'s chance in a battle there"),
+                Cause("seek_battle", param(self.params.seek_battle)),
+            ),
+        )
 
     def _battle(
         self,
@@ -2205,12 +2305,15 @@ class BorderModel(HistoricalBorders):
         win, lose = (me, them) if won else (them, me)
         wp, lp = (x, y) if won else (y, x)
         ll, lw = param(p.battle_loss_loser), param(p.battle_loss_winner)
-        # the losses as a share of the polity's soldiers (its army is its share of them)
+        ld = param(p.battle_dispersal)
+        # the killed as a share of the polity's soldiers (its army is its share of them);
+        # the dispersed are out for the year only (no casualties)
         share = {x: fx, y: fy}
         self._battle_loss[lp] = self._battle_loss.get(lp, 0.0) + ll * lose.condition * share[lp]
         self._battle_loss[wp] = self._battle_loss.get(wp, 0.0) + lw * win.condition * share[wp]
         self._signal(w, wp, 1.0)
-        lose.condition *= 1.0 - ll
+        lose.dispersed += ld * lose.condition
+        lose.condition *= max(0.0, 1.0 - ll - ld)
         win.condition *= 1.0 - lw
         win.unit = u
         # the loser falls back to the neighbouring unit its side holds nearest its home
@@ -2233,6 +2336,7 @@ class BorderModel(HistoricalBorders):
                 Cause("pi", pi),
                 Cause("draw", draw, detail="keyed stream (battle, war, year, unit)"),
                 Cause("battle_loss_loser", ll),
+                Cause("battle_dispersal", ld),
                 Cause("battle_loss_winner", lw),
             ),
         )

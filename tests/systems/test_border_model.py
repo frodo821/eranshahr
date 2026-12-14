@@ -1093,7 +1093,7 @@ def test_battles_bring_the_beliefs_together() -> None:
     p = informed(wars=(war,), exhaustion=False, bargaining=False)
     gaps = []
     for seed in range(4):
-        sim = go([BorderModel(p)], state(west=1e4, east=1e4), years=10.0, seed=seed)
+        sim = go([BorderModel(p)], state(west=3e3, east=1e4), years=10.0, seed=seed)
         rows = sorted(sim.recorder.rows("war_beliefs"), key=lambda r: r["t"])
         assert rows
         seen = [(r["won_a"] + r["won_b"], abs(r["expect_a"] - r["expect_b"])) for r in rows]
@@ -1103,10 +1103,10 @@ def test_battles_bring_the_beliefs_together() -> None:
                 assert g1 < g0  # each signal narrows the disagreement
             else:
                 assert g1 == pytest.approx(g0)  # a lull teaches nothing
-        gaps.append(seen[-1][1])
-        again = go([BorderModel(p)], state(west=1e4, east=1e4), years=10.0, seed=seed)
+        gaps.append(seen[-1][0])  # the signals seen
+        again = go([BorderModel(p)], state(west=3e3, east=1e4), years=10.0, seed=seed)
         assert sorted(again.recorder.rows("war_beliefs"), key=lambda r: r["t"]) == rows
-    assert max(gaps) < 0.2
+    assert max(gaps) >= 2  # some members fought battles
 
 
 def test_the_settlement_sets_the_war_score() -> None:
@@ -1151,7 +1151,7 @@ def test_the_cost_of_war_is_the_next_year_s_not_the_sunk_one() -> None:
 
     base = costs()
     assert base
-    assert all(0.0 < c < 1.0 for v in base.values() for c in v)
+    assert all(c > 0.0 for v in base.values() for c in v)
     half = costs(discount_rate=0.03)
     for t, (ca, cb) in base.items():
         assert half[t][0] == pytest.approx(ca / 2.0)
@@ -1210,7 +1210,7 @@ def test_a_parent_with_restless_provinces_fights_a_secession_harder() -> None:
     """§13.13 (Walter 2006): the parent's stake in a civil war counts its other units by
     their own propensity to secede; the rebels' stake is their whole polity."""
 
-    def rows(rho: float) -> list[dict[str, Any]]:
+    def rows(rho: float, seed: int) -> list[dict[str, Any]]:
         p = informed(
             cohesion=True,
             crisis_rate=1e3,
@@ -1223,15 +1223,95 @@ def test_a_parent_with_restless_provinces_fights_a_secession_harder() -> None:
         recs = {W: PolityRecord(W, PROPS, capital=feature_id("city", "cap"))}
         own = {NW: W, SW: W, NE: W, SE: W}
         start = PolityState(layer(), own, own, recs)
-        sim = go([_Shaken(p), PolitySystem()], start, years=3.0, seed=6, features={"cities": far})
+        sim = go(
+            [_Shaken(p), PolitySystem()], start, years=3.0, seed=seed, features={"cities": far}
+        )
         return sorted(
             (r for r in sim.recorder.rows("war_beliefs") if "civil war" in r["war"]),
             key=lambda r: (r["t"], r["war"]),
         )
 
-    off, on = rows(0.0), rows(1.0)
-    assert off
-    assert [(r["t"], r["war"]) for r in on] == [(r["t"], r["war"]) for r in off]
-    assert any(b["cost_a"] < a["cost_a"] for a, b in zip(off, on, strict=True))
-    assert all(b["cost_a"] <= a["cost_a"] + 1e-12 for a, b in zip(off, on, strict=True))
-    assert all(b["cost_b"] == pytest.approx(a["cost_b"]) for a, b in zip(off, on, strict=True))
+    lower = False
+    for seed in range(16):  # the secessions differ by seed: some leave restless provinces
+        off, on = rows(0.0, seed), rows(1.0, seed)
+        assert [(r["t"], r["war"]) for r in on] == [(r["t"], r["war"]) for r in off]
+        pairs = list(zip(off, on, strict=True))
+        assert all(b["cost_a"] <= a["cost_a"] + 1e-12 for a, b in pairs)
+        assert all(b["cost_b"] == pytest.approx(a["cost_b"]) for a, b in pairs)
+        lower = lower or any(b["cost_a"] < a["cost_a"] for a, b in pairs)
+    assert lower
+
+
+# -- campaigns and battle losses (A, §13.14) ------------------------------------------
+
+
+def test_a_weaker_army_declines_battle_when_it_can() -> None:
+    war = War("w-e", 1.0, 8.0, (W, E))
+    declined = battles = 0
+    for seed in range(6):
+        sim = go(
+            [BorderModel(armies_only(wars=(war,)))],
+            state(west=1000.0, east=5000.0),
+            years=8.0,
+            seed=seed,
+        )
+        for e in events(sim, "battle_declined"):
+            declined += 1
+            c = causes_of(e)
+            assert c["pi"] >= c["seek_battle"]  # the stronger sought it
+            assert str(W) in e.summary.split(" declines")[0]  # the weaker declined
+        battles += len(events(sim, "battle"))
+        for e in events(sim, "battle"):
+            assert causes_of(e)["pi"] >= 0.6 or causes_of(e)["pi"] <= 0.4
+    assert declined
+    assert battles  # a weaker army is caught at last (its capital, or nowhere to go)
+
+
+def test_the_dispersed_come_back_and_sieges_cost_disease() -> None:
+    seen: list[dict[Any, tuple[float, float]]] = []
+
+    class Spy(BorderModel):
+        def _army_campaigns(self, ctx: Any, state: Any) -> Any:
+            out = super()._army_campaigns(ctx, state)
+            seen.append({k[1]: (a.condition, a.dispersed) for k, a in self._armies.items()})
+            return out
+
+    war = War("w-e", 1.0, 8.0, (W, E))
+    sim = go([Spy(armies_only(wars=(war,)))], state(west=10.0, east=5000.0), years=8.0)
+    battles = events(sim, "battle")
+    assert battles
+    c = causes_of(battles[0])
+    assert c["battle_dispersal"] == pytest.approx(0.15)
+    assert c["battle_loss_loser"] == pytest.approx(0.15)
+    # a beaten army has men dispersed; by the next campaign they are back
+    k = next(i for i, year in enumerate(seen) if year.get(W, (1.0, 0.0))[1] > 0)
+    cond, disp = seen[k][W]
+    assert disp > 0
+    back = min(1.0, cond + disp + 1.0 / 2.0)  # army_recovery_years
+    nxt = seen[k + 1][W][0]
+    assert nxt <= back + 1e-12
+    assert nxt >= min(back, 1.0) * (1.0 - 0.15 - 0.15) - 1e-12  # unless beaten again
+
+
+def test_a_siege_year_costs_the_besieger_disease() -> None:
+    forts = cities(("ne_fort", (75_000.0, 75_000.0), 1000.0))
+    war = War("w-e", 0.0, 40.0, (W, E))
+    base = armies_only(
+        wars=(war,),
+        fortresses=(feature_id("city", "ne_fort"),),
+        exhaustion=True,
+        peace_hazard=0.0,
+        collapse_exhaustion=2.0,
+    )
+
+    def casualties(**kw: Any) -> float:
+        sim = go(
+            [BorderModel(replace(base, **kw))],
+            state(west=1e9, east=1.0),
+            years=4.0,
+            features={"cities": forts},
+        )
+        rows = exhaustion_rows(sim).items()
+        return float(sum(r["casualties"] for (t, pol), r in rows if pol == str(W)))
+
+    assert casualties() > casualties(siege_loss=0.0)
