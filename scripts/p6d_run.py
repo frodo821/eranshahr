@@ -56,10 +56,10 @@ from scenarios.sasanian_borders import (  # noqa: E402
     UMAYYADS,
     Historical,
     Modelled,
-    ModelledCohesion,
+    ModelledInformation,
+    ModelledInformationOutcomes,
     ModelledOutcomes,
     ModelledP6d,
-    ModelledSheroe,
     history_data,
     model_wars,
 )
@@ -74,12 +74,20 @@ COLOURS = {SAS: "#c0392b", ROME: "#8e44ad", ARAB: "#27ae60"}
 SCENARIOS = (
     Historical,
     ModelledP6d,
-    ModelledCohesion,
     Modelled,
+    ModelledInformation,
     ModelledOutcomes,
-    ModelledSheroe,
+    ModelledInformationOutcomes,
 )
 MODELS = tuple(c.__name__ for c in SCENARIOS[1:])
+
+
+def war_label(treaty: Any) -> str:
+    """The war a treaty ends; civil wars grouped by parent ("civil wars of <parent>")."""
+    war = str(treaty.summary).split("peace ending ", 1)[1].split(": ", 1)[0]
+    if war.startswith("civil war "):
+        return f"civil wars of {str(treaty.region).split('|', 1)[0]}"
+    return war
 
 
 def merged(p: str) -> str:
@@ -311,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
             for ev in e.events(s):
                 if ev.kind != "treaty":
                     continue
-                war = ev.summary.split("peace ending ", 1)[1].split(":", 1)[0]
+                war = war_label(ev)
                 rows.setdefault(war, []).append(ev.t)
                 early[war] = early.get(war, 0) + ("before" in ev.summary)
                 ceded_n.setdefault(war, []).append(float(ev.magnitude or 0.0))
@@ -411,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
             for ev in evs:
                 if ev.kind != "treaty":
                     continue
-                war = ev.summary.split("peace ending ", 1)[1].split(":", 1)[0]
+                war = war_label(ev)
                 if war not in starts:
                     continue
                 dur.setdefault(war, []).append(ev.t - starts[war])
@@ -441,6 +449,39 @@ def main(argv: list[str] | None = None) -> int:
             f"    treaties with a belligerent in crisis during the war: {hits}/{n_treaties};"
             f" war score of the crisis side {q(crisis_scores)}"
         )
+
+    # the information peace hazard (§13.8): signals before the peace, lull years, and the
+    # disagreement left at the end of each war
+    print("\nbeliefs (information hazard): per war, median [5-95 %] over members")
+    summary["beliefs"] = {}
+    for name in MODELS:
+        e = ens[name]
+        tabs = [e.table(s, "war_beliefs").to_pylist() for s in seeds]
+        if not any(tabs):
+            continue
+        bel: dict[str, dict[str, list[float]]] = {}
+        for rows_ in tabs:
+            by: dict[str, list[dict[str, Any]]] = {}
+            for r in rows_:
+                by.setdefault(str(r["war"]), []).append(r)
+            for war, rs in by.items():
+                if war not in starts:
+                    continue
+                rs.sort(key=lambda r: float(r["t"]))
+                n = [float(r["won_a"]) + float(r["won_b"]) for r in rs]
+                lulls = sum(1 for k, v in enumerate(n) if v == (n[k - 1] if k else 0.0))
+                d = bel.setdefault(war, {"signals": [], "lulls": [], "gap": [], "range": []})
+                d["signals"].append(n[-1])
+                d["lulls"].append(float(lulls))
+                d["gap"].append(abs(float(rs[-1]["expect_a"]) - float(rs[-1]["expect_b"])))
+                d["range"].append(float(rs[-1]["range"]))
+        summary["beliefs"][name] = bel
+        print(f"  {name}")
+        for war, d in sorted(bel.items(), key=lambda kv: starts[kv[0]]):
+            print(
+                f"    {war[:14]:14s} signals {q(d['signals'])}  lull years {q(d['lulls'])}"
+                f"  last |E_a-E_b| {q(d['gap'])}  last range {q(d['range'])}"
+            )
 
     # outcomes only: which units the treaties cede, against the history's (§8.2-3)
     print("\nunits ceded at the peace against the history's (Jaccard; median [5-95 %])")

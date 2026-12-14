@@ -5,6 +5,7 @@ flight on cession."""
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import replace
 from typing import Any
 
@@ -956,3 +957,176 @@ def test_a_polity_on_two_fronts_splits_its_strength() -> None:
     model = BorderModel(armies_only(wars=wars))
     go([model, PolitySystem()], start, years=2.0)
     assert model._army_share == {W: 0.5, E: 1.0, R: 1.0}
+
+
+# -- the review of (1)-(4) (2026-12-14) ----------------------------------------------
+
+
+def test_at_most_one_battle_per_war_a_year() -> None:
+    """Regression: a beaten army with no unit to fall back to stayed, and the other
+    side's march met it again: the same battle twice in a year with the same draw."""
+    war = War("w-e", 1.0, 8.0, (W, E))
+    n = 0
+    for west, east in ((10.0, 5000.0), (1e4, 1e4)):
+        for seed in range(6):
+            p = armies_only(wars=(war,))
+            sim = go([BorderModel(p)], state(west=west, east=east), years=8.0, seed=seed)
+            years = [e.t for e in events(sim, "battle")]
+            n += len(years)
+            assert len(years) == len(set(years))
+    assert n
+
+
+def test_armies_never_take_a_third_polity_s_unit() -> None:
+    """Regression: an army took a unit its enemy held of a polity not in the war (only
+    the controller was checked); such units are closed to the war's armies."""
+    own = {NW: W, SW: E, NE: E, SE: R}
+    ctrl = {NW: W, SW: W, NE: E, SE: R}
+    recs = {
+        W: PolityRecord(W, {**PROPS, "external_strength": 1e3}, external=True),
+        E: PolityRecord(E, PROPS),
+        R: PolityRecord(R, {**PROPS, "external_strength": 1e9}, external=True),
+    }
+    start = PolityState(layer(), own, ctrl, recs, occupied_since={SW: 0.0})
+    wars = (War("w1", 1.0, 10.0, (W, E)), War("w2", 1.0, 6.0, (R, W)))
+    for seed in range(4):
+        sim = go([BorderModel(armies_only(wars=wars, max_occupations=1))], start, 11.0, seed=seed)
+        assert not [
+            e for e in events(sim, "occupation") if e.region == str(SW) and "w2" in e.summary
+        ]
+
+
+class _Shaken(BorderModel):
+    def cohesion(self, polity: Any) -> float:
+        return 0.2
+
+
+def test_rebels_stand_when_their_parent_has_ended() -> None:
+    """Regression: "rebels reunited" gave the units to a parent that had ended in another
+    war (ValueError)."""
+    war = War("e-w", 1.0, 2.0, (E, W))
+    p = NoArmies(
+        wars=(war,),
+        crisis_rate=1e3,
+        secession_rate=1e3,
+        crisis_years=30.0,
+        exhaustion=False,
+        peace_hazard=0.0,
+    )
+    sim = go([_Shaken(p), PolitySystem()], state(east=1e9), years=12.0, seed=5)
+    assert any(e.region == str(W) for e in events(sim, "polity_ended"))
+    civil = [e for e in events(sim, "treaty") if "civil war polity:w-" in e.summary]
+    assert civil
+    assert all("rebels reunited" not in causes_of(e) for e in civil)
+
+
+def test_the_civil_war_rule_holds_without_bargaining() -> None:
+    """Regression: with ``bargaining`` off a civil war's peace never reunited the rebels."""
+    p = NoArmies(crisis_rate=1e3, secession_rate=1e3, crisis_years=2.0, bargaining=False)
+    sim = go([_Shaken(p), PolitySystem()], state(), years=3.0, seed=0)
+    civil = [e for e in events(sim, "treaty") if "civil war" in e.summary]
+    reunited = [e for e in civil if "rebels reunited" in causes_of(e)]
+    assert reunited
+    rebels = {e.summary.split("civil war ", 1)[1].split(": ", 1)[0] for e in reunited}
+    assert rebels <= {e.region for e in events(sim, "polity_ended")}
+
+
+def test_no_battle_without_any_strength() -> None:
+    """Regression: two armies without strength fought, and side ``x`` always lost."""
+    war = War("w-e", 1.0, 6.0, (W, E))
+    sim = go([BorderModel(armies_only(wars=(war,)))], state(), years=4.0)  # no strengths
+    assert not events(sim, "battle")
+
+
+def test_attrition_on_two_fronts_follows_the_army_share() -> None:
+    """Regression: attrition counted each front against the whole army (battle losses
+    already took the army share)."""
+    seen: list[dict[Any, dict[str, list[float]]]] = []
+
+    class Spy(BorderModel):
+        def _update_weariness(self, ctx: Any, state: Any) -> None:
+            seen.append({k: dict(v) for k, v in self._enemy_share.items()})
+            super()._update_weariness(ctx, state)
+
+    own = {NW: W, SW: W, NE: E, SE: R}
+    recs = {W: PolityRecord(W, PROPS), E: PolityRecord(E, PROPS), R: PolityRecord(R, PROPS)}
+    start = PolityState(layer(), own, own, recs)
+    wars = (War("w-e", 1.0, 5.0, (W, E)), War("w-r", 1.0, 5.0, (W, R)))
+    p = BorderModelParams(wars=wars, bargaining=False, cohesion=False, peace_hazard=0.0)
+    go([Spy(p), PolitySystem()], start, years=3.0)
+    shares = [v for year in seen for v in year.get(W, {}).values()]
+    assert shares
+    assert all(0.0 <= x <= 0.5 for v in shares for x in v)  # W fields half its army in each
+
+
+def test_nothing_accumulates_for_exhaustion_when_it_is_off() -> None:
+    war = War("w-e", 1.0, 8.0, (W, E))
+    model = BorderModel(armies_only(wars=(war,)))
+    sim = go([model], state(west=10.0, east=5000.0), years=6.0)
+    assert events(sim, "battle")
+    assert model._enemy_share == {}
+    assert model._battle_loss == {}
+
+
+# -- the information peace hazard (§13.8) --------------------------------------------
+
+
+def test_the_information_hazard_needs_a_bargaining_range() -> None:
+    from eranshahr.systems.border_model import PEACE_HAZARDS, PeaceTerms
+
+    h = PEACE_HAZARDS["information"]
+    # a thinks it wins 70 %, b thinks a wins 40 %: a demands 0.7 - c_a, b gives 0.4 + c_b
+    apart = PeaceTerms(0.1, 0.1, 0.1, 0.1, 0.0, 2.0, 1.0, 0.7, 0.4, 0.1, 0.1)
+    assert h(apart) == 0.0
+    tired = replace(apart, cost_a=0.2, cost_b=0.1)
+    assert h(tired) == pytest.approx(1.0)
+    agreed = replace(apart, expect_a=0.5, expect_b=0.5)
+    assert h(agreed) == pytest.approx(1.0)
+
+
+def informed(**kw: Any) -> BorderModelParams:
+    return BorderModelParams(**{"cohesion": False, "peace_hazard_form": "information", **kw})
+
+
+def test_battles_bring_the_beliefs_together() -> None:
+    war = War("w-e", 1.0, 30.0, (W, E))
+    p = informed(wars=(war,), exhaustion=False, bargaining=False)
+    gaps = []
+    for seed in range(4):
+        sim = go([BorderModel(p)], state(west=1e4, east=1e4), years=10.0, seed=seed)
+        rows = sorted(sim.recorder.rows("war_beliefs"), key=lambda r: r["t"])
+        assert rows
+        seen = [(r["won_a"] + r["won_b"], abs(r["expect_a"] - r["expect_b"])) for r in rows]
+        for (n0, g0), (n1, g1) in itertools.pairwise(seen):
+            assert n1 >= n0
+            if n1 > n0:
+                assert g1 < g0  # each signal narrows the disagreement
+            else:
+                assert g1 == pytest.approx(g0)  # a lull teaches nothing
+        gaps.append(seen[-1][1])
+        again = go([BorderModel(p)], state(west=1e4, east=1e4), years=10.0, seed=seed)
+        assert sorted(again.recorder.rows("war_beliefs"), key=lambda r: r["t"]) == rows
+    assert max(gaps) < 0.2
+
+
+def test_the_settlement_sets_the_war_score() -> None:
+    war = War("w-e", 1.0, 30.0, (W, E))
+    sim = go([BorderModel(informed(wars=(war,)))], state(west=300.0, east=3000.0), years=12.0)
+    (treaty,) = events(sim, "treaty")
+    c = causes_of(treaty)
+    assert c["war score"] == pytest.approx(2.0 * c["settlement"] - 1.0)
+    assert {f"belief {W}", f"belief {E}", f"cost of war {W}", "signals"} <= set(c)
+    assert c["war score"] < 0  # the far stronger east gains
+
+
+def test_the_information_form_is_inert_in_the_p6d_model() -> None:
+    war = War("w-e", 1.0, 6.0, (W, E))
+    a = go([BorderModel(P6d(wars=(war,)))], state(west=10.0, east=50.0), years=8.0)
+    b = go(
+        [BorderModel(P6d(wars=(war,), peace_hazard_form="information"))],
+        state(west=10.0, east=50.0),
+        years=8.0,
+    )
+    assert [(e.t, e.kind, e.summary) for e in a.log.events] == [
+        (e.t, e.kind, e.summary) for e in b.log.events
+    ]

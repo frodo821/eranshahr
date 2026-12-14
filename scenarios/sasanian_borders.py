@@ -798,6 +798,23 @@ class ModelledCohesion(Modelled):
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(armies=False)
 
 
+class ModelledInformation(Modelled):
+    """:class:`Modelled` with the information peace hazard (``docs/p6-borders.md``
+    §13.8): a war ends when battles and sieges have brought the two sides' beliefs close
+    enough for a bargaining range, and the settlement sets the cessions."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        peace_hazard_form="information"
+    )
+
+
+class ModelledInformationOutcomes(ModelledInformation):
+    """:class:`ModelledInformation` with the historical outcomes (the settlement sets
+    only the size of the cession)."""
+
+    outcomes: ClassVar[bool] = True
+
+
 SHEROE: Final = MortalityShock(
     "plague of Sheroe",
     ce(627),
