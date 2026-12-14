@@ -420,6 +420,10 @@ class BorderModelParams(BorderParams):
     onset_length_exponent: Param = 1.0
     """``alpha_L``: the hazard grows as ``(L/L_0)^alpha_L`` (attacks per frontier cell: Turchin
     et al. 2013; contiguity: Bremer 1992)."""
+    onset_length_cap: Param = 3.0
+    """``L_cap``: the length factor is ``min(L/L_0, L_cap)^alpha_L``. A stopgap: scattered
+    cessions make frontiers of 6,000-10,000 km between two polities (§13.16), which the
+    cession's contiguity should prevent (an open issue)."""
     onset_parity: Param = 0.6
     """``β_P``: ``exp(-β_P |2π - 1|)``, preponderance keeps the peace (Bremer 1992:
     0.61)."""
@@ -429,13 +433,13 @@ class BorderModelParams(BorderParams):
     since the peace, §13.15)."""
     onset_shift_years: Param = 20.0
     """``τ_Δ``: the time constant of the balance's moving mean (要確認)."""
-    onset_rivalry: Param = 0.7
-    """``β_R``: ``exp(β_R R)``, ``R`` the pair's past wars decayed with ``τ_R`` (Goertz &
-    Diehl 1993; Diehl & Goertz 2000; 要確認)."""
+    onset_rivalry: Param = 2.93
+    """``β_R``: ``exp(β_R R)``, ``R`` in [0, 1] the pair's share of recent years at war,
+    weighted ``exp(-(t - s)/τ_R)`` (Goertz & Diehl 1993; Diehl & Goertz 2000). The survey
+    wanted about x3 for a rivalry of historical intensity; Rome-Persia spent 35-40 % of
+    its years at war, so ``β_R = ln 3 / 0.375`` (§13.16; 要確認)."""
     onset_rivalry_years: Param = 50.0
     """``τ_R`` (要確認)."""
-    onset_rivalry_max: Param = 3.0
-    """``R_max``: the cap on ``R`` (要確認)."""
     onset_claims: Param = 1.0
     """``β_C``: ``exp(β_C C)``, ``C`` the value of the units a side ceded to the other at a
     peace and the other still owns, over its front, decayed with ``τ_C`` (Vasquez 1993;
@@ -465,7 +469,7 @@ class BorderModelParams(BorderParams):
     onset_max_years: Param = 30.0
     """The cap on an onset war's length (its peace normally comes first; 要確認)."""
     onset_history: tuple[War, ...] = ()
-    """Wars before the model's start that count in the rivalry ``R`` (not fought)."""
+    """Wars before the model's start whose years count in the rivalry ``R`` (not fought)."""
     gateways: tuple[tuple[FeatureId, float], ...] = ()
     """External polities that enter the area at a time without a war (their rise is
     outside the model), with the onset's pairs through the exposed edges of their entry
@@ -718,7 +722,7 @@ class BorderModel(HistoricalBorders):
         self._renew_h: dict[frozenset[FeatureId], float] = {}
         self._onset_ready = False
         self._onset_mean: dict[frozenset[FeatureId], float] = {}
-        self._onset_past: dict[frozenset[FeatureId], list[float]] = {}
+        self._rivalry: dict[frozenset[FeatureId], tuple[float, float]] = {}
         self._claims: dict[tuple[FeatureId, FeatureId], list[tuple[FeatureId, float]]] = {}
         self._hunger: dict[FeatureId, list[float]] = {}
         self._pastoral: NDArray[np.bool_] | None = None
@@ -1673,6 +1677,10 @@ class BorderModel(HistoricalBorders):
         decay = {u: math.exp(-(t - tc) / tau) for u, tc in lost}
         return min(1.0, sum(vals[u] * w for u, w in decay.items()) / total)
 
+    @staticmethod
+    def _pair_key(key: frozenset[FeatureId]) -> tuple[str, ...]:
+        return tuple(sorted(map(str, key)))
+
     def _onset(self, ctx: SystemContext, state: PolityState) -> bool:
         """Wars that start this year between neighbouring polities not at war (§13.16;
         keyed draws ``("onset", a, b, year)``, ``a < b``), with the hazard of the survey's
@@ -1681,11 +1689,16 @@ class BorderModel(HistoricalBorders):
         p = self.params
         t, dt = ctx.t, ctx.dt
         on = p.onset_terms
-        if not self._onset_ready:
+        tau_r = param(p.onset_rivalry_years)
+        if not self._onset_ready:  # the years at war before the start, decayed to it
             self._onset_ready = True
+            t0 = self._start
             for w in p.onset_history:
-                if w.end <= self._start + 1e-9:
-                    self._onset_past.setdefault(frozenset(w.sides), []).append(w.end)
+                ws, we = min(w.start, t0), min(w.end, t0)
+                k = frozenset(w.sides)
+                r0 = self._rivalry.get(k, (0.0, t0))[0]
+                share = math.exp(-(t0 - we) / tau_r) - math.exp(-(t0 - ws) / tau_r)
+                self._rivalry[k] = (min(1.0, r0 + share), t0)
         heads = self._heads(state, t)
         lengths = self._frontiers(state, heads)
         food, past, rain_data = self._onset_shares(ctx, state, heads)
@@ -1700,16 +1713,17 @@ class BorderModel(HistoricalBorders):
         strength = self._strengths(ctx)
         h0, l0, alpha = param(p.onset_hazard), param(p.onset_length), param(p.onset_length_exponent)
         b_p, b_d, tau_d = param(p.onset_parity), param(p.onset_shift), param(p.onset_shift_years)
-        b_r, tau_r, r_max = (
-            param(p.onset_rivalry),
-            param(p.onset_rivalry_years),
-            param(p.onset_rivalry_max),
-        )
+        b_r, l_cap = param(p.onset_rivalry), param(p.onset_length_cap)
+        # R: the share of recent years at war (this year's state counts for this year)
+        for key in sorted(set(lengths) | fighting | set(self._rivalry), key=self._pair_key):
+            r0, t_ref = self._rivalry.get(key, (0.0, t - dt))
+            decay = math.exp(-(t - t_ref) / tau_r)
+            self._rivalry[key] = (r0 * decay + (1.0 - decay) * (key in fighting), t)
         b_c, b_o = param(p.onset_claims), param(p.onset_weakness)
         b_f, b_n = param(p.onset_food), param(p.onset_steppe)
         keep = 1.0 - math.exp(-dt / tau_d)
         started = False
-        for key in sorted(lengths, key=lambda k: tuple(sorted(map(str, k)))):
+        for key in sorted(lengths, key=self._pair_key):
             a, b = sorted(key, key=str)
             pi = self._balance(ctx, state, a, b, strength)
             lo = math.log(pi / (1.0 - pi))
@@ -1720,13 +1734,9 @@ class BorderModel(HistoricalBorders):
             truce = key in self._truces
             shift = lo - mean if ("shift" in on and not truce) else 0.0
             length = lengths[key]
-            f_len = (length / l0) ** alpha if "length" in on else 1.0
+            f_len = min(length / l0, l_cap) ** alpha if "length" in on else 1.0
             f_par = math.exp(-b_p * abs(2.0 * pi - 1.0)) if "parity" in on else 1.0
-            rivalry = 0.0
-            if "rivalry" in on:
-                rivalry = min(
-                    r_max, sum(math.exp(-(t - te) / tau_r) for te in self._onset_past.get(key, ()))
-                )
+            rivalry = self._rivalry[key][0] if "rivalry" in on else 0.0
             ca = cb = 0.0
             if "claims" in on:
                 ca, cb = self._claim(ctx, state, a, b), self._claim(ctx, state, b, a)
@@ -2344,8 +2354,7 @@ class BorderModel(HistoricalBorders):
             self._step_treaties.append(ev.id)
             if self.params.renewal and not self._is_civil(w):
                 self._truce(ctx, state, w, bargained, ev.id)
-            if self.params.onset:  # the pair's rivalry and the claims (§13.16)
-                self._onset_past.setdefault(frozenset(w.sides), []).append(t)
+            if self.params.onset:  # the claims (§13.16)
                 for to, us in ceded.items():
                     for u in us:
                         frm = state.owner[u]

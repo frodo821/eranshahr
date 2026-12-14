@@ -1503,7 +1503,7 @@ def test_the_onset_hazard_is_the_product_of_its_terms() -> None:
             0.01
             * (r["length_km"] / 1000.0)
             * math.exp(-0.6 * abs(2.0 * r["balance"] - 1.0))
-            * math.exp(abs(r["shift"]) + 0.7 * r["rivalry"])
+            * math.exp(abs(r["shift"]) + 2.93 * r["rivalry"])
             * math.exp(max(r["claims_a"], r["claims_b"]) + math.log(2.0) * weak)
             * math.exp(math.log(1.14) * max(r["food_a"], r["food_b"]))
             * math.exp(math.log(2.0) * r["steppe"])
@@ -1563,12 +1563,36 @@ def test_the_steppe_term_is_the_gap_in_pastoral_shares_and_zero_without_rain_dat
     assert r["steppe"] == 0.0
 
 
-def test_rivalry_counts_the_wars_before_the_start() -> None:
+def test_rivalry_is_the_decayed_share_of_years_at_war() -> None:
+    # the years of a war before the start count, decayed to the start, then decay on
     past = War("old war", -21.0, -10.0, (W, E))
     p = onset(onset_hazard=1e-6, onset_terms=frozenset({"rivalry"}), onset_history=(past,))
     sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=3.0)
+    share = math.exp(-10.0 / 50.0) - math.exp(-21.0 / 50.0)
+    for r in onset_rows(sim):
+        assert r["rivalry"] == pytest.approx(share * math.exp(-r["t"] / 50.0))
+    # a war of the model's: each year at war adds (1 - e^(-1/50)) of the way to 1
+    war = War("w-e", 0.0, 3.0, (W, E))
+    p = onset(onset_hazard=1e-6, onset_terms=frozenset({"rivalry"}), wars=(war,), max_occupations=0)
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=8.0)
+    rows = onset_rows(sim)
+    assert rows
+    assert min(r["t"] for r in rows) >= 3.0
+    at_war = 1.0 - math.exp(-3.0 / 50.0)  # the years 0, 1 and 2
+    for r in rows:
+        assert r["rivalry"] == pytest.approx(at_war * math.exp(-(r["t"] - 2.0) / 50.0))
+    assert all(0.0 <= r["rivalry"] <= 1.0 for r in rows)
+
+
+def test_the_frontier_length_factor_is_capped() -> None:
+    p = onset(onset_hazard=0.01, onset_terms=frozenset({"length"}), onset_length=10_000.0)
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=3.0)
     r = onset_rows(sim)[0]
-    assert r["rivalry"] == pytest.approx(math.exp(-(r["t"] + 10.0) / 50.0))
+    assert r["length_km"] == pytest.approx(100.0)  # 10 L_0
+    assert r["hazard"] == pytest.approx(0.01 * 3.0)
+    wide = replace(p, onset_length_cap=20.0)
+    sim = go([BorderModel(wide)], state(west=1e3, east=1e3), years=3.0)
+    assert onset_rows(sim)[0]["hazard"] == pytest.approx(0.01 * 10.0)
 
 
 def test_a_gateway_borders_the_holders_of_its_entry_units() -> None:
