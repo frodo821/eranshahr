@@ -85,8 +85,9 @@ early-peace hazard is one of :data:`PEACE_HAZARDS` (``peace_hazard_form``). With
 ``"information"`` (§13.8) each side starts a war with a belief about side a's chance in a
 contest (the strength ratio, shifted toward itself and with an error: keyed draws);
 battles and the falls of fortresses are signals both sides see (Beta updates), peace
-comes when a bargaining range opens (``E_a - c_a <= E_b + c_b``, the costs ``c`` its
-exhaustion and crisis) and the middle of the range sets the war score of the cessions.
+comes when a bargaining range opens (``E_a - c_a <= E_b + c_b``, ``c`` the expected cost
+of another year of war over the stake's value: sunk costs do not count) and the middle of
+the range sets the war score of the cessions.
 
 All model changes have the source ``MODEL`` (``borders.model``) and empty names (they
 cannot be suppressed). Parameters are ``Param`` values drawn per run from
@@ -98,7 +99,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -161,8 +162,9 @@ class PeaceTerms:
     exhaustion ``x_*`` and willingness ``u_*`` (exhaustion, losing and crises combined),
     the war score of side a, the war's years so far and ``h_peace``; and (§13.8) each
     side's expected share ``expect_*`` of side a (its belief about a's chance in a
-    contest; 0.5 without beliefs) and its cost of war ``cost_*`` (exhaustion and crisis
-    in units of the stake)."""
+    contest; 0.5 without beliefs) and its expected cost of another year of war
+    ``cost_*`` in units of the stake (0 without beliefs), and how much its costs already
+    paid raise its demand ``sunk_*`` (§13.11; 0 without beliefs)."""
 
     x_a: float
     x_b: float
@@ -175,6 +177,8 @@ class PeaceTerms:
     expect_b: float = 0.5
     cost_a: float = 0.0
     cost_b: float = 0.0
+    sunk_a: float = 0.0
+    sunk_b: float = 0.0
 
 
 def product_hazard(terms: PeaceTerms) -> float:
@@ -183,12 +187,14 @@ def product_hazard(terms: PeaceTerms) -> float:
 
 
 def information_hazard(terms: PeaceTerms) -> float:
-    """``h = h_peace`` a year when a bargaining range exists, else 0 (§13.8; Fearon 1995,
-    Slantchev 2003): side a accepts any share of at least ``expect_a - cost_a``, side b
-    gives up to ``expect_b + cost_b``; a range exists when the first is no more than the
-    second. Battles and sieges bring the beliefs together, exhaustion widens the range."""
-    lo = terms.expect_a - terms.cost_a
-    hi = terms.expect_b + terms.cost_b
+    """``h = h_peace`` a year when a bargaining range exists, else 0 (§13.8, §13.11;
+    Fearon 1995, Slantchev 2003, Powell 2004): side a accepts any share of at least
+    ``expect_a - cost_a + sunk_a``, side b gives up to ``expect_b + cost_b - sunk_b``; a
+    range exists when the first is no more than the second. Battles and sieges bring the
+    beliefs together, the expected cost of fighting on widens the range, the costs already
+    paid narrow it (Goemans 2000)."""
+    lo = terms.expect_a - terms.cost_a + terms.sunk_a
+    hi = terms.expect_b + terms.cost_b - terms.sunk_b
     return terms.h_peace if lo <= hi else 0.0
 
 
@@ -319,6 +325,17 @@ class BorderModelParams(BorderParams):
     belief_weight: Param = 2.0
     """``n_0``: the prior's weight in battles (Beta pseudo-counts): after ``n_0`` battles
     the record weighs as much as the prior (Smith & Stam 2004; 要確認)."""
+    discount_rate: Param = 0.06
+    """``r``: the yearly discount rate that makes the stake (the contested units' yearly
+    surplus, a flow) a value: a lasting settlement is worth ``v / r`` (Fearon 1995, Powell
+    2004). 6 %: the ordinary legal rate of interest in Justinian's Code (C. 4.32.26, 528;
+    要確認 for the Sasanians)."""
+    sunk_commitment: Param = 0.25
+    """``κ``: how far the costs a side has paid in a war raise the least share it accepts:
+    ``d = κ (1 - exp(-σ))``, ``σ`` the paid costs over the stake's value; at most ``κ`` of
+    the stake (Goemans 2000, *War and Punishment*; Iklé 1971; Fearon 1994; Staw 1976;
+    0: off; 要確認). A succession crisis (a new ruler) starts the count again (Goemans
+    2000; Croco 2011)."""
     siege_signal: Param = 1.0
     """The weight of a fortress's fall as a signal, against a battle's 1 (要確認)."""
 
@@ -433,6 +450,9 @@ class _Beliefs:
     b_b: float
     won_a: float = 0.0
     won_b: float = 0.0
+    paid_from: list[float] = field(default_factory=lambda: [0.0, 0.0])
+    """Each side's weariness when its count of costs paid starts (the war's start or its
+    last new ruler)."""
 
     def expect(self, side: int) -> float:
         """Side ``side`` (0: a, 1: b)'s expected chance of side a."""
@@ -524,6 +544,7 @@ class BorderModel(HistoricalBorders):
         self._ended_early: dict[str, float] = {}
         self._losers: set[FeatureId] = set()
         self._beliefs: dict[str, _Beliefs] = {}
+        self._gain: dict[FeatureId, float] = {}
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -829,6 +850,10 @@ class BorderModel(HistoricalBorders):
                 self._fiscal.pop(pol, None)
                 w1 = w0 * decay
             self._weariness[pol] = w1
+            if pol in fighting:  # the expected gain of the next war year (§13.11)
+                self._gain[pol] = w1 - w0
+            else:
+                self._gain.pop(pol, None)
             if p.table and (w1 > 0 or pol in fighting):
                 ctx.record(
                     "war_exhaustion",
@@ -899,6 +924,11 @@ class BorderModel(HistoricalBorders):
                     c = _Crisis(t, end, ev.id)
                     self._crises[pol] = c
                     started = True
+                    for w in self._wars():  # a new ruler is not bound by the paid costs
+                        beliefs = self._beliefs.get(w.name)
+                        if beliefs is not None and pol in w.sides:
+                            k_ = w.sides.index(pol)
+                            beliefs.paid_from[k_] = self._weariness.get(pol, 0.0)
             if c is not None:
                 crises.append((pol, c))
             if p.table:
@@ -1101,12 +1131,17 @@ class BorderModel(HistoricalBorders):
                 ub = 1.0 - (1.0 - ub) * (1.0 - phi)
                 score += f"; crisis in {w.sides[1]}"
         ea = eb = 0.5
-        ca, cb = self._war_costs(w, t)
+        ca = cb = da = db = 0.0
         beliefs = self._beliefs.get(w.name)
         if beliefs is not None:
             ea, eb = beliefs.expect(0), beliefs.expect(1)
-            score += f"; beliefs {ea:.2f}, {eb:.2f}; costs {ca:.2f}, {cb:.2f}"
-        terms = PeaceTerms(xa, xb, ua, ub, sc, t - w.start, param(p.peace_hazard), ea, eb, ca, cb)
+            ca, cb, da, db = self._war_costs(ctx, state, w)
+            score += (
+                f"; beliefs {ea:.2f}, {eb:.2f}; costs {ca:.2f}, {cb:.2f}; paid {da:.2f}, {db:.2f}"
+            )
+        terms = PeaceTerms(
+            xa, xb, ua, ub, sc, t - w.start, param(p.peace_hazard), ea, eb, ca, cb, da, db
+        )
         h = float(PEACE_HAZARDS[p.peace_hazard_form](terms)) * ctx.dt
         if not h > 0:
             return None
@@ -1159,7 +1194,13 @@ class BorderModel(HistoricalBorders):
             rb = float(ctx.substream("belief", w.name, str(b)).normal())
             ma = 1.0 / (1.0 + math.exp(-(lo + bias + sd * ra)))
             mb = 1.0 / (1.0 + math.exp(-(lo - bias + sd * rb)))  # b's belief of a's chance
-            self._beliefs[w.name] = _Beliefs(n0 * ma, n0 * (1.0 - ma), n0 * mb, n0 * (1.0 - mb))
+            self._beliefs[w.name] = _Beliefs(
+                n0 * ma,
+                n0 * (1.0 - ma),
+                n0 * mb,
+                n0 * (1.0 - mb),
+                paid_from=[self._weariness.get(a, 0.0), self._weariness.get(b, 0.0)],
+            )
 
     def _signal(self, w: War, winner: FeatureId, weight: float) -> None:
         """A battle or a siege won by side ``winner`` of ``w``: both sides see it."""
@@ -1171,34 +1212,67 @@ class BorderModel(HistoricalBorders):
         else:
             beliefs.won_b += weight
 
-    def _war_costs(self, w: War, t: float) -> tuple[float, float]:
-        """Each side's cost of war in units of the stake (§13.8): its exhaustion, raised
-        by ``crisis_penalty`` in a succession crisis (as its willingness, §13.3)."""
-        out = []
-        for s_ in w.sides:
-            c = self.exhaustion(s_)
-            if self.params.cohesion and self.in_crisis(s_, t):
-                c = 1.0 - (1.0 - c) * (1.0 - param(self.params.crisis_penalty))
-            out.append(c)
-        return out[0], out[1]
+    def _war_costs(
+        self, ctx: SystemContext, state: PolityState, w: War
+    ) -> tuple[float, float, float, float]:
+        """Each side's expected cost of one more year of war and the raise of its demand
+        by the costs it has paid, both in units of the stake (§13.8, §13.11):
+        ``(c_a, c_b, d_a, d_b)``.
 
-    def _settlement(self, w: War, t: float) -> tuple[float, tuple[Cause, ...]] | None:
-        """The agreed settlement as side a's war score (§13.8): the middle of the range
-        ``[E_a - c_a, E_b + c_b]`` of side a's share ``x`` (the middle of the two limits
-        if the range is empty, at the hook's end), ``s = 2x - 1``; ``None`` without
-        beliefs."""
+        The year's expected weariness gain ``ΔW`` (the last war year's, else ``w_dur``) is
+        a cost in years of the side's surplus ``Y`` (``W`` = 1: one year's surplus, §13.6);
+        it costs more the less capacity is left (over ``fitness``: exhaustion and crisis);
+        the stake is worth ``v / r`` (``v``: the yearly surplus of both sides' front units,
+        ``r``: ``discount_rate``): ``c = r ΔW Y / (fitness v)``. The paid costs ``σ = r
+        (W - W_0) Y / v`` (``W_0``: at the war's start or the side's last new ruler) raise
+        the demand by ``d = κ (1 - exp(-σ))``. A side without surplus in the area (an
+        external polity) counts the stake as its resources (``Y = v``)."""
+        p = self.params
+        t = ctx.t
+        sa, sb = set(self._members(state, w.sides[0], t)), set(self._members(state, w.sides[1], t))
+        stake = set(self._pool(state, sa, sb, self._entries(w.sides[1])))
+        stake |= set(self._pool(state, sb, sa, self._entries(w.sides[0])))
+        unit_surplus = self._unit_totals(ctx, state, SURPLUS)
+        v = sum(unit_surplus.get(u, 0.0) for u in stake)
+        if not v > 0:
+            return 1.0, 1.0, 0.0, 0.0  # nothing of value is contested: nothing to fight for
+        surplus = self._totals(ctx, state, SURPLUS)
+        r = param(p.discount_rate)
+        kappa = param(p.sunk_commitment)
+        beliefs = self._beliefs.get(w.name)
+        costs, raises = [], []
+        for k, (s_, members) in enumerate(zip(w.sides, (sa, sb), strict=True)):
+            gain = self._gain.get(s_, param(p.war_year_weariness))
+            y = sum(surplus.get(m, 0.0) for m in members)
+            if not y > 0:
+                y = v
+            fit = max(self.fitness(s_), 1e-9)
+            costs.append(r * gain * y / (fit * v))
+            paid = self._weariness.get(s_, 0.0) - (beliefs.paid_from[k] if beliefs else 0.0)
+            raises.append(kappa * (1.0 - math.exp(-r * max(0.0, paid) * y / v)))
+        return costs[0], costs[1], raises[0], raises[1]
+
+    def _settlement(
+        self, ctx: SystemContext, state: PolityState, w: War
+    ) -> tuple[float, tuple[Cause, ...]] | None:
+        """The agreed settlement as side a's war score (§13.8, §13.11): the middle of the
+        range ``[E_a - c_a + d_a, E_b + c_b - d_b]`` of side a's share ``x`` (the middle of
+        the two limits if the range is empty, at the hook's end), ``s = 2x - 1``; ``None``
+        without beliefs."""
         beliefs = self._beliefs.get(w.name)
         if beliefs is None:
             return None
         ea, eb = beliefs.expect(0), beliefs.expect(1)
-        ca, cb = self._war_costs(w, t)
-        x = min(1.0, max(0.0, 0.5 * ((ea - ca) + (eb + cb))))
+        ca, cb, da, db = self._war_costs(ctx, state, w)
+        x = min(1.0, max(0.0, 0.5 * ((ea - ca + da) + (eb + cb - db))))
         causes = (
             Cause("settlement", x, detail="side a's share: the middle of the bargaining range"),
             Cause(f"belief {w.sides[0]}", ea, detail="its expected chance of side a"),
             Cause(f"belief {w.sides[1]}", eb, detail="its expected chance of side a"),
             Cause(f"cost of war {w.sides[0]}", ca),
             Cause(f"cost of war {w.sides[1]}", cb),
+            Cause(f"costs paid {w.sides[0]}", da, detail="the raise of its demand"),
+            Cause(f"costs paid {w.sides[1]}", db, detail="the raise of its demand"),
             Cause("signals", beliefs.won_a + beliefs.won_b, detail="battles and sieges"),
         )
         return 2.0 * x - 1.0, causes
@@ -1210,7 +1284,7 @@ class BorderModel(HistoricalBorders):
             if beliefs is None:
                 continue
             ea, eb = beliefs.expect(0), beliefs.expect(1)
-            ca, cb = self._war_costs(w, ctx.t)
+            ca, cb, da, db = self._war_costs(ctx, state, w)
             ctx.record(
                 "war_beliefs",
                 war=w.name,
@@ -1218,9 +1292,11 @@ class BorderModel(HistoricalBorders):
                 expect_b=eb,
                 cost_a=ca,
                 cost_b=cb,
+                paid_a=da,
+                paid_b=db,
                 won_a=beliefs.won_a,
                 won_b=beliefs.won_b,
-                range=(eb + cb) - (ea - ca),
+                range=(eb + cb - db) - (ea - ca + da),
             )
 
     def _pool(
@@ -1321,7 +1397,7 @@ class BorderModel(HistoricalBorders):
         occupation goes back. Returns (ceded by receiver, given back, causes, how)."""
         a, b = w.sides
         score, pools = self._war_score(ctx, state, w)
-        settled = self._settlement(w, ctx.t)
+        settled = self._settlement(ctx, state, w)
         informed: tuple[Cause, ...] = ()
         if settled is not None:  # the bargained settlement sets the score (§13.8)
             score, informed = settled

@@ -57,9 +57,9 @@ from scenarios.sasanian_borders import (  # noqa: E402
     Historical,
     Modelled,
     ModelledInformation,
+    ModelledInformationFuture,
     ModelledInformationOutcomes,
     ModelledOutcomes,
-    ModelledP6d,
     history_data,
     model_wars,
 )
@@ -73,9 +73,9 @@ ARABS = {str(RASHIDUN), str(UMAYYADS)}
 COLOURS = {SAS: "#c0392b", ROME: "#8e44ad", ARAB: "#27ae60"}
 SCENARIOS = (
     Historical,
-    ModelledP6d,
     Modelled,
     ModelledInformation,
+    ModelledInformationFuture,
     ModelledOutcomes,
     ModelledInformationOutcomes,
 )
@@ -470,17 +470,24 @@ def main(argv: list[str] | None = None) -> int:
                 rs.sort(key=lambda r: float(r["t"]))
                 n = [float(r["won_a"]) + float(r["won_b"]) for r in rs]
                 lulls = sum(1 for k, v in enumerate(n) if v == (n[k - 1] if k else 0.0))
-                d = bel.setdefault(war, {"signals": [], "lulls": [], "gap": [], "range": []})
+                d = bel.setdefault(
+                    war, {"signals": [], "lulls": [], "gap": [], "range": [], "paid": []}
+                )
                 d["signals"].append(n[-1])
                 d["lulls"].append(float(lulls))
                 d["gap"].append(abs(float(rs[-1]["expect_a"]) - float(rs[-1]["expect_b"])))
                 d["range"].append(float(rs[-1]["range"]))
+                d["paid"].append(
+                    float(rs[-1].get("paid_a", 0.0) or 0.0)
+                    + float(rs[-1].get("paid_b", 0.0) or 0.0)
+                )
         summary["beliefs"][name] = bel
         print(f"  {name}")
         for war, d in sorted(bel.items(), key=lambda kv: starts[kv[0]]):
             print(
                 f"    {war[:14]:14s} signals {q(d['signals'])}  lull years {q(d['lulls'])}"
                 f"  last |E_a-E_b| {q(d['gap'])}  last range {q(d['range'])}"
+                f"  last d_a+d_b {q(d['paid'])}"
             )
 
     # outcomes only: which units the treaties cede, against the history's (§8.2-3)

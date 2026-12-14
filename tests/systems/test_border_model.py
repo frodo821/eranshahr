@@ -1130,3 +1130,56 @@ def test_the_information_form_is_inert_in_the_p6d_model() -> None:
     assert [(e.t, e.kind, e.summary) for e in a.log.events] == [
         (e.t, e.kind, e.summary) for e in b.log.events
     ]
+
+
+def test_the_cost_of_war_is_the_next_year_s_not_the_sunk_one() -> None:
+    """§13.11: ``c = r ΔW Y / (fitness v)``: the expected weariness gain of the next year
+    (the last war year's), not the accumulated exhaustion, over the stake's value."""
+    war = War("w-e", 1.0, 30.0, (W, E))
+
+    def costs(**kw: Any) -> dict[float, tuple[float, float]]:
+        p = informed(wars=(war,), peace_hazard=0.0, collapse_exhaustion=2.0, **kw)
+        model = BorderModel(p)
+        sim = go([model, PolitySystem()], state(), years=6.0)
+        rows = sim.recorder.rows("war_beliefs")
+        gains = exhaustion_rows(sim)
+        out = {r["t"]: (r["cost_a"], r["cost_b"]) for r in rows}
+        # weariness keeps growing, the cost follows the yearly gain, not the sum
+        ws = [gains[(t, str(W))]["weariness"] for t in sorted(out)]
+        assert ws == sorted(ws)
+        return out
+
+    base = costs()
+    assert base
+    assert all(0.0 < c < 1.0 for v in base.values() for c in v)
+    half = costs(discount_rate=0.03)
+    for t, (ca, cb) in base.items():
+        assert half[t][0] == pytest.approx(ca / 2.0)
+        assert half[t][1] == pytest.approx(cb / 2.0)
+
+
+def test_costs_paid_raise_the_demand_and_a_new_ruler_forgets_them() -> None:
+    from eranshahr.systems.border_model import PEACE_HAZARDS, PeaceTerms
+
+    h = PEACE_HAZARDS["information"]
+    open_ = PeaceTerms(0.1, 0.1, 0.1, 0.1, 0.0, 2.0, 1.0, 0.6, 0.5, 0.1, 0.1)
+    assert h(open_) == pytest.approx(1.0)
+    assert h(replace(open_, sunk_a=0.1, sunk_b=0.05)) == 0.0  # paid costs close the range
+
+    war = War("w-e", 1.0, 30.0, (W, E))
+
+    def paid(**kw: Any) -> list[dict[str, Any]]:
+        p = informed(wars=(war,), peace_hazard=0.0, collapse_exhaustion=2.0, **kw)
+        sim = go([BorderModel(p), PolitySystem()], state(), years=8.0)
+        return sorted(sim.recorder.rows("war_beliefs"), key=lambda r: r["t"])
+
+    rows = paid()
+    ds = [r["paid_a"] for r in rows]
+    assert ds[-1] > ds[0] >= 0.0
+    assert ds == sorted(ds)
+    assert all(d <= 0.25 for d in ds)  # saturates at κ
+    assert all(r["paid_a"] == 0.0 for r in paid(sunk_commitment=0.0))
+    # a succession crisis (a new ruler) starts the count again
+    shaken = paid(cohesion=True, crisis_rate=1e3, crisis_years=1.0, secession_rate=0.0)
+    ds = [r["paid_a"] for r in shaken]
+    assert any(b < a for a, b in itertools.pairwise(ds))

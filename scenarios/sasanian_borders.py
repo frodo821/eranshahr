@@ -800,11 +800,21 @@ class ModelledCohesion(Modelled):
 
 class ModelledInformation(Modelled):
     """:class:`Modelled` with the information peace hazard (``docs/p6-borders.md``
-    §13.8): a war ends when battles and sieges have brought the two sides' beliefs close
-    enough for a bargaining range, and the settlement sets the cessions."""
+    §13.8, §13.11): a war ends when battles and sieges have brought the two sides' beliefs
+    close enough for a bargaining range (widened by the expected cost of fighting on,
+    narrowed by the costs already paid), and the settlement sets the cessions."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
         peace_hazard_form="information"
+    )
+
+
+class ModelledInformationFuture(Modelled):
+    """:class:`ModelledInformation` with the expected future cost only: the costs already
+    paid do not raise the demand (``sunk_commitment = 0``, §13.11)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        peace_hazard_form="information", sunk_commitment=0.0
     )
 
 
