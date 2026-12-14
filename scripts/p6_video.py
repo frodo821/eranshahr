@@ -17,14 +17,17 @@ Each frame: unit ownership in the colours of the P6c/P6d figures (rebels and oth
 polities in a pastel palette), occupied units (controller not the owner) hatched in the
 occupier's colour, armies as markers (size: condition) with the year's march as a trail,
 battles as bursts, sieges as rings, units changing hands by treaty flashing; an event
-ticker from the causal event log (wars, peaces with units ceded, battles between states,
-succession crises, secessions, polities ending), fading; below, the population (millions)
-of the Sasanians, Rome, the Arabs and the others in both runs with a moving cursor.
+ticker from the causal event log (wars, renewed truces and their mergers into hooks, peaces
+with units ceded, battles between states, succession crises, secessions, polities
+ending), fading; below, the population (millions) of the Sasanians, Rome, the Arabs and
+the others in both runs with a moving cursor.
 
-Writes ``p6_video.mp4`` (H.264, yuv420p, 1920x1080) and the stills ``p6_video_<year>.png``
-to ``<data>/cache/figures/``; the rerun member to
-``<data>/cache/runs/p6_video/modelledarmies/seed-<seed>/`` (reused when there; ``--rerun``
-runs it again).
+Writes ``<name>.mp4`` (``--name``, default ``p6_video``; H.264, yuv420p, 1920x1080) and
+the stills ``<name>_<year>.png`` to ``<data>/cache/figures/``; the rerun member to
+``<data>/cache/runs/p6_video/<tag>/seed-<seed>/`` (``--tag``: the runs read; reused when
+there, ``--rerun`` runs it again). The model is the current code's: run it with the
+``--tag`` of runs made with the same code (the script reports whether the rerun's borders
+equal the stored member's).
 """
 
 from __future__ import annotations
@@ -202,6 +205,8 @@ class Run:
                     rebels_end += s.count("-rebels-") or 1
                 else:
                     lines.append("Ends: " + names_in(s))
+            elif k == "war_merged":
+                lines.append("Merged: " + names_in(s.split(" (", 1)[0]))
             elif k == "polity_founded":
                 lines.append("Founded: " + names_in(s))
         for parent, n in sorted(secessions.items()):
@@ -298,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--tag", default="p6d10", help="the p6d_run.py runs to read")
+    parser.add_argument("--name", default="p6_video", help="name of the video and stills")
     parser.add_argument("--seed", type=int, default=None, help="default: the median member")
     parser.add_argument("--stills-only", action="store_true")
     parser.add_argument("--rerun", action="store_true", help="run the model member again")
@@ -346,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     factory = Members(ModelledArmies, t0=T0, t1=T1)
     # the member is run once per seed (the script itself is part of a run's identity, so
     # a stored member is reused as it is; --rerun runs it again)
-    video_runs = paths.cache_dir("runs", "p6_video", "modelledarmies", f"seed-{seed}")
+    video_runs = paths.cache_dir("runs", "p6_video", args.tag, f"seed-{seed}")
     if args.rerun and video_runs.exists():
         shutil.rmtree(video_runs)
     if (video_runs / "members" / f"seed-{seed}" / "run.json").exists():
@@ -361,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     same = rerun.table(seed, "borders").equals(model_ens.table(seed, "borders"))
     stamp(f"the rerun's borders equal the stored member's: {same}")
     hist = Run(hist_ens, seed, "Historical (timeline)")
-    model = Run(rerun, seed, f"Model (Modelled, product peace, seed {seed})")
+    model = Run(rerun, seed, f"Model (Modelled, product peace, seed {seed}; runs {args.tag})")
 
     fig = plt.figure(figsize=(19.2, 10.8), dpi=100)
     grid = fig.add_gridspec(
@@ -508,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
 
     for y in args.stills:
         draw(y)
-        out = figs / f"p6_video_{y:.0f}.png"
+        out = figs / f"{args.name}_{y:.0f}.png"
         fig.savefig(out, dpi=100)
         stamp(f"still {out}")
     if args.stills_only:
@@ -517,7 +523,7 @@ def main(argv: list[str] | None = None) -> int:
     writer = FFMpegWriter(
         fps=args.fps, codec="libx264", extra_args=["-pix_fmt", "yuv420p", "-crf", "20"]
     )
-    out = figs / "p6_video.mp4"
+    out = figs / f"{args.name}.mp4"
     frames = [y for y in years if T0 <= y <= T1]
     with writer.saving(fig, str(out), dpi=100):
         for i, y in enumerate(frames):

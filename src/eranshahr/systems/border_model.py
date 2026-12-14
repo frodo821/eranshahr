@@ -88,6 +88,11 @@ battles and the falls of fortresses are signals both sides see (Beta updates), p
 comes when a bargaining range opens (``E_a - c_a <= E_b + c_b``, ``c`` the expected cost
 of another year of war over the stake's value: sunk costs do not count) and the middle of
 the range sets the war score of the cessions.
+With ``renewal`` (§13.15) a peace between polities leaves a truce, which fails with a
+hazard that rises with the change in the balance of strength since the peace and with
+the share of the stake left unsettled and falls with time: a failed truce is a war of
+the model's own between the same sides (state ``model_wars``, which the war system turns
+into war pressure); a war hook that starts during it takes it over.
 
 All model changes have the source ``MODEL`` (``borders.model``) and empty names (they
 cannot be suppressed). Parameters are ``Param`` values drawn per run from
@@ -136,6 +141,7 @@ from eranshahr.state.polity import War
 from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorders
 from eranshahr.systems.common import (
     MILITARY_STRENGTH,
+    MODEL_WARS,
     POLITIES,
     POPULATION,
     SURPLUS,
@@ -362,6 +368,31 @@ class BorderModelParams(BorderParams):
     Weisiger & Yarhi-Milo 2015; 1: at par with the front, 0: off; 要確認)."""
     siege_signal: Param = 1.0
     """The weight of a fortress's fall as a signal, against a battle's 1 (要確認)."""
+    renewal: bool = True
+    """Truce and renewal (§13.15): a peace between polities (not a civil war's) after
+    the model's start leaves a truce; the two may go to war again, a war of the model's
+    own (keyed draws), with the hazard below."""
+    renewal_hazard: Param = 0.03
+    """``h_r``: the yearly hazard that a truce fails just after the peace, with nothing
+    changed and nothing left unsettled. With ``renewal_decay_years`` and an indecisive
+    peace, about half of the truces fail within twenty years, as about half of the
+    ceasefires of 1946-1998 did (Fortna 2004, *Peace Time*; 要確認)."""
+    renewal_shift: Param = 1.0
+    """``β_Δ``: the hazard's rise per unit change of the log-odds of the two sides'
+    contest since the peace (the strengths fielded, exhaustion and crises included): a
+    side grown stronger wants to revise the terms (Werner 1999; Werner & Yuen 2005;
+    要確認)."""
+    renewal_unsettled: Param = 1.0
+    """``β_U``: the hazard's rise with the share of the stake the peace left unsettled,
+    ``U = min(1, 1 - |s| + |q - π|)`` (``s`` the war score of the peace, ``q = (1 + s)/2``
+    the terms, ``π`` the balance of strength at the peace: an indecisive outcome or terms
+    out of line with the balance; Werner 1999; Fortna 2004; 要確認)."""
+    renewal_decay_years: Param = 10.0
+    """``τ``: the hazard falls as ``exp(-years since the peace / τ)`` (a peace that has
+    held is likelier to hold; Fortna 2004; Werner & Yuen 2005; 要確認)."""
+    renewal_max_years: Param = 30.0
+    """The cap on a renewed war's length (its "hook" end): its peace normally comes
+    from the peace hazard first (要確認)."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -504,6 +535,21 @@ class _Crisis:
 
 
 @dataclass
+class _Truce:
+    """The truce a peace between two polities leaves (§13.15): the war it ended, when,
+    the balance of strength then (side a's contest chance), the war score of the peace,
+    the share of the stake left unsettled and the treaty's event."""
+
+    war: War
+    root: str
+    t: float
+    balance: float
+    score: float
+    unsettled: float
+    event: int
+
+
+@dataclass
 class _Occupation:
     war: str
     by: FeatureId
@@ -552,7 +598,7 @@ class BorderModel(HistoricalBorders):
         base = {f.name: getattr(self.params, f.name) for f in fields(BorderParams)}
         self.params = replace(model or BorderModelParams(), **base)
         self.optional = (MILITARY_STRENGTH, SURPLUS, POPULATION)
-        self.outputs = (*self.outputs, WARS_ENDED)
+        self.outputs = (*self.outputs, WARS_ENDED, MODEL_WARS)
         self._reset()
 
     def _reset(self) -> None:
@@ -579,6 +625,8 @@ class BorderModel(HistoricalBorders):
         self._unit_costs: tuple[Any, Any, NDArray[np.float64]] | None = None
         self._rebel_shift: dict[FeatureId, tuple[FeatureId, float]] = {}
         self._ended_early: dict[str, float] = {}
+        self._truces: dict[frozenset[FeatureId], _Truce] = {}
+        self._renewed: list[War] = []
         self._losers: set[FeatureId] = set()
         self._beliefs: dict[str, _Beliefs] = {}
         self._gain: dict[FeatureId, float] = {}
@@ -612,14 +660,17 @@ class BorderModel(HistoricalBorders):
         self._start = (
             p.start if p.start is not None else (p.until if p.until is not None else ctx.t)
         )
-        return {**out, WARS_ENDED: MappingProxyType({})}
+        return {**out, WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
-        before = len(self._ended_early)
+        before, started = len(self._ended_early), len(self._renewed)
         out = super().run(ctx)
+        extra: dict[str, Any] = {}
         if len(self._ended_early) != before:
-            return {**out, WARS_ENDED: MappingProxyType(dict(self._ended_early))}
-        return out
+            extra[WARS_ENDED] = MappingProxyType(dict(self._ended_early))
+        if len(self._renewed) != started:
+            extra[MODEL_WARS] = MappingProxyType({w.name: w for w in self._renewed})
+        return {**out, **extra} if extra else out
 
     # -- places and potentials -------------------------------------------------------
 
@@ -800,6 +851,7 @@ class BorderModel(HistoricalBorders):
             work = apply_change(work, found, mesh=ctx.mesh)
             out.append(found)
         informed = self.params.peace_hazard_form == "information"
+        self._merge_hooks(ctx)
         if informed:
             self._init_beliefs(ctx, work)
         for treaty in self._treaties(ctx, work):
@@ -809,6 +861,8 @@ class BorderModel(HistoricalBorders):
         if ended is not None:
             work = apply_change(work, ended, mesh=ctx.mesh)
             out.append(ended)
+        if self.params.renewal and self._renewals(ctx, work) and informed:
+            self._init_beliefs(ctx, work)
         campaign = (
             self._army_campaigns(ctx, work) if self.params.armies else self._campaigns(ctx, work)
         )
@@ -1112,8 +1166,12 @@ class BorderModel(HistoricalBorders):
         return [w for w in self._wars() if w.active(t) and w.name not in self._settled]
 
     def _wars(self) -> tuple[War, ...]:
-        """The scenario's wars and the civil wars of secessions (§13.3)."""
-        return (*self.params.wars, *self._civil)
+        """The scenario's wars, the civil wars of secessions (§13.3) and the renewed
+        truces (§13.15)."""
+        return (*self.params.wars, *self._civil, *self._renewed)
+
+    def _is_civil(self, w: War) -> bool:
+        return any(w is c for c in self._civil)
 
     def cohesion(self, polity: FeatureId) -> float:
         """``K_p = exp(-S_p)`` (1 without the cohesion mechanism)."""
@@ -1214,22 +1272,11 @@ class BorderModel(HistoricalBorders):
         if not wars:
             return
         strength = self._strengths(ctx)
-
-        def total(side: FeatureId) -> float:
-            out = 0.0
-            for m in self._members(state, side, t):
-                ext = float(state.polities[m].properties.get("external_strength", 0.0))
-                out += (strength.get(m, 0.0) + ext) * self.fitness(m)
-            return out
-
         n0 = param(p.belief_weight)
         bias, sd = param(p.belief_bias), param(p.belief_noise)
         for w in wars:
             a, b = w.sides
-            pi0 = capture_probability(total(a), total(b), gamma=param(p.gamma))
-            if not total(a) + total(b) > 0:
-                pi0 = 0.5
-            pi0 = min(0.99, max(0.01, pi0))
+            pi0 = self._balance(ctx, state, a, b, strength)
             lo = math.log(pi0 / (1.0 - pi0))
             ra = float(ctx.substream("belief", w.name, str(a)).normal())
             rb = float(ctx.substream("belief", w.name, str(b)).normal())
@@ -1242,6 +1289,157 @@ class BorderModel(HistoricalBorders):
                 n0 * (1.0 - mb),
                 paid_from=[self._weariness.get(a, 0.0), self._weariness.get(b, 0.0)],
             )
+
+    def _balance(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        a: FeatureId,
+        b: FeatureId,
+        strength: Mapping[FeatureId, float],
+    ) -> float:
+        """Side ``a``'s chance in a contest of the two sides' whole strengths fielded
+        (with their clients and external strength, times their fitness), in [0.01,
+        0.99]; 0.5 if neither has any."""
+        t = ctx.t
+
+        def total(side: FeatureId) -> float:
+            out = 0.0
+            for m in self._members(state, side, t):
+                ext = float(state.polities[m].properties.get("external_strength", 0.0))
+                out += (strength.get(m, 0.0) + ext) * self.fitness(m)
+            return out
+
+        ta, tb = total(a), total(b)
+        if not ta + tb > 0:
+            return 0.5
+        pi = capture_probability(ta, tb, gamma=param(self.params.gamma))
+        return min(0.99, max(0.01, pi))
+
+    # -- truce and renewal (§13.15) -----------------------------------------------------
+
+    def _truce(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        w: War,
+        causes: Sequence[Cause],
+        event: int,
+    ) -> None:
+        """The truce the peace ending ``w`` (between polities) leaves."""
+        a, b = w.sides
+        if a not in state.active or b not in state.active:
+            self._truces.pop(frozenset(w.sides), None)
+            return
+        s = next(
+            (float(c.value) for c in causes if c.name == "war score" and c.value is not None), None
+        )
+        if s is None:
+            s = self._war_score(ctx, state, w)[0]
+        s = max(-1.0, min(1.0, s))
+        pi = self._balance(ctx, state, a, b, self._strengths(ctx))
+        unsettled = min(1.0, 1.0 - abs(s) + abs(0.5 * (1.0 + s) - pi))
+        root = w.name.split(" renewal ", 1)[0]
+        self._truces[frozenset(w.sides)] = _Truce(w, root, ctx.t, pi, s, unsettled, event)
+
+    def _renewals(self, ctx: SystemContext, state: PolityState) -> bool:
+        """Truces that fail this year (keyed draws ``("renewal", root, a, b, year)``):
+        each starts a war of the model's own between the same two sides, from this year
+        to ``renewal_max_years`` on. Whether any did."""
+        p = self.params
+        t = ctx.t
+        if not self._truces:
+            return False
+        active = set(state.active)
+        at_war = {frozenset(w.sides) for w in self._active_wars(t)}
+        strength = self._strengths(ctx)
+        h0, b_shift = param(p.renewal_hazard), param(p.renewal_shift)
+        b_unsettled, tau = param(p.renewal_unsettled), param(p.renewal_decay_years)
+        started = False
+        for key in list(self._truces):
+            tr = self._truces[key]
+            a, b = tr.war.sides
+            if a not in active or b not in active or key in at_war:
+                del self._truces[key]  # a side is gone, or they are at war again (a hook)
+                continue
+            if t <= tr.t + 1e-9:
+                continue
+            pi = self._balance(ctx, state, a, b, strength)
+            shift = math.log(pi / (1.0 - pi)) - math.log(tr.balance / (1.0 - tr.balance))
+            # the side the shift favours wants to revise (with no shift: the side the
+            # terms disfavoured); its exhaustion and a crisis raise its cost of renewal
+            rev = a if shift > 0 or (shift == 0 and tr.score < 0) else b
+            years = t - tr.t
+            h = (
+                h0
+                * math.exp(b_shift * abs(shift) + b_unsettled * tr.unsettled - years / tau)
+                * self.fitness(rev)
+            )
+            draw = float(ctx.substream("renewal", tr.root, str(a), str(b), f"{t:g}").random())
+            if not draw < h * ctx.dt:
+                continue
+            del self._truces[key]
+            w = replace(
+                tr.war,
+                name=f"{tr.root} renewal {t:g}",
+                start=t,
+                end=t + param(p.renewal_max_years),
+                outcome=None,
+            )
+            self._renewed.append(w)
+            src = self._source(f"truce of {tr.t:g} renewed")
+            ctx.log.event(
+                "war",
+                f"{w.name}: {a} against {b} until {w.end:g} (truce of {tr.t:g} renewed by "
+                f"{rev}; balance {tr.balance:.2f} -> {pi:.2f}, unsettled {tr.unsettled:.2f})",
+                magnitude=h,
+                unit="probability",
+                region=f"{a}|{b}",
+                causes=(
+                    Cause(w.name, None, detail="renewal", provenance=(Provenance.of(src),)),
+                    Cause("renewal hazard", h, "per year"),
+                    Cause("strength shift", shift, "log-odds", detail=f"in favour of {rev}"),
+                    Cause("unsettled", tr.unsettled),
+                    Cause("years since the peace", years, "years"),
+                    Cause(f"fitness {rev}", self.fitness(rev)),
+                    Cause("draw", draw, detail="keyed stream (renewal, root, a, b, year)"),
+                ),
+                caused_by=[tr.event],
+            )
+            started = True
+        return started
+
+    def _merge_hooks(self, ctx: SystemContext) -> None:
+        """A war hook that starts while a renewed war between the same two sides goes on
+        takes it over (§13.15): the renewal ends without a treaty, its occupations,
+        armies and beliefs pass to the hook's war; a hook that starts in a truce ends it."""
+        t = ctx.t
+        for w in self.params.wars:
+            if not (w.start <= t < w.start + ctx.dt) or w.name in self._settled:
+                continue
+            key = frozenset(w.sides)
+            self._truces.pop(key, None)
+            for r in self._renewed:
+                if r.name in self._settled or not r.active(t) or frozenset(r.sides) != key:
+                    continue
+                self._settled.add(r.name)
+                self._ended_early[r.name] = t
+                for o in self._occupations.values():
+                    if o.war == r.name:
+                        o.war = w.name
+                for s_ in r.sides:
+                    army = self._armies.pop((r.name, s_), None)
+                    if army is not None:
+                        self._armies[(w.name, s_)] = army
+                beliefs = self._beliefs.pop(r.name, None)
+                if beliefs is not None and r.sides == w.sides and w.name not in self._beliefs:
+                    self._beliefs[w.name] = beliefs
+                ctx.log.event(
+                    "war_merged",
+                    f"{r.name} goes on as {w.name} (the war hook starts during the renewal)",
+                    region="|".join(str(s_) for s_ in w.sides),
+                    causes=(Cause(f"war {w.name}", None), Cause(f"war {r.name}", None)),
+                )
 
     def _signal(self, w: War, winner: FeatureId, weight: float) -> None:
         """A battle or a siege won by side ``winner`` of ``w``: both sides see it."""
@@ -1687,10 +1885,15 @@ class BorderModel(HistoricalBorders):
                 how = deal if rule == "hold" else f"{how}, {deal}"
             if early is not None:
                 how = f"{early.name} before {w.end:g}, {how}"
-            war_src = Source(
-                SourceKind.HISTORICAL if rule != "hold" else SourceKind.OVERRIDE,
-                f"war {w.name}",
-                "the war's outcome" if rule != "hold" else "the war is a scenario assumption",
+            renewed = any(w is r for r in self._renewed)
+            war_src = (
+                self._source(f"war {w.name}: a renewed truce")
+                if renewed
+                else Source(
+                    SourceKind.HISTORICAL if rule != "hold" else SourceKind.OVERRIDE,
+                    f"war {w.name}",
+                    "the war's outcome" if rule != "hold" else "the war is a scenario assumption",
+                )
             )
             causes: tuple[Cause, ...] = (
                 Cause(f"war {w.name}", None, detail=how, provenance=(Provenance.of(war_src),)),
@@ -1712,6 +1915,8 @@ class BorderModel(HistoricalBorders):
             )
             self._treaty_events.append(ev.id)
             self._step_treaties.append(ev.id)
+            if self.params.renewal and not self._is_civil(w):
+                self._truce(ctx, state, w, bargained, ev.id)
             self._losers |= {state.owner[u] for us in ceded.values() for u in us}
             if ops:
                 out.append(

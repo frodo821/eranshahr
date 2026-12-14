@@ -86,7 +86,35 @@ def war_label(treaty: Any) -> str:
     war = str(treaty.summary).split("peace ending ", 1)[1].split(": ", 1)[0]
     if war.startswith("civil war "):
         return f"civil wars of {str(treaty.region).split('|', 1)[0]}"
+    if " renewal " in war:
+        return f"{war.split(' renewal ', 1)[0]} (renewals)"
     return war
+
+
+def war_spells(evs: Sequence[Any], dyad: frozenset[str]) -> list[tuple[str, float, float]]:
+    """The wars between the two polities of ``dyad`` in one member: (name, start, end),
+    the hooks from their start and the renewed truces (§13.15) from theirs, each to its
+    peace, its merger into a hook, or the end of the run."""
+    starts: dict[str, float] = {
+        w.name: w.start for w in model_wars() if frozenset(map(str, w.sides)) == dyad
+    }
+    ends: dict[str, float] = {}
+    for ev in evs:
+        if ev.kind == "war" and ev.system == "borders" and set(str(ev.region).split("|")) == dyad:
+            starts[str(ev.summary).split(": ", 1)[0]] = ev.t
+        elif ev.kind == "treaty":
+            ends[str(ev.summary).split("peace ending ", 1)[1].split(": ", 1)[0]] = ev.t
+        elif ev.kind == "war_merged":
+            ends[str(ev.summary).split(" goes on as ", 1)[0]] = ev.t
+    return sorted(
+        ((n, t0, ends.get(n, T1)) for n, t0 in starts.items() if t0 < T1), key=lambda x: x[1]
+    )
+
+
+def war_years(spells: Sequence[tuple[str, float, float]], lo: float, hi: float) -> float:
+    """Years in [lo, hi) with at least one of ``spells`` going on."""
+    years = {y for _, a, b in spells for y in range(int(a), int(b)) if lo <= y < hi}
+    return float(len(years))
 
 
 def merged(p: str) -> str:
@@ -474,6 +502,55 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"    treaties with a belligerent in crisis during the war: {hits}/{n_treaties};"
             f" war score of the crisis side {q(crisis_scores)}"
+        )
+
+    # truce and renewal (§13.15): renewed wars, the truces before them, the Rome-Persia
+    # war-years and the 337-363 stretch (separate wars and truces in it)
+    print("\ntruce and renewal (per member: median [5-95 %])")
+    rp = frozenset((ROME, SAS))
+    hooks = [(w.name, w.start, w.end) for w in model_wars() if frozenset(map(str, w.sides)) == rp]
+    hist_years = war_years(hooks, 300.0, 630.0)
+    print(f"  history (the hooks): Rome-Persia war-years 300-630 {hist_years:.0f}")
+    summary["renewal"] = {"history_war_years": hist_years}
+    for name in MODELS:
+        e = ens[name]
+        rn: dict[str, list[float]] = {
+            k: []
+            for k in (
+                "renewals",
+                "rp_renewals",
+                "merged",
+                "rp_war_years",
+                "wars_337_363",
+                "truces_337_363",
+                "truce_years",
+                "renewal_years",
+            )
+        }
+        for s in seeds:
+            evs = list(e.events(s))
+            ren = [ev for ev in evs if ev.kind == "war" and ev.system == "borders"]
+            rn["renewals"].append(float(len(ren)))
+            rn["rp_renewals"].append(float(sum(set(str(ev.region).split("|")) == rp for ev in ren)))
+            rn["merged"].append(float(sum(ev.kind == "war_merged" for ev in evs)))
+            for ev in ren:
+                for c in ev.causes:
+                    if c.name == "years since the peace" and c.value is not None:
+                        rn["truce_years"].append(float(c.value))
+            rp_spells = war_spells(evs, rp)
+            rn["rp_war_years"].append(war_years(rp_spells, 300.0, 630.0))
+            inside = [x for x in rp_spells if x[1] < 363.0 and x[2] > 337.0]
+            rn["wars_337_363"].append(float(len(inside)))
+            rn["truces_337_363"].append(float(sum(337.0 <= x[2] < 363.0 for x in inside)))
+            rn["renewal_years"] += [b - a for n, a, b in rp_spells if " renewal " in n]
+        summary["renewal"][name] = rn
+        print(
+            f"  {name:18s} renewals {q(rn['renewals'])} (Rome-Persia {q(rn['rp_renewals'])},"
+            f" merged into a hook {q(rn['merged'])}); truce before a renewal"
+            f" {q(rn['truce_years'])} yr; Rome-Persia renewal length {q(rn['renewal_years'])}"
+            f" yr\n    Rome-Persia war-years 300-630 {q(rn['rp_war_years'])}"
+            f" (history {hist_years:.0f}); 337-363: wars {q(rn['wars_337_363'])},"
+            f" truces {q(rn['truces_337_363'])}"
         )
 
     # the information peace hazard (§13.8): signals before the peace, lull years, and the

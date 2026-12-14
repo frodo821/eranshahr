@@ -25,6 +25,7 @@ __all__ = [
     "LABOUR_SHARES",
     "LIVELIHOODS",
     "MILITARY_STRENGTH",
+    "MODEL_WARS",
     "POLITIES",
     "POLITY_STATE",
     "POPULATION",
@@ -82,6 +83,11 @@ WAR_PRESSURE: Final = "war_pressure"
 WARS_ENDED: Final = "wars_ended"
 """Wars the border model ended before their hook's end (P6d.2: peace by exhaustion), by
 war name: the time of the peace. Absent without the border model."""
+MODEL_WARS: Final = "model_wars"
+"""Wars the border model starts itself between polities (P6d.2 B: a truce renewed), by
+war name: the :class:`~eranshahr.state.polity.War` (from its start to the cap on its
+length; its peace is in ``wars_ended``). Consumers treat them as war hooks. Absent
+without the border model."""
 TRADE_INCOME: Final = "trade_income"
 """Trade volume (exports + imports, kg grain-eq/yr) of each city, by city id."""
 URBAN_PULL: Final = "urban_pull"

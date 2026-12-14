@@ -64,6 +64,7 @@ from eranshahr.state.borders import UNOWNED, PolityState
 from eranshahr.state.polity import War
 from eranshahr.systems.common import (
     CITY_REFERENCE,
+    MODEL_WARS,
     POLITY_STATE,
     POPULATION,
     TRADE_INCOME,
@@ -284,7 +285,7 @@ class TradeSystem(System):
         self.lagged = (CITY_REFERENCE,)
         self.outputs = (TRADE_INCOME, URBAN_PULL, CITY_REFERENCE)
         if _set(self.params.border_cost) or (_set(self.params.war_closure) and self.params.wars):
-            self.optional = (POLITY_STATE, WARS_ENDED)
+            self.optional = (POLITY_STATE, WARS_ENDED, MODEL_WARS)
         self.step = step
 
     def _friction(
@@ -312,9 +313,10 @@ class TradeSystem(System):
             ids = state.active
             city = node_polity[net.nodes]
             ended = ctx.state.get(WARS_ENDED, {}) if WARS_ENDED in ctx.state else {}
+            started = ctx.state.get(MODEL_WARS, {}) if MODEL_WARS in ctx.state else {}
             pairs = {
                 frozenset(w.sides)
-                for w in p.wars
+                for w in (*p.wars, *started.values())
                 if w.active(ctx.t) and w.name not in ended and set(w.sides) <= set(ids)
             }
             at_war = np.zeros((len(net.ids),) * 2, dtype=bool)

@@ -6,6 +6,7 @@ flight on cession."""
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -52,7 +53,13 @@ def NoArmies(**kw: Any) -> BorderModelParams:  # noqa: N802
 
 def P6d(**kw: Any) -> BorderModelParams:  # noqa: N802
     """The P6d model's parameters (without the P6d.2 mechanisms, §13), for its rules."""
-    off = {"exhaustion": False, "bargaining": False, "cohesion": False, "armies": False}
+    off = {
+        "exhaustion": False,
+        "bargaining": False,
+        "cohesion": False,
+        "armies": False,
+        "renewal": False,
+    }
     return BorderModelParams(**{**off, **kw})
 
 
@@ -630,7 +637,7 @@ def test_early_peace_draws_are_keyed_and_reproducible() -> None:
 
     def peace(seed: int) -> float:
         sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=40.0, seed=seed)
-        (treaty,) = events(sim, "treaty")
+        treaty = events(sim, "treaty")[0]  # the first peace (a truce may fail, §13.15)
         return float(treaty.t)
 
     no_peace = NoArmies(wars=(war,), collapse_exhaustion=2.0, peace_hazard=0.0)
@@ -886,8 +893,8 @@ def test_the_peace_hazard_form_is_pluggable() -> None:
 
 
 def armies_only(**kw: Any) -> BorderModelParams:
-    """Field armies with the per-unit rules of P6d otherwise (no (1)-(3))."""
-    off = {"exhaustion": False, "bargaining": False, "cohesion": False}
+    """Field armies with the per-unit rules of P6d otherwise (no (1)-(3), no renewal)."""
+    off = {"exhaustion": False, "bargaining": False, "cohesion": False, "renewal": False}
     return BorderModelParams(**{**off, **kw})
 
 
@@ -1336,3 +1343,113 @@ def test_the_armies_table_is_a_diagnostic_only() -> None:
         assert trail[-1] == r["unit"]  # the trail ends where the army is
         assert 0.0 <= r["condition"] <= 1.0
     assert any(len(r["trail"].split(";")) > 1 for r in rows)  # armies march
+
+
+# -- truce and renewal (§13.15) --------------------------------------------------------
+
+
+def renewals(sim: Any) -> list[Any]:
+    return [e for e in events(sim, "war") if e.system == "borders"]
+
+
+def test_a_truce_can_fail_and_the_renewed_war_is_the_model_s() -> None:
+    war = War("w-e", 1.0, 3.0, (W, E))
+    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0)
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
+    (first, *_) = renewals(sim)
+    treaties = events(sim, "treaty")
+    assert treaties[0].t == 3.0
+    assert first.t > treaties[0].t
+    assert first.caused_by == (treaties[0].id,)
+    assert first.summary.startswith("w-e renewal ")
+    c = {k.name: k for k in first.causes}
+    assert c[first.summary.split(":", 1)[0]].provenance[0].chain[0].kind is SourceKind.MODEL
+    v = causes_of(first)
+    h = (
+        5.0
+        * math.exp(abs(v["strength shift"]) + v["unsettled"] - v["years since the peace"] / 10.0)
+        * next(x for k, x in v.items() if k.startswith("fitness "))
+    )
+    assert v["renewal hazard"] == pytest.approx(h)
+    # the renewed war is fought and ends in a peace of the model's own
+    later = [e for e in treaties if "renewal" in e.summary]
+    assert later
+    src = later[0].causes[0].provenance[0].chain[0]
+    assert src.kind is SourceKind.MODEL
+    # keyed: the same seed renews in the same year; without the mechanism, never
+    again = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
+    assert [e.t for e in renewals(again)] == [e.t for e in renewals(sim)]
+    off = go([BorderModel(replace(p, renewal=False))], state(west=1e3, east=1e3), years=12.0)
+    assert not renewals(off)
+    assert len(events(off, "treaty")) == 1
+    zero = go([BorderModel(replace(p, renewal_hazard=0.0))], state(west=1e3, east=1e3), years=12.0)
+    assert not renewals(zero)
+
+
+def test_a_renewed_war_brings_war_pressure() -> None:
+    from eranshahr.systems import WarParams, WarSystem
+
+    war = War("w-e", 1.0, 3.0, (W, E))
+    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0, max_occupations=1)
+    seen: dict[float, float] = {}
+
+    class Spy(WarSystem):
+        def run(self, ctx: Any) -> Any:
+            out = super().run(ctx)
+            seen[ctx.t] = float(np.max(out["war_pressure"]))
+            return out
+
+    sim = go(
+        [BorderModel(p), PolitySystem(), Spy(WarParams((war,)))],
+        state(west=1e3, east=1e3),
+        years=12.0,
+    )
+    first = renewals(sim)[0]
+    assert seen[first.t] > 0
+    assert seen[3.0] == 0.0 or first.t == 3.0  # the truce year: no war
+    # the war system logs no hook event for it (the border model's is the one)
+    assert [e.t for e in events(sim, "war") if e.system != "borders"] == [1.0]
+
+
+def test_a_hook_that_starts_during_a_renewal_takes_it_over() -> None:
+    w1 = War("w1", 1.0, 2.0, (W, E))
+    w2 = War("w2", 5.0, 9.0, (W, E))
+    p = NoArmies(wars=(w1, w2), renewal_hazard=50.0, renewal_decay_years=1e6, peace_hazard=0.0)
+    sim = go([BorderModel(p)], state(west=1e3, east=5e3), years=10.0)
+    (merged,) = events(sim, "war_merged")
+    assert merged.t == 5.0
+    renewed = renewals(sim)
+    assert renewed
+    assert renewed[0].t < 5.0
+    name = renewed[0].summary.split(":", 1)[0]
+    assert merged.summary.startswith(f"{name} goes on as w2")
+    # the renewal ends without a treaty of its own; w2 ends in one
+    treaties = [war_of(e) for e in events(sim, "treaty")]
+    assert name not in treaties
+    assert "w2" in treaties
+    assert sim.state["wars_ended"].value[name] == 5.0
+
+
+def war_of(treaty: Any) -> str:
+    return str(treaty.summary).split("peace ending ", 1)[1].split(": ", 1)[0]
+
+
+def test_civil_wars_leave_no_truce() -> None:
+    p = NoArmies(
+        crisis_rate=1e3,
+        secession_rate=5.0,
+        crisis_years=2.0,
+        peace_hazard=5.0,
+        renewal_hazard=50.0,
+    )
+    far = cities(("cap", (5_000.0, 5_000.0), 1000.0))
+    recs = {W: PolityRecord(W, PROPS, capital=feature_id("city", "cap"))}
+    own = {NW: W, SW: W, NE: W, SE: W}
+    sim = go(
+        [_Shaken(p), PolitySystem()],
+        PolityState(layer(), own, own, recs),
+        years=10.0,
+        features={"cities": far},
+    )
+    assert any("civil war" in e.summary for e in events(sim, "treaty"))
+    assert not renewals(sim)

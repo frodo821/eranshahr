@@ -44,7 +44,9 @@ pressure ``intensity * exp(-d / width)`` (``d``: distance to the frontier the si
 share; the maximum over active wars), which demography turns into deaths and migration
 into flight **in the same year** (the war system runs before them: ``before=
 ("demography", "migration")``). A war the border model ended early (state ``wars_ended``,
-P6d.2) brings no pressure from then on. A ``war`` event is logged at the first instant of the war
+P6d.2) brings no pressure from then on; a war the border model starts itself (state
+``model_wars``, a renewed truce) brings pressure like a hook (its ``war`` event is the
+border model's). A ``war`` event is logged at the first instant of the war
 (with both sides' last military strengths as causes). The polity system writes
 ``military_strength`` (by polity) for it.
 """
@@ -72,6 +74,7 @@ from eranshahr.state.polity import War, frontier_distance
 from eranshahr.systems.common import (
     FOOD,
     MILITARY_STRENGTH,
+    MODEL_WARS,
     POLITIES,
     POLITY_STATE,
     POPULATION,
@@ -281,7 +284,7 @@ class WarSystem(System):
     ):
         self.params = params or WarParams()
         self.name = name
-        self.optional = (MILITARY_STRENGTH, POLITY_STATE, WARS_ENDED)
+        self.optional = (MILITARY_STRENGTH, POLITY_STATE, WARS_ENDED, MODEL_WARS)
         self.outputs = (WAR_PRESSURE,)
         self.before = before
         self.step = 1.0
@@ -340,7 +343,14 @@ class WarSystem(System):
         ended: Mapping[str, float] = (
             ctx.state.get(WARS_ENDED, {}) if WARS_ENDED in ctx.state else {}
         )
-        active = [w for w in self.params.wars if w.active(ctx.t) and w.name not in ended]
+        started: Mapping[str, War] = (
+            ctx.state.get(MODEL_WARS, {}) if MODEL_WARS in ctx.state else {}
+        )
+        active = [
+            w
+            for w in (*self.params.wars, *started.values())
+            if w.active(ctx.t) and w.name not in ended
+        ]
         if active:
             m = membership(ctx, self.params.layer)
             if m is not None:
@@ -349,7 +359,7 @@ class WarSystem(System):
         pressure = np.zeros(ctx.mesh.n_nodes)
         for war in active:
             pressure = np.maximum(pressure, self._pressure(ctx, war))
-            if war.start <= ctx.t < war.start + ctx.dt:
+            if war.start <= ctx.t < war.start + ctx.dt and war.name not in started:
                 a, b = war.sides
                 ctx.log.event(
                     "war",
