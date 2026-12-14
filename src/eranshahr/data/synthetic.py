@@ -34,12 +34,14 @@ from eranshahr.data.sources.hydrorivers import HydroRivers
 __all__ = [
     "SyntheticReach",
     "write_chelsa",
+    "write_etopo_global",
     "write_etopo_tile",
     "write_geotiff",
     "write_grwl",
     "write_hyde",
     "write_hydrorivers",
     "write_naturalearth",
+    "write_naturalearth_lakes",
 ]
 
 
@@ -116,6 +118,22 @@ def write_etopo_tile(
     )
 
 
+def write_etopo_global(paths: DataPaths, values: ArrayLike, *, nodata: float = -99999.0) -> Path:
+    """The global ETOPO 60" file (any resolution: ``values`` north-up ``(ny, nx)`` over
+    -180..180, -90..90)."""
+    arr = np.asarray(values, dtype=np.float32)
+    src = Etopo2022("60s")
+    return write_geotiff(
+        paths.raw_dir(src.id, src.filename("")),
+        arr,
+        west=-180.0,
+        north=90.0,
+        dlon=360.0 / arr.shape[1],
+        dlat=180.0 / arr.shape[0],
+        nodata=nodata,
+    )
+
+
 def write_hyde(
     paths: DataPaths,
     variant: str,
@@ -130,15 +148,19 @@ def write_hyde(
     name: str | None = None,
     time_units: str = "years since 0000-01-01 00:00:00",
     fill: float = -9999.0,
+    source: str | None = None,
 ) -> Path:
     """A HYDE-style netCDF (classic format) with one 3-D variable ``(time, lat, lon)``;
-    ``values`` ``(T, ny, nx)`` north-up; NaN is written as ``fill``."""
+    ``values`` ``(T, ny, nx)`` north-up; NaN is written as ``fill``; ``source``: the
+    global attribute naming the estimate (``gbc2025_7apr_upper`` in HYDE 3.5)."""
     arr = np.asarray(values, dtype=np.float32)
     nt, ny, nx = arr.shape
     target = paths.raw_dir("hyde35", variant, f"{variable}.nc")
     target.parent.mkdir(parents=True, exist_ok=True)
     f = netcdf_file(target, "w")
     try:
+        if source is not None:
+            f.source = source
         f.createDimension("time", nt)
         f.createDimension("lat", ny)
         f.createDimension("lon", nx)
@@ -235,7 +257,7 @@ def write_naturalearth(
     """``ne_10m_coastline.zip`` (lines) and ``ne_10m_land.zip`` (polygons)."""
     out = []
     for layer, geoms in (("coastline", coastline), ("land", land)):
-        fields = {"scalerank": np.zeros(len(geoms), dtype=np.int32)}
+        fields: dict[str, Any] = {"scalerank": np.zeros(len(geoms), dtype=np.int32)}
         out.append(
             _write_zipped_shapefile(
                 paths.raw_dir("naturalearth", f"ne_10m_{layer}.zip"),
@@ -246,6 +268,20 @@ def write_naturalearth(
             )
         )
     return out[0], out[1]
+
+
+def write_naturalearth_lakes(
+    paths: DataPaths, lakes: Sequence[Any], featurecla: Sequence[str]
+) -> Path:
+    """``ne_10m_lakes.zip``: lake polygons with their ``featurecla`` (``"Lake"``,
+    ``"Reservoir"``, ...) and ``scalerank`` (the row index)."""
+    fields: dict[str, Any] = {
+        "featurecla": np.asarray(list(featurecla), dtype=object),
+        "scalerank": np.arange(len(lakes), dtype=np.int32),
+    }
+    return _write_zipped_shapefile(
+        paths.raw_dir("naturalearth", "ne_10m_lakes.zip"), "", "ne_10m_lakes", list(lakes), fields
+    )
 
 
 def write_grwl(

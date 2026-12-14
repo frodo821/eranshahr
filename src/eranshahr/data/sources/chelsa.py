@@ -2,16 +2,22 @@
 
 Files: ``CHELSA_TraCE21k_<var>_<timeID>_V1.0.tif``, global GeoTIFFs on EPSG:4326 at 30",
 float32, no scale/offset; climate is filled over the sea (no nodata). Variables used:
-``bio01`` (annual mean temperature, °C) and ``bio12`` (annual precipitation, mm/yr, the
-same number as kg m⁻² yr⁻¹).
+``bio01`` (annual mean temperature, °C), ``bio12`` (annual precipitation, mm/yr, the
+same number as kg m⁻² yr⁻¹) and (G2, ``docs/global.md`` §4.2: to tell summer rains from
+winter rains) ``bio18`` and ``bio19``, the precipitation of the warmest and of the
+coldest quarter (mm per quarter, kg m⁻² per quarter).
 
 Time: ``timeID`` ``n`` is the mean of the century of astronomical years
 ``100(n-1) .. 100(n-1)+99`` (:func:`time_id`: ``n = floor(Y / 100) + 1``; ID 0 is
 -100..-1 and negative IDs continue backwards; ID 20 is 1900-1990). A slice is dated at
 the century's middle, ``100(n-1) + 50`` (:func:`snapshot_year`; 1945 for ID 20).
 
-Download: whole global files (~540 MB each) into ``<raw>/chelsa/``, then
-``extract`` crops a window (optionally block-averaged) and caches it.
+Download: whole global files (bio01 ~536 MB, bio12 ~402 MB, bio18 ~208 MB, bio19
+~179 MB each) into ``<raw>/chelsa/``, then ``extract`` crops a window (optionally
+block-averaged) and caches it. A window of more than :data:`BLOCK_READ_CELLS` cells (the
+globe: 43200 x 20880 = 9e8) is read in strips of block rows and averaged strip by strip
+(``aggregate=10`` gives the global 5' product, ``docs/global.md`` §3.1), so the whole
+file is never in memory; smaller (regional) windows are read whole as before.
 
 Licence: the EnviDat record states CC BY-SA 4.0 in its licence field but CC BY 2.0 in
 its description; we treat it as CC-BY-SA-4.0 (the more restrictive) for anything we
@@ -32,9 +38,17 @@ from eranshahr.data.grid import GeoRaster
 from eranshahr.data.licence import Licence, Redistribution
 from eranshahr.data.paths import DataPaths
 from eranshahr.data.source import RemoteFile
-from eranshahr.data.sources.base import ExtractResult, SourceBase, raster_arrays, read_geotiff
+from eranshahr.data.sources.base import (
+    ExtractResult,
+    SourceBase,
+    raster_arrays,
+    read_geotiff,
+    read_geotiff_blocks,
+    window_cells,
+)
 
 __all__ = [
+    "BLOCK_READ_CELLS",
     "CHELSA_LICENCE",
     "CHELSA_URL",
     "ChelsaTrace21k",
@@ -64,6 +78,9 @@ CHELSA_LICENCE: Final = Licence(
         "CC BY 2.0; treated as CC BY-SA 4.0"
     ),
 )
+
+BLOCK_READ_CELLS: Final = 1 << 26
+"""Windows with more cells than this (67 M) are read and block-averaged in strips."""
 
 _MIN_ID: Final = -200
 _MAX_ID: Final = 20
@@ -105,14 +122,19 @@ def time_ids(times: Sequence[float]) -> tuple[int, ...]:
 
 
 class ChelsaTrace21k(SourceBase):
-    """The CHELSA-TraCE21k v1.0 data source (``bio01``, ``bio12``)."""
+    """The CHELSA-TraCE21k v1.0 data source (``bio01``, ``bio12``, ``bio18``, ``bio19``)."""
 
     id = "chelsa"
     version = "1.0"
     title = "CHELSA-TraCE21k v1.0 bioclimatic variables (30 arc-seconds, centennial)"
     licence = CHELSA_LICENCE
-    variables = ("bio01", "bio12")
-    units: Final = {"bio01": "degC", "bio12": "kg m-2 yr-1"}
+    variables = ("bio01", "bio12", "bio18", "bio19")
+    units: Final = {
+        "bio01": "degC",
+        "bio12": "kg m-2 yr-1",
+        "bio18": "kg m-2 quarter-1",
+        "bio19": "kg m-2 quarter-1",
+    }
 
     def filename(self, variable: str, n: int) -> str:
         return f"CHELSA_TraCE21k_{variable}_{n}_V1.0.tif"
@@ -121,7 +143,7 @@ class ChelsaTrace21k(SourceBase):
         self, variable: str | None = None, times: Sequence[float] | None = None
     ) -> tuple[RemoteFile, ...]:
         if times is None:
-            raise ValueError(f"{self.id}: give the times to fetch (files are ~540 MB each)")
+            raise ValueError(f"{self.id}: give the times to fetch (files are 0.2-0.54 GB each)")
         variables = self.variables if variable is None else (self.check_variable(variable),)
         return tuple(
             RemoteFile(CHELSA_URL.format(var=v, id=n), self.filename(v, n))
@@ -150,10 +172,14 @@ class ChelsaTrace21k(SourceBase):
 
         def compute() -> ExtractResult:
             files = self.require(paths, variable, times)
+            in_blocks = window_cells(Path(files[0]), bbox, align=aggregate) > BLOCK_READ_CELLS
             slices = []
             grid = None
             for path in files:
-                g, values = read_geotiff(Path(path), bbox, align=aggregate)
+                if in_blocks:
+                    g, values = read_geotiff_blocks(Path(path), bbox, aggregate)
+                else:
+                    g, values = read_geotiff(Path(path), bbox, align=aggregate)
                 if grid is not None and g != grid:
                     raise ValueError(f"{path}: grid {g} differs from {grid}")
                 grid = g
@@ -161,7 +187,9 @@ class ChelsaTrace21k(SourceBase):
             assert grid is not None
             raster = GeoRaster(
                 grid, np.stack(slices), [snapshot_year(n) for n in ids], self.units[variable]
-            ).aggregate(aggregate)
+            )
+            if not in_blocks:
+                raster = raster.aggregate(aggregate)
             arrays, attrs = raster_arrays(raster)
             attrs["time_ids"] = list(ids)
             prov = (

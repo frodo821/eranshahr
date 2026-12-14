@@ -85,8 +85,10 @@ __all__ = [
     "GridProjector",
     "GridSpec",
     "ProjectionMethod",
+    "block_mean",
     "cell_areas",
     "check_bbox",
+    "lon_pieces",
 ]
 
 type BBox = tuple[float, float, float, float]
@@ -119,6 +121,22 @@ def check_bbox(bbox: Sequence[float]) -> BBox:
     if not (w < e and s < n and w >= -180 and e <= 360 and s >= -90 and n <= 90):
         raise ValueError(f"bbox must be (lon_min, lat_min, lon_max, lat_max), got {bbox}")
     return (w, s, e, n)
+
+
+def lon_pieces(bbox: Sequence[float]) -> tuple[tuple[BBox, float], ...]:
+    """A lon/lat box as pieces inside ``[-180, 180]`` and the longitude shift (degrees)
+    that brings each piece back into the box's frame: ``((piece, shift), ...)`` west to
+    east. A box inside ``[-180, 180]`` is one piece with shift 0; a box crossing the
+    antimeridian (``check_bbox`` allows east up to 360: ``(170, s, 190, n)``) is
+    ``(170, s, 180, n)`` with 0 and ``(-180, s, -170, n)`` with +360; a box wholly east of
+    180 is one piece shifted by +360. Vector readers use it to read the data (stored in
+    ``[-180, 180]``) of a window across the antimeridian."""
+    w, s, e, n = check_bbox(bbox)
+    if e <= 180.0:
+        return (((w, s, e, n), 0.0),)
+    if w >= 180.0:
+        return (((w - 360.0, s, e - 360.0, n), 360.0),)
+    return (((w, s, 180.0, n), 0.0), ((-180.0, s, e - 360.0, n), 360.0))
 
 
 def _authalic(lat_deg: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -190,6 +208,41 @@ class GridSpec:
         if i0 >= i1 or j0 >= j1:
             raise ValueError(f"bbox {tuple(bbox)} does not overlap the grid {self.bounds}")
         return i0, j0, i1, j1
+
+    @property
+    def wraps(self) -> bool:
+        """Whether the grid goes once around the globe in longitude (its east edge is its
+        west edge, so a window can continue across it)."""
+        return math.isclose(self.nx * self.dlon, 360.0, rel_tol=0.0, abs_tol=_SLIVER * self.dlon)
+
+    def windows(
+        self, bbox: Sequence[float], *, align: int = 1
+    ) -> tuple[GridSpec, tuple[tuple[int, int, int, int], ...]]:
+        """The index windows ``(i0, j0, i1, j1)`` covering ``bbox``, west to east, and the
+        grid of their concatenation along longitude. One window (:meth:`window`) unless
+        the grid :attr:`wraps` and ``bbox`` reaches past its east edge (``(170, s, 190,
+        n)`` on a ``[-180, 180]`` grid; ``check_bbox`` allows east up to 360): then the
+        window continues from the grid's west edge, and the result's longitudes run past
+        180 as in ``bbox``. A box wholly east of the grid is shifted by 360 degrees."""
+        w, s, e, n = check_bbox(bbox)
+        tol = _SLIVER * self.dlon
+        east = self.west + self.nx * self.dlon
+        if not self.wraps or (w >= self.west - tol and e <= east + tol):
+            i0, j0, i1, j1 = self.window(bbox, align=align)
+            return self.sub(i0, j0, i1, j1), ((i0, j0, i1, j1),)
+        turns = math.floor((w - self.west + tol) / 360.0)
+        w, e = w - 360.0 * turns, e - 360.0 * turns
+        if e <= east + tol:
+            i0, j0, i1, j1 = self.window((w, s, e, n), align=align)
+            g = self.sub(i0, j0, i1, j1)
+            shifted = GridSpec(g.west + 360.0 * turns, g.south, g.dlon, g.dlat, g.nx, g.ny)
+            return shifted, ((i0, j0, i1, j1),)
+        a0, j0, a1, j1 = self.window((w, s, east, n), align=align)
+        b0, _j0, b1, _j1 = self.window((self.west, s, e - 360.0, n), align=align)
+        west = self.west + a0 * self.dlon + 360.0 * turns
+        grid = GridSpec(west, self.south + j0 * self.dlat, self.dlon, self.dlat,
+                        (a1 - a0) + (b1 - b0), j1 - j0)  # fmt: skip
+        return grid, ((a0, j0, a1, j1), (b0, j0, b1, j1))
 
     def sub(self, i0: int, j0: int, i1: int, j1: int) -> GridSpec:
         return GridSpec(
@@ -273,11 +326,11 @@ class GeoRaster:
         return cls(grid, vals[:, ::-1, :], times, units)
 
     def crop(self, bbox: Sequence[float], *, align: int = 1) -> GeoRaster:
-        """The cells covering ``bbox`` (see :meth:`GridSpec.window`)."""
-        i0, j0, i1, j1 = self.grid.window(bbox, align=align)
-        return GeoRaster(
-            self.grid.sub(i0, j0, i1, j1), self.values[:, j0:j1, i0:i1], self.times, self.units
-        )
+        """The cells covering ``bbox`` (see :meth:`GridSpec.windows`: on a global grid a
+        box across the antimeridian continues from the west edge)."""
+        grid, pieces = self.grid.windows(bbox, align=align)
+        values = np.concatenate([self.values[:, j0:j1, i0:i1] for i0, j0, i1, j1 in pieces], axis=2)
+        return GeoRaster(grid, values, self.times, self.units)
 
     def aggregate(self, factor: int) -> GeoRaster:
         """Block means of ``factor x factor`` cells (NaN cells ignored; all-NaN blocks are
@@ -291,15 +344,9 @@ class GeoRaster:
         ny, nx = g.ny // factor, g.nx // factor
         if ny == 0 or nx == 0:
             raise ValueError(f"raster {g.ny}x{g.nx} is smaller than one {factor}x{factor} block")
-        v = self.values[:, : ny * factor, : nx * factor].astype(np.float64)
-        blocks = v.reshape(v.shape[0], ny, factor, nx, factor)
-        valid = np.isfinite(blocks)
-        count = valid.sum(axis=(2, 4))
-        total = np.where(valid, blocks, 0.0).sum(axis=(2, 4))
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mean = np.where(count > 0, total / np.maximum(count, 1), np.nan)
+        mean = block_mean(self.values, factor)
         grid = GridSpec(g.west, g.south, g.dlon * factor, g.dlat * factor, nx, ny)
-        return GeoRaster(grid, mean.astype(np.float32), self.times, self.units)
+        return GeoRaster(grid, mean, self.times, self.units)
 
     def scaled(self, factor: float, units: str) -> GeoRaster:
         """Values times ``factor``, relabelled ``units`` (a unit conversion)."""
@@ -315,6 +362,25 @@ class GeoRaster:
         out = np.full(len(pts), np.nan)
         out[inside] = self.values[index, fj[inside], fi[inside]]
         return out
+
+
+def block_mean(values: ArrayLike, factor: int) -> NDArray[np.float32]:
+    """Means of ``factor x factor`` blocks over the last two axes of ``values`` (NaN cells
+    ignored, all-NaN blocks NaN; rows/columns beyond whole blocks dropped), computed in
+    float64 and returned as float32. Each block's mean depends on its own cells only, so
+    a raster aggregated in strips of whole block rows gives the same bytes."""
+    arr = np.asarray(values)
+    lead = arr.shape[:-2]
+    ny, nx = arr.shape[-2] // factor, arr.shape[-1] // factor
+    v = arr[..., : ny * factor, : nx * factor].astype(np.float64)
+    blocks = v.reshape(*lead, ny, factor, nx, factor)
+    valid = np.isfinite(blocks)
+    count = valid.sum(axis=(-3, -1))
+    total = np.where(valid, blocks, 0.0).sum(axis=(-3, -1))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(count > 0, total / np.maximum(count, 1), np.nan)
+    out: NDArray[np.float32] = mean.astype(np.float32)
+    return out
 
 
 @dataclass(frozen=True, eq=False)

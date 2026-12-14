@@ -8,7 +8,8 @@ eventually disappears; ``Pleiades(version="latest")`` downloads the current
 downloaded dated file stays in ``raw/pleiades/`` and the cached extract keeps working.
 
 Variable ``places``: every place whose representative point (``reprLong``/``reprLat``)
-lies in the bbox, in id order, as a :class:`~eranshahr.data.vector.VectorTable` of points
+lies in the bbox (a bbox across the antimeridian, east up to 360, takes the points east
+of 180 with +360 degrees), in id order, as a :class:`~eranshahr.data.vector.VectorTable` of points
 (lon/lat) with numeric columns ``id``, ``min_date``, ``max_date`` (years; NaN if blank)
 and ``precise`` (1 if ``locationPrecision`` is ``precise``), plus the array ``meta``
 (UTF-8 JSON, one object per row: ``title``, ``feature_types``, ``periods``, the
@@ -143,6 +144,8 @@ class Pleiades(SourceBase):
                 csv.field_size_limit(1 << 30)
                 for r in reader:
                     lon, lat = _year(r.get("reprLong", "")), _year(r.get("reprLat", ""))
+                    if x1 > 180.0 and lon < x0 and x0 <= lon + 360.0 <= x1:
+                        lon += 360.0  # a box across the antimeridian: east of 180
                     if not (x0 <= lon <= x1 and y0 <= lat <= y1):
                         continue
                     try:

@@ -16,13 +16,14 @@ import rasterio.windows
 from numpy.typing import NDArray
 
 from eranshahr.data.cache import Product, SourceFile, read_product, write_product
-from eranshahr.data.grid import GeoRaster, GridSpec, check_bbox
+from eranshahr.data.grid import GeoRaster, GridSpec, block_mean, check_bbox
 from eranshahr.data.licence import Licence
 from eranshahr.data.paths import DataPaths
 from eranshahr.data.source import ManualDownload, ManualDownloadRequired, RemoteFile, fetch_files
 from eranshahr.data.vector import VectorTable
 
 __all__ = [
+    "STRIP_CELLS",
     "ExtractResult",
     "NetcdfInfo",
     "SourceBase",
@@ -32,7 +33,9 @@ __all__ = [
     "netcdf_info",
     "raster_arrays",
     "read_geotiff",
+    "read_geotiff_blocks",
     "read_netcdf",
+    "window_cells",
 ]
 
 
@@ -207,17 +210,22 @@ def _grid_of(ds: Any) -> tuple[GridSpec, bool]:
     return GridSpec(t.c, t.f, t.a, t.e, ds.width, ds.height), False
 
 
-def _read_window(
-    ds: Any, bbox: Sequence[float], bands: Sequence[int], align: int
-) -> tuple[GridSpec, NDArray[np.float32]]:
-    """``(grid, values (T, ny, nx) rows northward)`` of the window covering ``bbox``;
-    nodata becomes NaN and band scales/offsets are applied."""
-    grid, north_up = _grid_of(ds)
-    i0, j0, i1, j1 = grid.window(bbox, align=align)
-    row0 = grid.ny - j1 if north_up else j0
-    window = rasterio.windows.Window(i0, row0, i1 - i0, j1 - j0)
-    out = np.empty((len(bands), j1 - j0, i1 - i0), dtype=np.float32)
-    for k, band in enumerate(bands):
+def _read_rows(
+    ds: Any,
+    grid: GridSpec,
+    north_up: bool,
+    pieces: Sequence[tuple[int, int, int, int]],
+    rows: tuple[int, int],
+    band: int,
+) -> NDArray[np.float32]:
+    """Grid rows ``rows[0] <= j < rows[1]`` (northward) of ``band`` over the column
+    ranges of ``pieces`` (concatenated west to east): nodata as NaN, scale/offset
+    applied, rows northward."""
+    j0, j1 = rows
+    parts = []
+    for i0, _pj0, i1, _pj1 in pieces:
+        row0 = grid.ny - j1 if north_up else j0
+        window = rasterio.windows.Window(i0, row0, i1 - i0, j1 - j0)
         data = ds.read(band, window=window, masked=True)
         arr = np.ma.filled(data.astype(np.float32), np.nan)
         nodata = ds.nodatavals[band - 1]
@@ -227,8 +235,65 @@ def _read_window(
         offset = ds.offsets[band - 1] if ds.offsets else 0.0
         if scale != 1.0 or offset != 0.0:
             arr = (arr * scale + offset).astype(np.float32)
-        out[k] = arr[::-1] if north_up else arr
-    return grid.sub(i0, j0, i1, j1), out
+        parts.append(arr[::-1] if north_up else arr)
+    out: NDArray[np.float32] = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
+    return out
+
+
+def _read_window(
+    ds: Any, bbox: Sequence[float], bands: Sequence[int], align: int
+) -> tuple[GridSpec, NDArray[np.float32]]:
+    """``(grid, values (T, ny, nx) rows northward)`` of the window covering ``bbox``;
+    nodata becomes NaN and band scales/offsets are applied. On a grid that goes around
+    the globe, a ``bbox`` across the antimeridian is read in two pieces
+    (:meth:`~eranshahr.data.grid.GridSpec.windows`)."""
+    grid, north_up = _grid_of(ds)
+    out_grid, pieces = grid.windows(bbox, align=align)
+    j0, j1 = pieces[0][1], pieces[0][3]
+    out = np.empty((len(bands), j1 - j0, out_grid.nx), dtype=np.float32)
+    for k, band in enumerate(bands):
+        out[k] = _read_rows(ds, grid, north_up, pieces, (j0, j1), band)
+    return out_grid, out
+
+
+STRIP_CELLS: Final = 1 << 24
+"""Cells read at a time by :func:`read_geotiff_blocks` (16 M: ~64 MB as float32)."""
+
+
+def window_cells(path: Path, bbox: Sequence[float], *, align: int = 1) -> int:
+    """Number of cells of the window of a lon/lat GeoTIFF covering ``bbox``."""
+    with rasterio.open(path) as ds:
+        grid, _north_up = _grid_of(ds)
+    full, _pieces = grid.windows(bbox, align=align)
+    return full.nx * full.ny
+
+
+def read_geotiff_blocks(
+    path: Path, bbox: Sequence[float], factor: int, *, band: int = 1
+) -> tuple[GridSpec, NDArray[np.float32]]:
+    """The window of a lon/lat GeoTIFF band covering ``bbox`` (aligned to ``factor``),
+    block-averaged by ``factor`` (:func:`~eranshahr.data.grid.block_mean`: NaN cells
+    ignored), read in strips of whole block rows (about :data:`STRIP_CELLS` cells at a
+    time) so a global 30" file never sits in memory whole. Gives the same bytes as
+    ``GeoRaster(*read_geotiff(path, bbox, align=factor)).aggregate(factor)``."""
+    if factor < 1:
+        raise ValueError(f"factor must be >= 1, got {factor}")
+    with rasterio.open(path) as ds:
+        grid, north_up = _grid_of(ds)
+        full, pieces = grid.windows(bbox, align=factor)
+        nyb, nxb = full.ny // factor, full.nx // factor
+        if nyb == 0 or nxb == 0:
+            raise ValueError(f"window {full.ny}x{full.nx} is smaller than one {factor}-block")
+        out = np.empty((nyb, nxb), dtype=np.float32)
+        step = max(1, STRIP_CELLS // (full.nx * factor))
+        j0 = pieces[0][1]
+        for b0 in range(0, nyb, step):
+            b1 = min(nyb, b0 + step)
+            rows = (j0 + b0 * factor, j0 + b1 * factor)
+            strip = _read_rows(ds, grid, north_up, pieces, rows, band)
+            out[b0:b1] = block_mean(strip, factor)
+    blocks = GridSpec(full.west, full.south, full.dlon * factor, full.dlat * factor, nxb, nyb)
+    return blocks, out
 
 
 def read_geotiff(

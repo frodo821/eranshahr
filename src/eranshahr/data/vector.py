@@ -16,7 +16,9 @@ import pyogrio
 import shapely
 from numpy.typing import ArrayLike, NDArray
 
-__all__ = ["VectorTable", "read_vector"]
+from eranshahr.data.grid import lon_pieces
+
+__all__ = ["VectorTable", "read_vector", "read_vector_wrapped"]
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -55,6 +57,28 @@ class VectorTable:
         idx = np.asarray(mask)
         return VectorTable(self.geometries[idx], {n: c[idx] for n, c in self.columns.items()})
 
+    @classmethod
+    def concat(cls, tables: Sequence[VectorTable]) -> VectorTable:
+        """The rows of ``tables`` one after the other (the same columns in each)."""
+        if not tables:
+            raise ValueError("nothing to concatenate")
+        names = set(tables[0].columns)
+        if any(set(t.columns) != names for t in tables):
+            raise ValueError("tables to concatenate must have the same columns")
+        geoms = [g for t in tables for g in t.geometries]
+        return cls(geoms, {n: np.concatenate([t.columns[n] for t in tables]) for n in names})
+
+    def shifted(self, dlon: float) -> VectorTable:
+        """The same rows with every geometry moved by ``dlon`` degrees of longitude."""
+        if dlon == 0.0:
+            return self
+        offset = np.array([dlon, 0.0])
+        geoms = [
+            None if g is None else shapely.transform(g, lambda xy: xy + offset)
+            for g in self.geometries
+        ]
+        return VectorTable(geoms, self.columns)
+
     def to_arrays(self) -> dict[str, NDArray[Any]]:
         """Plain arrays: ``wkb`` (uint8), ``wkb_offsets`` (int64, ``len + 1``) and
         ``col.<name>`` per column."""
@@ -88,17 +112,25 @@ def read_vector(
     where: str | None = None,
     columns: Sequence[str] | None = None,
     geometry: bool = True,
+    where_columns: Sequence[str] = (),
 ) -> VectorTable:
     """Read a vector dataset (any GDAL path, e.g. ``/vsizip/...``) with pyogrio: features
     intersecting ``bbox`` (lon/lat), filtered by the SQL ``where``, keeping ``columns``
-    (numeric). The CRS must be geographic WGS 84 (``EPSG:4326``). Rows keep file order."""
+    (numeric). ``where_columns``: further columns the ``where`` reads (GDAL ignores the
+    columns not read; text columns are allowed here), dropped from the result. The CRS
+    must be geographic WGS 84 (``EPSG:4326``). Rows keep file order."""
+    wanted = None if columns is None else [*columns, *where_columns]
     meta, _fids, geoms, fields = pyogrio.raw.read(
         path,
         bbox=tuple(bbox) if bbox is not None else None,
         where=where,
-        columns=list(columns) if columns is not None else None,
+        columns=wanted,
         read_geometry=geometry,
     )
+    if where_columns:
+        kept = [k for k, n in enumerate(meta["fields"]) if str(n) not in set(where_columns)]
+        meta = {**meta, "fields": [meta["fields"][k] for k in kept]}
+        fields = [fields[k] for k in kept]
     crs = meta.get("crs")
     if crs not in (None, "EPSG:4326", "OGC:CRS84"):
         raise ValueError(f"{path}: expected EPSG:4326 data, got {crs}")
@@ -106,3 +138,26 @@ def read_vector(
     n = len(fields[0]) if len(fields) else (len(geoms) if geoms is not None else 0)
     geometries = shapely.from_wkb(geoms) if geoms is not None else np.full(n, None, dtype=object)
     return VectorTable(geometries, dict(zip(names, fields, strict=True)))
+
+
+def read_vector_wrapped(
+    path: str,
+    *,
+    bbox: Sequence[float],
+    where: str | None = None,
+    columns: Sequence[str] | None = None,
+    where_columns: Sequence[str] = (),
+) -> VectorTable:
+    """:func:`read_vector` over a ``bbox`` that may cross the antimeridian (east up to
+    360, :func:`~eranshahr.data.grid.lon_pieces`): each piece is read from the data (in
+    ``[-180, 180]``) and its geometries shifted into the box's frame (``+360`` east of
+    180). Rows: piece by piece west to east, file order within. A box inside
+    ``[-180, 180]`` is exactly :func:`read_vector`."""
+    pieces = lon_pieces(bbox)
+    tables = [
+        read_vector(
+            path, bbox=piece, where=where, columns=columns, where_columns=where_columns
+        ).shifted(shift)
+        for piece, shift in pieces
+    ]
+    return tables[0] if len(tables) == 1 else VectorTable.concat(tables)
