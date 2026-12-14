@@ -1453,3 +1453,133 @@ def test_civil_wars_leave_no_truce() -> None:
     )
     assert any("civil war" in e.summary for e in events(sim, "treaty"))
     assert not renewals(sim)
+
+
+# -- war onset (§13.16) ----------------------------------------------------------------
+
+
+def onset(**kw: Any) -> BorderModelParams:
+    """The model with war onset and no hooks (the onset hazard high, so wars start)."""
+    return NoArmies(**{"onset": True, "onset_hazard": 0.5, **kw})
+
+
+def onset_rows(sim: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = sim.recorder.rows("war_onset")
+    return rows
+
+
+def onsets(sim: Any) -> list[Any]:
+    return [e for e in events(sim, "war") if e.system == "borders" and "(onset" in e.summary]
+
+
+def test_onset_starts_wars_of_the_model_s_own_with_keyed_draws() -> None:
+    p = onset()
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
+    first, *_ = onsets(sim)
+    c = {k.name: k for k in first.causes}
+    assert c[first.summary.split(":", 1)[0]].provenance[0].chain[0].kind is SourceKind.MODEL
+    rows = onset_rows(sim)
+    fired = [r for r in rows if r["started"]]
+    assert [r["t"] for r in fired] == [e.t for e in onsets(sim)]
+    assert all(r["initiator"] in (r["a"], r["b"]) for r in fired)
+    assert all(not r["started"] for r in rows if not r["draw"] < 1.0 - math.exp(-r["hazard"]))
+    # the war is fought and ends in a peace of the model's own
+    later = [e for e in events(sim, "treaty") if "war of" in e.summary]
+    assert later
+    assert later[0].causes[0].provenance[0].chain[0].kind is SourceKind.MODEL
+    # keyed: the same seed starts the same wars; off by default, no wars and no rows
+    again = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
+    assert [(e.t, e.summary) for e in onsets(again)] == [(e.t, e.summary) for e in onsets(sim)]
+    off = go([BorderModel(NoArmies())], state(west=1e3, east=1e3), years=12.0)
+    assert not events(off, "war")
+    assert not onset_rows(off)
+
+
+def test_the_onset_hazard_is_the_product_of_its_terms() -> None:
+    sim = go([BorderModel(onset(onset_hazard=0.01))], state(west=1e3, east=1e3), years=6.0)
+    for r in onset_rows(sim):
+        weak = r["weakness_a"] + r["weakness_b"]
+        h = (
+            0.01
+            * (r["length_km"] / 1000.0)
+            * math.exp(-0.6 * abs(2.0 * r["balance"] - 1.0))
+            * math.exp(abs(r["shift"]) + 0.7 * r["rivalry"])
+            * math.exp(max(r["claims_a"], r["claims_b"]) + math.log(2.0) * weak)
+            * math.exp(math.log(1.14) * max(r["food_a"], r["food_b"]))
+            * math.exp(math.log(2.0) * r["steppe"])
+            * max(r["fitness_a"], r["fitness_b"])
+        )
+        assert r["hazard"] == pytest.approx(h)
+    # the W-E frontier is the line x = 50 km, 100 km long; the same rain on both sides
+    r = onset_rows(sim)[0]
+    assert r["length_km"] == pytest.approx(100.0)
+    assert r["steppe"] == 0.0
+
+
+def test_an_onset_term_left_out_is_neutral() -> None:
+    none = onset(onset_hazard=0.01, onset_terms=frozenset())
+    sim = go([BorderModel(none)], state(west=1e3, east=1e3), years=6.0)
+    assert [r["hazard"] for r in onset_rows(sim)] == pytest.approx([0.01] * len(onset_rows(sim)))
+    length = onset(onset_hazard=0.01, onset_terms=frozenset({"length"}))
+    sim = go([BorderModel(length)], state(west=1e3, east=1e3), years=3.0)
+    assert onset_rows(sim)[0]["hazard"] == pytest.approx(0.01 * 0.1)
+    with pytest.raises(ValueError, match="unknown onset terms"):
+        BorderModelParams(onset_terms=frozenset({"raids"}))
+
+
+def test_the_hungry_side_is_the_likelier_initiator() -> None:
+    p = onset(onset_hazard=1e-6, onset_terms=frozenset({"food"}))
+    init_ = init(state(west=1e3, east=1e3))
+    phi = np.ones(MESH.n_nodes)
+    phi[MESH.nodes[:, 0] < H - 1.0] = 0.4  # the west: d = 1 - 0.4 / 0.8 = 0.5
+    init_["food_ratio"] = phi
+    world = make_world(MESH)
+    sim = run(world, [BorderModel(p)], init_, years=4.0)
+    r = onset_rows(sim)[-1]
+    assert (r["a"], r["b"]) == (str(E), str(W))  # by id
+    assert r["food_b"] > 5.0
+    assert r["food_a"] < r["food_b"] / 5.0
+    assert r["hazard_ba"] > r["hazard_ab"]
+    assert r["hazard"] == pytest.approx(1e-6 * math.exp(math.log(1.14) * r["food_b"]))
+
+
+def test_the_steppe_term_is_the_gap_in_pastoral_shares_and_zero_without_rain_data() -> None:
+    from eranshahr.layers.base import ConstantLayer, FunctionLayer
+    from eranshahr.layers.layerset import LayerSet
+    from eranshahr.state.world import World
+
+    p = onset(onset_hazard=1e-6, onset_terms=frozenset({"steppe"}))
+    dry_west = FunctionLayer("precipitation", lambda t, xy: np.where(xy[:, 0] < H, 200.0, 600.0))
+    sim = run(make_world(MESH, layers=(dry_west,)), [BorderModel(p)], init(state()), years=3.0)
+    r = onset_rows(sim)[0]
+    assert r["steppe_data"] is True
+    assert r["steppe"] == pytest.approx(1.0, abs=0.05)
+    assert r["hazard"] == pytest.approx(1e-6 * math.exp(math.log(2.0) * r["steppe"]))
+    # no precipitation layer (no CHELSA bio12): N is 0, and the table says so
+    layers = LayerSet.of(ConstantLayer("temperature", 18.0), ConstantLayer("land_fraction", 1.0))
+    sim = run(World(MESH, layers, {}, ()), [BorderModel(p)], init(state()), years=3.0)
+    r = onset_rows(sim)[0]
+    assert r["steppe_data"] is False
+    assert r["steppe"] == 0.0
+
+
+def test_rivalry_counts_the_wars_before_the_start() -> None:
+    past = War("old war", -21.0, -10.0, (W, E))
+    p = onset(onset_hazard=1e-6, onset_terms=frozenset({"rivalry"}), onset_history=(past,))
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=3.0)
+    r = onset_rows(sim)[0]
+    assert r["rivalry"] == pytest.approx(math.exp(-(r["t"] + 10.0) / 50.0))
+
+
+def test_a_gateway_borders_the_holders_of_its_entry_units() -> None:
+    own = {NW: E, SW: E, NE: E, SE: E}
+    p = onset(
+        onset_hazard=1e-6,
+        entries=((W, (NW, SW)),),
+        gateways=((W, 0.0),),
+    )
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3, owner=own), years=3.0)
+    r = onset_rows(sim)[0]
+    assert {r["a"], r["b"]} == {str(W), str(E)}
+    # NW and SW: 200 km of perimeter less the 100 km they share with E's other units
+    assert r["length_km"] == pytest.approx(200.0)

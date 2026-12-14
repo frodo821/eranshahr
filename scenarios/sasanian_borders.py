@@ -74,6 +74,7 @@ from eranshahr.state.borders import (
 )
 from eranshahr.state.polity import War
 from eranshahr.systems import (
+    ONSET_TERMS,
     BorderModel,
     BorderModelParams,
     HistoricalBorders,
@@ -99,16 +100,28 @@ __all__ = [
     "EXTERNAL_PARAMS",
     "FORTRESSES",
     "NO_ARAB_CONQUEST",
+    "ROME_PERSIA_BEFORE",
     "WAR_OUTCOMES",
     "Historical",
     "HistoryData",
     "Modelled",
+    "ModelledOnset",
+    "ModelledOnsetNoClaims",
+    "ModelledOnsetNoFitness",
+    "ModelledOnsetNoFood",
+    "ModelledOnsetNoLength",
+    "ModelledOnsetNoParity",
+    "ModelledOnsetNoRivalry",
+    "ModelledOnsetNoShift",
+    "ModelledOnsetNoSteppe",
+    "ModelledOnsetNoWeakness",
     "ModelledOutcomes",
     "entry_units",
     "history_data",
     "model_wars",
     "records",
     "units",
+    "units_at",
 ]
 
 
@@ -869,3 +882,116 @@ class ModelledSheroe(Modelled):
         d = sp["demography"]
         sp["demography"] = replace(d, shocks=(*d.shocks, SHEROE))
         return sp
+
+
+ROME_PERSIA_BEFORE: Final = tuple(
+    War(name, ce(a), ce(b), (ROME, SASANIANS))
+    for name, a, b in (
+        ("Ardashir's war", 230, 233),
+        ("Gordian's war", 241, 245),
+        ("Shapur I's war", 252, 261),
+        ("Carus' war", 282, 284),
+        ("Galerius' war", 296, 299),
+    )
+)
+"""The Roman-Persian wars before the branch (``[start, end)``; Dodgeon & Lieu 1991,
+*The Roman Eastern Frontier and the Persian Wars AD 226-363*; the count 要確認): not
+fought in the model, only the pair's rivalry ``R`` at the branch (§13.16)."""
+
+
+def units_at(timeline: Timeline, polity: FeatureId, t: float) -> tuple[FeatureId, ...]:
+    """The units ``timeline`` gives ``polity`` at time ``t`` (sorted; ``()`` if none)."""
+    k = max((i for i, b in enumerate(timeline.breaks) if b <= t), default=0)
+    return tuple(sorted((u for u, o in timeline.owners[k].items() if o == polity), key=str))
+
+
+class ModelledOnset(Modelled):
+    """:class:`Modelled` with war onset (``docs/p6-borders.md`` §13.16;
+    ``docs/war-onset-survey.md`` §6): after the branch no Roman-Persian war hooks, the
+    wars come from the onset hazard and the renewed truces (competing risks). Rome and
+    the Rashidun are gateways (external strength; Rome enters through the units it holds
+    at the branch, the Rashidun through :func:`entry_units` from 633). The Arab conquest
+    stays a hook: the Rashidun's rise is outside the model, and not a test of onset."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        onset=True, onset_history=ROME_PERSIA_BEFORE
+    )
+
+    def system_params(self, p: Params) -> dict[str, Any]:
+        sp = dict(super().system_params(p))
+        sp["war"] = replace(sp["war"], wars=(ARAB_CONQUEST,))
+        return sp
+
+    def border_params(self, p: Params) -> BorderModelParams:
+        base = super().border_params(p)
+        history = self.history()
+        rome = units_at(history.timeline, ROME, type(self).branch)
+        return replace(
+            base,
+            wars=(ARAB_CONQUEST,),
+            external=(*base.external, records(p)[ROME]),
+            entries=(*base.entries, (ROME, rome)),
+            gateways=((ROME, type(self).branch), (RASHIDUN, ARAB_CONQUEST.start)),
+        )
+
+
+def _without(term: str) -> BorderModelParams:
+    return BorderModelParams(
+        onset=True,
+        onset_history=ROME_PERSIA_BEFORE,
+        onset_terms=ONSET_TERMS - {term},
+    )
+
+
+class ModelledOnsetNoLength(ModelledOnset):
+    """:class:`ModelledOnset` with ``L/L_0 = 1`` for every pair (§13.16's ablation)."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("length")
+
+
+class ModelledOnsetNoParity(ModelledOnset):
+    """:class:`ModelledOnset` without the parity term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("parity")
+
+
+class ModelledOnsetNoShift(ModelledOnset):
+    """:class:`ModelledOnset` without the power-shift term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("shift")
+
+
+class ModelledOnsetNoRivalry(ModelledOnset):
+    """:class:`ModelledOnset` without the rivalry term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("rivalry")
+
+
+class ModelledOnsetNoClaims(ModelledOnset):
+    """:class:`ModelledOnset` without the claims term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("claims")
+
+
+class ModelledOnsetNoWeakness(ModelledOnset):
+    """:class:`ModelledOnset` without the opponent's-weakness term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("weakness")
+
+
+class ModelledOnsetNoFood(ModelledOnset):
+    """:class:`ModelledOnset` without the food term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("food")
+
+
+class ModelledOnsetNoSteppe(ModelledOnset):
+    """:class:`ModelledOnset` without the steppe-frontier term."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("steppe")
+
+
+class ModelledOnsetNoFitness(ModelledOnset):
+    """:class:`ModelledOnset` without the fitness factor (exhaustion and crisis)."""
+
+    model_params: ClassVar[BorderModelParams | None] = _without("fitness")

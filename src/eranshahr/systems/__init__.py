@@ -18,7 +18,7 @@ plugin name               class                                                 
 The equations and defaults are in each module's docstring and ``docs/p4-engine.md``.
 """
 
-from eranshahr.systems.border_model import BorderModel, BorderModelParams
+from eranshahr.systems.border_model import ONSET_TERMS, BorderModel, BorderModelParams
 from eranshahr.systems.borders import BorderParams, BorderSystem, HistoricalBorders
 from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
 from eranshahr.systems.movement import (
@@ -34,6 +34,7 @@ from eranshahr.systems.production import ProductionParams, ProductionSystem
 from eranshahr.systems.trade import TradeParams, TradeSystem
 
 __all__ = [
+    "ONSET_TERMS",
     "BorderModel",
     "BorderModelParams",
     "BorderParams",

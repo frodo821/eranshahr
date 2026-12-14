@@ -122,6 +122,7 @@ from eranshahr.engine.system import SystemContext, param
 from eranshahr.features.border_ops import displaced
 from eranshahr.features.ids import FeatureId, parse_id
 from eranshahr.features.topology import TopologyError
+from eranshahr.layers.names import IRRIGATED_FRACTION, PRECIPITATION
 from eranshahr.space.routing import RoutingGraph
 from eranshahr.state.borders import (
     UNOWNED,
@@ -140,6 +141,8 @@ from eranshahr.state.borders import (
 from eranshahr.state.polity import War
 from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorders
 from eranshahr.systems.common import (
+    FAMINE_THRESHOLD,
+    FOOD_RATIO,
     MILITARY_STRENGTH,
     MODEL_WARS,
     POLITIES,
@@ -151,6 +154,7 @@ from eranshahr.systems.common import (
 )
 
 __all__ = [
+    "ONSET_TERMS",
     "PEACE_HAZARDS",
     "BorderModel",
     "BorderModelParams",
@@ -214,6 +218,12 @@ other alternatives of the literature (duration-dependent Weibull hazards, truce 
 renewal) are listed in ``docs/p6-borders.md`` §13.8."""
 
 _SOURCE = "borders.model"
+
+ONSET_TERMS: frozenset[str] = frozenset(
+    {"length", "parity", "shift", "rivalry", "claims", "weakness", "food", "steppe", "fitness"}
+)
+"""The terms of the onset hazard (§13.16); a term left out of ``onset_terms`` is neutral
+(its factor 1; for ``length``, ``L/L_0 = 1``)."""
 
 
 @dataclass(frozen=True)
@@ -393,6 +403,73 @@ class BorderModelParams(BorderParams):
     renewal_max_years: Param = 30.0
     """The cap on a renewed war's length (its "hook" end): its peace normally comes
     from the peace hazard first (要確認)."""
+    onset: bool = False
+    """War onset (§13.16; ``docs/war-onset-survey.md`` §6): each year, two neighbouring
+    polities not at war start a war of the model's own with the hazard ``h_ij`` (keyed
+    draws), besides the scenario's hooks and the renewed truces (competing risks). Off by
+    default: the existing modes are unchanged."""
+    onset_terms: frozenset[str] = ONSET_TERMS
+    """The terms of the hazard in use (:data:`ONSET_TERMS`; the ablations leave one out)."""
+    onset_hazard: Param = 0.01
+    """``h_0``: the yearly onset hazard of two balanced polities with a 1,000 km frontier
+    and no history, claims, weakness, hunger or steppe frontier (survey §6.2: between
+    Bremer 1992's 0.0045 for contiguous modern dyads and Rome-Persia's 0.038; to be set
+    once on a global target, never per region; 要確認)."""
+    onset_length: Param = 1.0e6
+    """``L_0``: the reference frontier length (m)."""
+    onset_length_exponent: Param = 1.0
+    """``alpha_L``: the hazard grows as ``(L/L_0)^alpha_L`` (attacks per frontier cell: Turchin
+    et al. 2013; contiguity: Bremer 1992)."""
+    onset_parity: Param = 0.6
+    """``β_P``: ``exp(-β_P |2π - 1|)``, preponderance keeps the peace (Bremer 1992:
+    0.61)."""
+    onset_shift: Param = 1.0
+    """``β_Δ``: ``exp(β_Δ |Δ|)``, ``Δ`` the log-odds of the balance against its moving
+    mean (power shifts; Powell 2006; off for a pair with a truce, which counts the shift
+    since the peace, §13.15)."""
+    onset_shift_years: Param = 20.0
+    """``τ_Δ``: the time constant of the balance's moving mean (要確認)."""
+    onset_rivalry: Param = 0.7
+    """``β_R``: ``exp(β_R R)``, ``R`` the pair's past wars decayed with ``τ_R`` (Goertz &
+    Diehl 1993; Diehl & Goertz 2000; 要確認)."""
+    onset_rivalry_years: Param = 50.0
+    """``τ_R`` (要確認)."""
+    onset_rivalry_max: Param = 3.0
+    """``R_max``: the cap on ``R`` (要確認)."""
+    onset_claims: Param = 1.0
+    """``β_C``: ``exp(β_C C)``, ``C`` the value of the units a side ceded to the other at a
+    peace and the other still owns, over its front, decayed with ``τ_C`` (Vasquez 1993;
+    Hensel 2001; Senese & Vasquez 2008; 要確認)."""
+    onset_claims_years: Param = 100.0
+    """``τ_C`` (要確認)."""
+    onset_weakness: Param = 0.6931471805599453  # ln 2
+    """``β_O``: ``exp(β_O (w_i + w_j))``, ``w = 1 - fit`` plus ``1 - 1/(k+1)`` for ``k``
+    other wars, at most 1 (Most & Starr 1989; Kokkonen & Sundell 2020; 要確認)."""
+    onset_food: Param = 0.13102826240640403  # ln 1.14
+    """``β_F``: ``exp(β_F F)``, ``F`` the food shortfall in units of ``onset_food_scale``
+    (Hsiang et al. 2013: +14 % per standard deviation)."""
+    onset_food_scale: Param = 0.05
+    """``σ_F``: the polity's population-weighted famine shortfall that counts as one
+    standard deviation (a placement until the global run gives the spread; 要確認)."""
+    onset_food_years: Param = 3.0
+    """Years over which the shortfall is averaged."""
+    onset_famine_threshold: Param = FAMINE_THRESHOLD
+    """``φ_f``: the shortfall is ``max(0, 1 - φ/φ_f)`` (demography's famine rule)."""
+    onset_steppe: Param = 0.6931471805599453  # ln 2
+    """``β_N``: ``exp(β_N N)``, ``N = |p_i - p_j|``, ``p`` the polity's population share on
+    pastoral nodes (Turchin et al. 2013; Barfield 1989; 要確認)."""
+    onset_steppe_rain: Param = 350.0
+    """A node is pastoral below this annual precipitation (mm, CHELSA ``bio12``; 要確認)."""
+    onset_steppe_irrigated: Param = 0.01
+    """... and with an irrigated fraction below this (HYDE; 要確認)."""
+    onset_max_years: Param = 30.0
+    """The cap on an onset war's length (its peace normally comes first; 要確認)."""
+    onset_history: tuple[War, ...] = ()
+    """Wars before the model's start that count in the rivalry ``R`` (not fought)."""
+    gateways: tuple[tuple[FeatureId, float], ...] = ()
+    """External polities that enter the area at a time without a war (their rise is
+    outside the model), with the onset's pairs through the exposed edges of their entry
+    units while they hold none."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -406,6 +483,13 @@ class BorderModelParams(BorderParams):
         names = [w.name for w in self.wars]
         if len(set(names)) != len(names):
             raise ValueError(f"war names must be unique: {names}")
+        unknown = set(self.onset_terms) - ONSET_TERMS
+        if unknown:
+            raise ValueError(f"unknown onset terms {sorted(unknown)}: {sorted(ONSET_TERMS)}")
+        object.__setattr__(self, "onset_terms", frozenset(self.onset_terms))
+        object.__setattr__(
+            self, "gateways", tuple((parse_id(g), float(t)) for g, t in self.gateways)
+        )
         object.__setattr__(self, "fortresses", tuple(parse_id(f) for f in self.fortresses))
         object.__setattr__(
             self,
@@ -571,6 +655,7 @@ class BorderModel(HistoricalBorders):
             "cohesion": TableSpec(("t", "polity")),
             "war_beliefs": TableSpec(("t", "war")),
             "armies": TableSpec(("t", "war", "side")),
+            "war_onset": TableSpec(("t", "a", "b")),
         }
     )
 
@@ -598,6 +683,8 @@ class BorderModel(HistoricalBorders):
         base = {f.name: getattr(self.params, f.name) for f in fields(BorderParams)}
         self.params = replace(model or BorderModelParams(), **base)
         self.optional = (MILITARY_STRENGTH, SURPLUS, POPULATION)
+        if self.params.onset:  # the food term reads production's food ratio
+            self.optional = (*self.optional, FOOD_RATIO)
         self.outputs = (*self.outputs, WARS_ENDED, MODEL_WARS)
         self._reset()
 
@@ -627,6 +714,15 @@ class BorderModel(HistoricalBorders):
         self._ended_early: dict[str, float] = {}
         self._truces: dict[frozenset[FeatureId], _Truce] = {}
         self._renewed: list[War] = []
+        self._onsets: list[War] = []
+        self._renew_h: dict[frozenset[FeatureId], float] = {}
+        self._onset_ready = False
+        self._onset_mean: dict[frozenset[FeatureId], float] = {}
+        self._onset_past: dict[frozenset[FeatureId], list[float]] = {}
+        self._claims: dict[tuple[FeatureId, FeatureId], list[tuple[FeatureId, float]]] = {}
+        self._hunger: dict[FeatureId, list[float]] = {}
+        self._pastoral: NDArray[np.bool_] | None = None
+        self._pastoral_data = False
         self._losers: set[FeatureId] = set()
         self._beliefs: dict[str, _Beliefs] = {}
         self._gain: dict[FeatureId, float] = {}
@@ -663,13 +759,15 @@ class BorderModel(HistoricalBorders):
         return {**out, WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
-        before, started = len(self._ended_early), len(self._renewed)
+        before, started = len(self._ended_early), len(self._renewed) + len(self._onsets)
         out = super().run(ctx)
         extra: dict[str, Any] = {}
         if len(self._ended_early) != before:
             extra[WARS_ENDED] = MappingProxyType(dict(self._ended_early))
-        if len(self._renewed) != started:
-            extra[MODEL_WARS] = MappingProxyType({w.name: w for w in self._renewed})
+        if len(self._renewed) + len(self._onsets) != started:
+            extra[MODEL_WARS] = MappingProxyType(
+                {w.name: w for w in (*self._renewed, *self._onsets)}
+            )
         return {**out, **extra} if extra else out
 
     # -- places and potentials -------------------------------------------------------
@@ -862,6 +960,8 @@ class BorderModel(HistoricalBorders):
             work = apply_change(work, ended, mesh=ctx.mesh)
             out.append(ended)
         if self.params.renewal and self._renewals(ctx, work) and informed:
+            self._init_beliefs(ctx, work)
+        if self.params.onset and self._onset(ctx, work) and informed:
             self._init_beliefs(ctx, work)
         campaign = (
             self._army_campaigns(ctx, work) if self.params.armies else self._campaigns(ctx, work)
@@ -1168,7 +1268,7 @@ class BorderModel(HistoricalBorders):
     def _wars(self) -> tuple[War, ...]:
         """The scenario's wars, the civil wars of secessions (§13.3) and the renewed
         truces (§13.15)."""
-        return (*self.params.wars, *self._civil, *self._renewed)
+        return (*self.params.wars, *self._civil, *self._renewed, *self._onsets)
 
     def _is_civil(self, w: War) -> bool:
         return any(w is c for c in self._civil)
@@ -1356,6 +1456,7 @@ class BorderModel(HistoricalBorders):
         h0, b_shift = param(p.renewal_hazard), param(p.renewal_shift)
         b_unsettled, tau = param(p.renewal_unsettled), param(p.renewal_decay_years)
         started = False
+        self._renew_h = {}
         for key in list(self._truces):
             tr = self._truces[key]
             a, b = tr.war.sides
@@ -1375,6 +1476,7 @@ class BorderModel(HistoricalBorders):
                 * math.exp(b_shift * abs(shift) + b_unsettled * tr.unsettled - years / tau)
                 * self.fitness(rev)
             )
+            self._renew_h[key] = h
             draw = float(ctx.substream("renewal", tr.root, str(a), str(b), f"{t:g}").random())
             if not draw < h * ctx.dt:
                 continue
@@ -1405,6 +1507,322 @@ class BorderModel(HistoricalBorders):
                     Cause("draw", draw, detail="keyed stream (renewal, root, a, b, year)"),
                 ),
                 caused_by=[tr.event],
+            )
+            started = True
+        return started
+
+    # -- war onset (§13.16) -------------------------------------------------------------
+
+    def _heads(self, state: PolityState, t: float) -> dict[FeatureId, FeatureId]:
+        """Each active polity's head: its patron if it is an active client (a client's
+        wars are its patron's), else itself."""
+        active = set(state.active)
+        out = {pol: pol for pol in state.active}
+        if self.params.clients_fight:
+            for r in state.relations:
+                if r.kind == "client" and r.active(t) and r.a in active and r.b in active:
+                    out[r.a] = r.b
+        return out
+
+    def _edges(
+        self, state: PolityState
+    ) -> tuple[dict[tuple[FeatureId, FeatureId], float], dict[FeatureId, float]]:
+        """The length (m) of the edge each two neighbouring units share (keyed both
+        ways) and each unit's perimeter, cached on the units layer."""
+        units = state.units
+
+        def make() -> tuple[dict[tuple[FeatureId, FeatureId], float], dict[FeatureId, float]]:
+            adj = units.adjacency()
+            shared: dict[tuple[FeatureId, FeatureId], float] = {}
+            perimeter: dict[FeatureId, float] = {}
+            for u in units.ids:
+                gu = units.geometry(u)
+                perimeter[u] = float(gu.length)
+                for v in adj.get(u, ()):
+                    if (u, v) in shared:
+                        continue
+                    length = float(gu.boundary.intersection(units.geometry(v).boundary).length)
+                    shared[(u, v)] = shared[(v, u)] = length
+            return shared, perimeter
+
+        out: tuple[dict[tuple[FeatureId, FeatureId], float], dict[FeatureId, float]] = cached(
+            units, ("onset_edges",), make
+        )
+        return out
+
+    def _frontiers(
+        self, state: PolityState, heads: Mapping[FeatureId, FeatureId]
+    ) -> dict[frozenset[FeatureId], float]:
+        """The frontier length (m) of each two heads whose units touch (by controller); a
+        gateway that holds no unit borders the holders of its entry units along their
+        edges not shared with the holder's other units (§13.16)."""
+        shared, perimeter = self._edges(state)
+        none = str(UNOWNED)
+
+        def head(u: FeatureId) -> FeatureId | None:
+            h = heads.get(state.controller[u])
+            return None if h is None or str(h) == none else h
+
+        out: dict[frozenset[FeatureId], float] = {}
+        for (u, v), length in shared.items():
+            if str(u) >= str(v):
+                continue
+            a, b = head(u), head(v)
+            if a is None or b is None or a == b:
+                continue
+            k = frozenset((a, b))
+            out[k] = out.get(k, 0.0) + length
+        held = {heads.get(state.controller[u]) for u in state.units.ids}
+        adj = state.units.adjacency()
+        for g, _ in self.params.gateways:
+            if g not in heads or heads[g] in held:
+                continue
+            for u in self._entries(g):
+                j = head(u)
+                if j is None or j == heads[g]:
+                    continue
+                inner = sum(shared[(u, v)] for v in adj.get(u, ()) if head(v) == j)
+                k = frozenset((heads[g], j))
+                out[k] = out.get(k, 0.0) + max(0.0, perimeter[u] - inner)
+        return out
+
+    def _onset_shares(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        heads: Mapping[FeatureId, FeatureId],
+    ) -> tuple[dict[FeatureId, float], dict[FeatureId, float], bool]:
+        """Each head's food shortfall ``F`` (the population-weighted ``max(0, 1 - φ/φ_f)``
+        averaged over ``onset_food_years``, in units of ``onset_food_scale``) and pastoral
+        share ``p``; whether the precipitation layer was there (else ``p`` = 0)."""
+        p = self.params
+        if self._pastoral is None:
+            n = ctx.mesh.n_nodes
+            if ctx.has_layer(PRECIPITATION.name):
+                rain = np.asarray(ctx.sample(PRECIPITATION.name).values, dtype=np.float64)
+                irr = (
+                    np.asarray(ctx.sample(IRRIGATED_FRACTION.name).values, dtype=np.float64)
+                    if ctx.has_layer(IRRIGATED_FRACTION.name)
+                    else np.zeros(n)
+                )
+                self._pastoral = (rain < param(p.onset_steppe_rain)) & (
+                    irr < param(p.onset_steppe_irrigated)
+                )
+                self._pastoral_data = True
+            else:
+                self._pastoral = np.zeros(n, dtype=bool)
+                self._pastoral_data = False
+        if POPULATION not in ctx.state:
+            return {}, {}, self._pastoral_data
+        pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
+        sh = unit_shares(state.units, ctx.mesh).shares
+        u_pop = np.asarray(sh @ pop).reshape(-1)
+        u_past = np.asarray(sh @ (pop * self._pastoral)).reshape(-1)
+        if FOOD_RATIO in ctx.state:
+            phi = np.asarray(ctx.state[FOOD_RATIO], dtype=np.float64)
+            d = np.maximum(0.0, 1.0 - phi / param(p.onset_famine_threshold))
+            u_def = np.asarray(sh @ (pop * d)).reshape(-1)
+        else:
+            u_def = np.zeros_like(u_pop)
+        tot: dict[FeatureId, list[float]] = {}
+        index = {u: k for k, u in enumerate(state.units.ids)}
+        for u, k in index.items():
+            h = heads.get(state.controller[u])
+            if h is None:
+                continue
+            row = tot.setdefault(h, [0.0, 0.0, 0.0])
+            row[0] += float(u_pop[k])
+            row[1] += float(u_def[k])
+            row[2] += float(u_past[k])
+        for g, _ in self.params.gateways:  # a gateway without units: its entry units
+            if g in heads and heads[g] == g and g not in tot:
+                ks = [index[u] for u in self._entries(g) if u in index]
+                tot[g] = [
+                    float(u_pop[ks].sum()),
+                    0.0,
+                    float(u_past[ks].sum()),
+                ]
+        keep = max(1, round(param(p.onset_food_years)))
+        scale = param(p.onset_food_scale)
+        food: dict[FeatureId, float] = {}
+        past: dict[FeatureId, float] = {}
+        for h, (n_, d_, s_) in tot.items():
+            hist = self._hunger.setdefault(h, [])
+            hist.append(d_ / n_ if n_ > 0 else 0.0)
+            del hist[:-keep]
+            food[h] = (sum(hist) / len(hist)) / scale if scale > 0 else 0.0
+            past[h] = s_ / n_ if n_ > 0 else 0.0
+        return food, past, self._pastoral_data
+
+    def _claim(self, ctx: SystemContext, state: PolityState, i: FeatureId, j: FeatureId) -> float:
+        """``C``: the value to ``i`` of the units it ceded to ``j`` at a peace and ``j``
+        still owns, decayed with ``τ_C``, over that and ``i``'s front against ``j``."""
+        lost = [(u, tc) for u, tc in self._claims.get((i, j), []) if state.owner[u] == j]
+        if not lost:
+            return 0.0
+        t = ctx.t
+        tau = param(self.params.onset_claims_years)
+        mine = set(self._members(state, i, t))
+        theirs = set(self._members(state, j, t))
+        front = set(self._pool(state, mine, theirs, self._entries(j)))
+        units = sorted(front | {u for u, _ in lost}, key=str)
+        vals = self._values(ctx, state, units, i)
+        total = sum(vals.values())
+        if not total > 0:
+            return 0.0
+        decay = {u: math.exp(-(t - tc) / tau) for u, tc in lost}
+        return min(1.0, sum(vals[u] * w for u, w in decay.items()) / total)
+
+    def _onset(self, ctx: SystemContext, state: PolityState) -> bool:
+        """Wars that start this year between neighbouring polities not at war (§13.16;
+        keyed draws ``("onset", a, b, year)``, ``a < b``), with the hazard of the survey's
+        §6.2 and the initiator drawn by the ratio of the directed hazards; the
+        ``war_onset`` rows. Whether any did."""
+        p = self.params
+        t, dt = ctx.t, ctx.dt
+        on = p.onset_terms
+        if not self._onset_ready:
+            self._onset_ready = True
+            for w in p.onset_history:
+                if w.end <= self._start + 1e-9:
+                    self._onset_past.setdefault(frozenset(w.sides), []).append(w.end)
+        heads = self._heads(state, t)
+        lengths = self._frontiers(state, heads)
+        food, past, rain_data = self._onset_shares(ctx, state, heads)
+        active = self._active_wars(t)
+        fighting: set[frozenset[FeatureId]] = set()
+        wars_of: dict[FeatureId, int] = {}
+        for w in active:
+            a_, b_ = (heads.get(s, s) for s in w.sides)
+            fighting.add(frozenset((a_, b_)))
+            for s in (a_, b_):
+                wars_of[s] = wars_of.get(s, 0) + 1
+        strength = self._strengths(ctx)
+        h0, l0, alpha = param(p.onset_hazard), param(p.onset_length), param(p.onset_length_exponent)
+        b_p, b_d, tau_d = param(p.onset_parity), param(p.onset_shift), param(p.onset_shift_years)
+        b_r, tau_r, r_max = (
+            param(p.onset_rivalry),
+            param(p.onset_rivalry_years),
+            param(p.onset_rivalry_max),
+        )
+        b_c, b_o = param(p.onset_claims), param(p.onset_weakness)
+        b_f, b_n = param(p.onset_food), param(p.onset_steppe)
+        keep = 1.0 - math.exp(-dt / tau_d)
+        started = False
+        for key in sorted(lengths, key=lambda k: tuple(sorted(map(str, k)))):
+            a, b = sorted(key, key=str)
+            pi = self._balance(ctx, state, a, b, strength)
+            lo = math.log(pi / (1.0 - pi))
+            mean = self._onset_mean.get(key, lo)
+            self._onset_mean[key] = mean + (lo - mean) * keep
+            if key in fighting:
+                continue
+            truce = key in self._truces
+            shift = lo - mean if ("shift" in on and not truce) else 0.0
+            length = lengths[key]
+            f_len = (length / l0) ** alpha if "length" in on else 1.0
+            f_par = math.exp(-b_p * abs(2.0 * pi - 1.0)) if "parity" in on else 1.0
+            rivalry = 0.0
+            if "rivalry" in on:
+                rivalry = min(
+                    r_max, sum(math.exp(-(t - te) / tau_r) for te in self._onset_past.get(key, ()))
+                )
+            ca = cb = 0.0
+            if "claims" in on:
+                ca, cb = self._claim(ctx, state, a, b), self._claim(ctx, state, b, a)
+            fit = {x: self.fitness(x) for x in (a, b)}
+            weak = {x: min(1.0, 1.0 - fit[x] + 1.0 - 1.0 / (wars_of.get(x, 0) + 1)) for x in (a, b)}
+            if "weakness" not in on:
+                weak = {a: 0.0, b: 0.0}
+            fa, fb = (food.get(a, 0.0), food.get(b, 0.0)) if "food" in on else (0.0, 0.0)
+            steppe = abs(past.get(a, 0.0) - past.get(b, 0.0)) if "steppe" in on else 0.0
+            fits = fit if "fitness" in on else {a: 1.0, b: 1.0}
+            base = h0 * f_len * f_par * math.exp(b_r * rivalry + b_n * steppe)
+            h = (
+                base
+                * math.exp(b_d * abs(shift) + b_c * max(ca, cb) + b_o * (weak[a] + weak[b]))
+                * math.exp(b_f * max(fa, fb))
+                * max(fits[a], fits[b])
+            )
+            h_ab = (
+                base
+                * math.exp(b_d * max(0.0, shift) + b_c * ca + b_o * weak[b] + b_f * fa)
+                * fits[a]
+            )
+            h_ba = (
+                base
+                * math.exp(b_d * max(0.0, -shift) + b_c * cb + b_o * weak[a] + b_f * fb)
+                * fits[b]
+            )
+            rng = ctx.substream("onset", str(a), str(b), f"{t:g}")
+            draw = float(rng.random())
+            fired = h > 0 and draw < 1.0 - math.exp(-h * dt)
+            who: FeatureId | None = None
+            if fired:
+                share = h_ab / (h_ab + h_ba) if h_ab + h_ba > 0 else 0.5
+                who = a if float(rng.random()) < share else b
+            if p.table:
+                ctx.record(
+                    "war_onset",
+                    a=str(a),
+                    b=str(b),
+                    hazard=h,
+                    hazard_ab=h_ab,
+                    hazard_ba=h_ba,
+                    renewal_hazard=self._renew_h.get(key, 0.0),
+                    length_km=length / 1e3,
+                    balance=pi,
+                    shift=shift,
+                    truce=truce,
+                    rivalry=rivalry,
+                    claims_a=ca,
+                    claims_b=cb,
+                    weakness_a=weak[a],
+                    weakness_b=weak[b],
+                    food_a=fa,
+                    food_b=fb,
+                    steppe=steppe,
+                    steppe_data=rain_data,
+                    fitness_a=fit[a],
+                    fitness_b=fit[b],
+                    draw=draw,
+                    started=fired,
+                    initiator=str(who) if who is not None else "",
+                )
+            if who is None:
+                continue
+            other = b if who == a else a
+            name = f"{str(who).split(':', 1)[-1]}-{str(other).split(':', 1)[-1]} war of {t:g}"
+            w = War(name, t, t + param(p.onset_max_years), (who, other))
+            self._onsets.append(w)
+            fighting.add(key)
+            src = self._source("war onset")
+            ctx.log.event(
+                "war",
+                f"{w.name}: {who} against {other} until {w.end:g} (onset, h={h:.3f})",
+                magnitude=h,
+                unit="probability",
+                region=f"{who}|{other}",
+                causes=(
+                    Cause(w.name, None, detail="onset", provenance=(Provenance.of(src),)),
+                    Cause("onset hazard", h, "per year"),
+                    Cause("frontier", length / 1e3, "km"),
+                    Cause("balance", pi, detail=f"{a}'s contest chance"),
+                    Cause("shift", shift, "log-odds", detail=f"in favour of {a}"),
+                    Cause("rivalry", rivalry),
+                    Cause(f"claims {a}", ca),
+                    Cause(f"claims {b}", cb),
+                    Cause(f"weakness {a}", weak[a]),
+                    Cause(f"weakness {b}", weak[b]),
+                    Cause(f"food {a}", fa),
+                    Cause(f"food {b}", fb),
+                    Cause("steppe", steppe),
+                    Cause(f"fitness {a}", fit[a]),
+                    Cause(f"fitness {b}", fit[b]),
+                    Cause("initiator share", h_ab / (h_ab + h_ba) if h_ab + h_ba > 0 else 0.5),
+                    Cause("draw", draw, detail="keyed stream (onset, a, b, year)"),
+                ),
+                caused_by=[self._truces[key].event] if truce else [],
             )
             started = True
         return started
@@ -1772,10 +2190,11 @@ class BorderModel(HistoricalBorders):
 
     def _found(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
         sides = {s for w in self._active_wars(ctx.t) for s in w.sides}
+        gates = {g for g, since in self.params.gateways if ctx.t >= since - 1e-9}
         ops = [
             FoundPolity(rec)
             for rec in self.params.external
-            if rec.id in sides and rec.id not in state.polities
+            if (rec.id in sides or rec.id in gates) and rec.id not in state.polities
         ]
         if not ops:
             return None
@@ -1785,7 +2204,15 @@ class BorderModel(HistoricalBorders):
                 "polity_founded",
                 f"{op.record.id} enters the area (external)",
                 region=str(op.record.id),
-                causes=(Cause("external polity", None, detail="a side of a war of the scenario"),),
+                causes=(
+                    Cause(
+                        "external polity",
+                        None,
+                        detail="a gateway of the scenario (its rise is outside the model)"
+                        if op.record.id in gates and op.record.id not in sides
+                        else "a side of a war of the scenario",
+                    ),
+                ),
             )
         return BorderChange(
             ctx.t, tuple(ops), self._source("external polity of a war"), "found", detail=names
@@ -1885,9 +2312,9 @@ class BorderModel(HistoricalBorders):
                 how = deal if rule == "hold" else f"{how}, {deal}"
             if early is not None:
                 how = f"{early.name} before {w.end:g}, {how}"
-            renewed = any(w is r for r in self._renewed)
+            renewed = any(w is r for r in (*self._renewed, *self._onsets))
             war_src = (
-                self._source(f"war {w.name}: a renewed truce")
+                self._source(f"war {w.name}: a war of the model's own")
                 if renewed
                 else Source(
                     SourceKind.HISTORICAL if rule != "hold" else SourceKind.OVERRIDE,
@@ -1917,6 +2344,13 @@ class BorderModel(HistoricalBorders):
             self._step_treaties.append(ev.id)
             if self.params.renewal and not self._is_civil(w):
                 self._truce(ctx, state, w, bargained, ev.id)
+            if self.params.onset:  # the pair's rivalry and the claims (§13.16)
+                self._onset_past.setdefault(frozenset(w.sides), []).append(t)
+                for to, us in ceded.items():
+                    for u in us:
+                        frm = state.owner[u]
+                        if frm != to:
+                            self._claims.setdefault((frm, to), []).append((u, t))
             self._losers |= {state.owner[u] for us in ceded.values() for u in us}
             if ops:
                 out.append(
