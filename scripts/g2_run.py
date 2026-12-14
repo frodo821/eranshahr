@@ -31,6 +31,7 @@ from eranshahr.data.grid import GeoRaster, cell_areas
 from eranshahr.data.sources.base import load_raster
 from eranshahr.data.sources.hyde import check_files
 from eranshahr.data.world import GlobalDataConfig, build_global_products
+from eranshahr.mesh.assembly import lumped_mass_vector
 from eranshahr.mesh.sphere import icosphere
 from eranshahr.space.sphere import R_Q
 
@@ -104,9 +105,15 @@ def main() -> None:
         t = time.perf_counter()
         projector = GridProjector.build(mesh, None, temp.grid, method="centres")  # type: ignore[arg-type]
         build_s = time.perf_counter() - t
-        field = projector.project(temp.values[0], density=False)
-        sphere = 4 * math.pi * mesh.radius**2
-        means[f"{temp.times[0]:g}"]["mesh"] = field.integrate() / sphere
+        # nodes without data (CHELSA stops at 84 N) are marked and left out of the mean
+        mark = -1e30
+        values = projector.project(temp.values[0], density=False, fill=mark).values
+        has_data = values > mark / 2
+        mass = lumped_mass_vector(mesh)
+        means[f"{temp.times[0]:g}"]["mesh"] = float(
+            (values * mass)[has_data].sum() / mass[has_data].sum()
+        )
+        means[f"{temp.times[0]:g}"]["mesh_nodes_without_data"] = int((~has_data).sum())
         report["chelsa_mean_temperature"] = means
         report["projector_5min_chelsa"] = {
             "cells": int(temp.grid.nx * temp.grid.ny),

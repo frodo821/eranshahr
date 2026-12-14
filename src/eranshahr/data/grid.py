@@ -230,6 +230,10 @@ class GridSpec:
         if not self.wraps or (w >= self.west - tol and e <= east + tol):
             i0, j0, i1, j1 = self.window(bbox, align=align)
             return self.sub(i0, j0, i1, j1), ((i0, j0, i1, j1),)
+        if e - w >= 360.0 - tol:  # the whole circle (whatever the grid's offset): once
+            _i0, j0, _i1, j1 = self.window((max(w, -180.0), s, min(e, 180.0), n), align=align)
+            g = self.sub(0, j0, self.nx, j1)
+            return g, ((0, j0, self.nx, j1),)
         turns = math.floor((w - self.west + tol) / 360.0)
         w, e = w - 360.0 * turns, e - 360.0 * turns
         if e <= east + tol:
@@ -237,12 +241,18 @@ class GridSpec:
             g = self.sub(i0, j0, i1, j1)
             shifted = GridSpec(g.west + 360.0 * turns, g.south, g.dlon, g.dlat, g.nx, g.ny)
             return shifted, ((i0, j0, i1, j1),)
-        a0, j0, a1, j1 = self.window((w, s, east, n), align=align)
-        b0, _j0, b1, _j1 = self.window((self.west, s, e - 360.0, n), align=align)
+        a0, j0, a1, j1 = self.window((max(w, -180.0), s, min(east, 360.0), n), align=align)
+        a1 = self.nx  # the first piece runs to the east edge
+        # the rest continues from the west edge (columns counted from the grid's origin)
+        b1 = math.ceil(round((e - 360.0 - self.west) / self.dlon, _GRID_DECIMALS) - _SLIVER)
+        if align > 1:
+            b1 += (-b1) % align
+        b1 = min(max(b1, 0), a0)
+        pieces = ((a0, j0, a1, j1),) + (((0, j0, b1, j1),) if b1 > 0 else ())
         west = self.west + a0 * self.dlon + 360.0 * turns
         grid = GridSpec(west, self.south + j0 * self.dlat, self.dlon, self.dlat,
-                        (a1 - a0) + (b1 - b0), j1 - j0)  # fmt: skip
-        return grid, ((a0, j0, a1, j1), (b0, j0, b1, j1))
+                        (a1 - a0) + b1, j1 - j0)  # fmt: skip
+        return grid, pieces
 
     def sub(self, i0: int, j0: int, i1: int, j1: int) -> GridSpec:
         return GridSpec(

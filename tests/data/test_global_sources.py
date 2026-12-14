@@ -397,3 +397,17 @@ def test_pleiades_across_the_antimeridian(tmp_path: Path) -> None:
     table = load_vector(Pleiades("20000101").extract(paths, "places", ACROSS))
     assert table["id"].tolist() == [1, 2]
     assert [g.x for g in table.geometries] == [179.0, 181.0]
+
+
+def test_grid_windows_with_offset_origins() -> None:
+    # CHELSA's 30" grid starts half an arc-second west of -180
+    d = 1 / 120
+    chelsa_grid = GridSpec(-180.0 - d / 60, -90.0 - d / 60, d, d, 43200, 20880)
+    full, pieces = chelsa_grid.windows(WORLD, align=10)
+    assert pieces == ((0, 0, 43200, 20880),)
+    assert full == chelsa_grid
+    full, pieces = chelsa_grid.windows(ACROSS)
+    assert pieces[0][2] == 43200
+    assert pieces[1][0] == 0
+    assert full.bounds[0] == pytest.approx(170.0, abs=d)
+    assert full.bounds[2] == pytest.approx(190.0, abs=d)
