@@ -1,0 +1,425 @@
+# 参考文献とデータの出典
+
+リポジトリ（`docs/*.md`、`src/**/*.py`、`scenarios/*.py`、`scripts/*.py`、`examples/`、`plugins/`、`pyproject.toml`、`uv.lock`）で
+引用・言及されている文献、データセット、史料、主要なソフトウェアの一覧。各項目の「引用箇所」は代表的な数か所だけを挙げる
+（`ファイル:行` または `ファイル §節`。行番号は 2026-12-14 時点）。
+
+## 確かめ方
+
+- **DOI**：Crossref API（`api.crossref.org/works/<doi>`）で著者・年・題・誌名を照合した。データセットの DOI（Zenodo、
+  EnviDat、Utrecht Yoda、NOAA NCEI）は DataCite API（`api.datacite.org/dois/<doi>`）で照合した。DOI が無いものは
+  Crossref の書誌検索（`query.bibliographic`）で探し、見つからなければ出版社・データの配布元のページ、Open Library の
+  work ページ、archive.org、LacusCurtius / The Latin Library の URL を挙げた（URL は 2026-12-14 に応答を確認。
+  一部はボット避けで 403 を返すが、検索結果で存在を確かめた）。
+- 書籍の DOI が後の再刊・電子版のものしか無い場合は、原著の年で項目を立て、DOI の版を注に書いた。
+- **要確認**：リポジトリの引用だけではどの著作か決まらないもの（年が無い、題と年が食い違う、著者が違う可能性がある）、
+  または DOI・URL を確定できなかったもの。候補を挙げたものも、候補の DOI は存在を確かめただけで、引用の意図に合うかは
+  確かめていない。**DOI は作っていない。**
+- データセットの版・ライセンス・固定（commit、sha256）はリポジトリに記録されたもの（主に `src/eranshahr/data/sources/*.py` と
+  `docs/requirements.md` §6）をそのまま写した。
+
+### 要確認の一覧
+
+| 項目 | 何が問題か |
+|---|---|
+| Bosworth「Lakhmids」EI2 | EI2 の「Lakhmids」の項の著者は I. Shahîd と見られる。著者・項目名・DOI を未確定 |
+| Delbrück | 年・巻の指定なし（*Geschichte der Kriegskunst* / 英訳 *History of the Art of War* のどの巻か） |
+| Garsoïan 1997 | 引用の頁（92–95）は同書の Garsoïan の 2 章（アルシャク朝の章と「The Marzpanate (428–652)」）の境にあたる。どちらの章か |
+| Gyselen | 年の指定なし。行政地理の基準として 1989 年の *La géographie administrative de l'empire sassanide* と推定 |
+| Hopkins | 年・題の指定なし（ローマ期パレスティナの播種収量比の出典） |
+| Hughes 1995 | Lanchester の法則の前近代の会戦への適用。同定できない（W. P. Hughes 1995 は艦隊のサルヴォ・モデルで別物） |
+| Kempe & Degens | 年の指定なし（ヴァン湖の完新世の水位）。候補は Landmann, Reimer & Kempe 1996 または Degens & Kurtman (eds.) 1978 |
+| Lee 1987 | Lee (1987) *Demography* 24 と推定。前近代イングランドの実質賃金弾力性の推定は Lee (1981, Wrigley & Schofield 所収) の可能性もある |
+| Maekawa | 年・題の指定なし（ウル第三王朝の播種収量比） |
+| Powell | 年・題の指定なし（メソポタミアの収量を低く見る）。候補 Powell 1985 |
+| al-Tabari, *Ta'rīkh* | 引用の頁（I 2431–2881）は de Goeje 版の頁。版の安定な URL を確定できていない |
+| Taylor & Leventhal | 同定できない（関与の深まり／埋没費用の文献として） |
+| Walter 2006 | 本文は「Walter 2006, *Reputation and Civil War*」と書くが、その題の本は 2009 年。2006 年の論文は 2 本（AJPS 50 と IO 60）ある |
+| Zohary & Hopf | 年・版の指定なし。第 4 版（2012、Weiss と共著）を挙げた |
+
+**リポジトリの記載と照合が食い違ったもの**（要確認とはしないが、`src` の引用文字列の修正を検討すべきもの）：
+
+- **Cliopatria の論文**：Crossref の著者は 13 人で、先頭は Bennett, J. S.（以下 Mutch, Tollefson, Chalstrey, Benam, Cioni, Reddish,
+  Zsambok, Levine, Cook, Francois, Hoyer, Turchin）。`src/eranshahr/data/sources/cliopatria.py:72` と `docs/p6-borders.md:249` は
+  Cioni から始まる 8 人だけを挙げている。また Zenodo 13363121 は **v0.0.1** の版の DOI（概念 DOI は 10.5281/zenodo.13363120）で、
+  リポジトリが固定している v0.2.2 のものではない。
+- **CHELSA-TraCE21k の論文**：`chelsa.py:54` は年を 2023 としつつ討議論文の DOI（10.5194/cp-2021-30、2021）を挙げる。
+  2023 年の確定版は 10.5194/cp-19-439-2023（*Climate of the Past* 19, 439–456）。
+- **HYDE 3.5**：DOI 10.24416/UU01-F45D44 の DataCite の題は「HYDE data for the Global Carbon Budget (2025)」、年 2025、v1.0
+  （説明文に「HYDE version 3.5 replaces former HYDE 3.4」）。`hyde.py:71` は年を 2024 とする。
+
+---
+
+## データ（データセット）
+
+取り込んで使っているもの（版を固定）と、候補として言及しただけのもの（末尾）。
+
+- Allen, G. H., & Pavelsky, T. M. (2018). Global extent of rivers and streams. *Science*, 361(6402), 585–588.
+  https://doi.org/10.1126/science.aat0636 。データ：Allen, G. H., & Pavelsky, T. M. (2018). Global River Widths from Landsat
+  (GRWL) Database, V01.01. Zenodo. https://doi.org/10.5281/zenodo.1297434
+  — 版 v01.01、CC-BY-4.0（attribution）。Zenodo の zip を HTTP Range で部分的に読む。
+  — 引用箇所: `src/eranshahr/data/sources/grwl.py:1, 54–68`; `src/eranshahr/data/rivers.py:131`; `docs/requirements.md:190`.
+- Bennett, J. S., Mutch, E., Tollefson, A., Chalstrey, E., Benam, M., Cioni, E., Reddish, J., Zsambok, J., Levine, J., Cook, C. J.,
+  Francois, P., Hoyer, D., & Turchin, P. (2025). Cliopatria – A geospatial database of world-wide political entities from 3400BCE
+  to 2024CE. *Scientific Data*, 12, 247. https://doi.org/10.1038/s41597-025-04516-9 。データ：Seshat Global History Databank,
+  Cliopatria, https://github.com/Seshat-Global-History-Databank/cliopatria （Zenodo 概念 DOI https://doi.org/10.5281/zenodo.13363120 ）
+  — 版 **v0.2.2**、commit `04b4e06bb4cce4f4834a057efbd23d4453619256`、`cliopatria.geojson.zip` 47,151,553 バイト、
+  sha256 `20d8e38baf8ea958d149883bc9b8e10f72c703bfdc79cb655b4fe16534c2f003`。**CC BY 4.0**（帰属と「changed」の明示）。
+  注：リポジトリの引用文字列は著者のうち後ろの 8 人だけを挙げる（上の「食い違い」）。
+  — 引用箇所: `src/eranshahr/data/sources/cliopatria.py:5–80`; `docs/p6-borders.md` §3.4（:243–262）, §12.7（:724）.
+- Karger, D. N., Nobis, M. P., Normand, S., Graham, C. H., & Zimmermann, N. E. (2023). CHELSA-TraCE21k – high-resolution (1 km)
+  downscaled transient temperature and precipitation data since the Last Glacial Maximum. *Climate of the Past*, 19, 439–456.
+  https://doi.org/10.5194/cp-19-439-2023 （討議論文 https://doi.org/10.5194/cp-2021-30 ）。データ：CHELSA-TraCE21k v1.0, EnviDat.
+  https://doi.org/10.16904/envidat.211
+  — 版 v1.0、30″、bio01・bio12。**CC-BY-SA-4.0 として扱う**（配布元の表記が CC BY 2.0 / CC BY-SA 4.0 で揺れるため厳しい方）。
+  — 引用箇所: `src/eranshahr/data/sources/chelsa.py:47–66`; `docs/requirements.md:187`; `docs/p3-data.md:58`.
+- Klein Goldewijk, K., Beusen, A., Doelman, J., & Stehfest, E. (2017). Anthropogenic land use estimates for the Holocene –
+  HYDE 3.2. *Earth System Science Data*, 9, 927–953. https://doi.org/10.5194/essd-9-927-2017
+  — 引用箇所: `src/eranshahr/data/sources/hyde.py:72–74`; `docs/requirements.md:188`.
+- Klein Goldewijk, K., et al. (2025). HYDE data for the Global Carbon Budget (2025) [HYDE 3.5], v1.0. Utrecht University – Yoda.
+  https://doi.org/10.24416/UU01-F45D44
+  — 版 3.5、5′、base / lower / upper。CC-BY-4.0（attribution）。ボット避けのため手動で取得。注：リポジトリは年を 2024 とする。
+  — 引用箇所: `src/eranshahr/data/sources/hyde.py:4, 64–78`; `docs/requirements.md:177, 188`.
+- Lehner, B., & Grill, G. (2013). Global river hydrography and network routing: baseline data and new approaches to study the
+  world's large river systems. *Hydrological Processes*, 27(15), 2171–2186. https://doi.org/10.1002/hyp.9740 。データ：HydroRIVERS
+  v1.0, https://www.hydrosheds.org/products/hydrorivers
+  — 版 v1.0、eu 地域。HydroSHEDS v1 License Agreement（**restricted**：派生物の一部としてのみ再配布、帰属）。
+  https://www.hydrosheds.org/terms-of-use
+  — 引用箇所: `src/eranshahr/data/sources/hydrorivers.py:34–65`; `docs/requirements.md:189`.
+- Natural Earth (2022). 1:10m Physical Vectors (coastline, land), version 5.1.1. https://www.naturalearthdata.com/
+  — パブリックドメイン。
+  — 引用箇所: `src/eranshahr/data/sources/naturalearth.py:3, 26–34`; `docs/requirements.md:191`.
+- NOAA National Centers for Environmental Information (2022). ETOPO 2022 15 Arc-Second Global Relief Model.
+  https://doi.org/10.25921/fd45-gt74 （https://www.ncei.noaa.gov/products/etopo-global-relief-model ）
+  — 版 2022 v1、15″ surface、15° タイル。CC0-1.0。
+  — 引用箇所: `src/eranshahr/data/sources/etopo.py:31–46`; `docs/requirements.md:186`; `docs/p4-engine.md` §3（湖面）.
+- Pavlis, N. K., Holmes, S. A., Kenyon, S. C., & Factor, J. K. (2012). The development and evaluation of the Earth Gravitational
+  Model 2008 (EGM2008). *Journal of Geophysical Research: Solid Earth*, 117, B04406. https://doi.org/10.1029/2011JB008916
+  — ETOPO 2022 の高さの基準（EPSG:9518）。
+  — 引用箇所: `docs/requirements.md:186`.
+- Pleiades: A Gazetteer of Past Places. Bagnall, R., Talbert, R., Elliott, T., Gillies, S., et al. (eds.). Ancient World Mapping
+  Center and Institute for the Study of the Ancient World. https://pleiades.stoa.org/
+  — places の日次ダンプ `20261212`、6,854,815 バイト、sha256 `af448c0df3525e8cacf295b77430e078a5f5be477b4db7c22086172de840308a`。
+  CC-BY-3.0（attribution）。
+  — 引用箇所: `src/eranshahr/data/sources/pleiades.py:52–72`; `docs/requirements.md:192`; `docs/p6-borders.md:644`.
+
+候補として言及（取り込んでいない）：
+
+- DARMC: Digital Atlas of Roman and Medieval Civilizations. Harvard University. https://darmc.harvard.edu/
+  — ライセンスはリポジトリで要確認とされている。 — 引用箇所: `docs/requirements.md:179`.
+- Euratlas. Periodis historical maps. https://www.euratlas.com/
+  — 商用、ライセンスはリポジトリで要確認とされている。 — 引用箇所: `docs/requirements.md:180`; `docs/p6-borders.md:258`.
+- Fordham, D. A., Saltré, F., Haythorne, S., Wigley, T. M. L., et al. (2017). PaleoView: a tool for generating continuous climate
+  projections spanning the last 21 000 years at regional and global scales. *Ecography*, 40, 1348–1358.
+  https://doi.org/10.1111/ecog.03031 — 引用箇所: `docs/requirements.md:176`.
+- Ourednik, A. historical-basemaps. GitHub. https://github.com/aourednik/historical-basemaps
+  — GPL-3.0 と見られる（リポジトリで要確認とされている）。 — 引用箇所: `docs/p6-borders.md:258–259`.
+- Schvitz, G., Girardin, L., Rüegger, S., Weidmann, N. B., Cederman, L.-E., & Gleditsch, K. S. (2022). Mapping the International
+  System, 1886–2019: The CShapes 2.0 Dataset. *Journal of Conflict Resolution*, 66(1), 144–161.
+  https://doi.org/10.1177/00220027211013563 — 引用箇所: `docs/requirements.md:180`; `docs/p6-borders.md:258`.
+
+## 気候・地形・水文
+
+- Andreadis, K. M., Schumann, G. J.-P., & Pavelsky, T. (2013). A simple global river bankfull width and depth database.
+  *Water Resources Research*, 49, 7164–7168. https://doi.org/10.1002/wrcr.20440
+  — 引用箇所: `docs/p3-data.md:103`; `src/eranshahr/data/rivers.py:25–26`.
+- Beyer, R. M., Krapp, M., & Manica, A. (2020). High-resolution terrestrial climate, bioclimate and vegetation for the last
+  120,000 years. *Scientific Data*, 7, 236. https://doi.org/10.1038/s41597-020-0552-1
+  — 引用箇所: `docs/plan.md:279`.
+- Degens, E. T., Wong, H. K., Kempe, S., & Kurtman, F. (1984). A geological study of Lake Van, eastern Turkey.
+  *Geologische Rundschau*, 73, 701–734. https://doi.org/10.1007/BF01824978
+  — 引用箇所: `scenarios/sasanian.py:175`; `docs/p4-engine.md:615`.
+- Hoogendoorn, R. M., Boels, J. F., Kroonenberg, S. B., Simmons, M. D., et al. (2005). Development of the Kura delta, Azerbaijan;
+  a record of Holocene Caspian sea-level changes. *Marine Geology*, 222–223, 359–380. https://doi.org/10.1016/j.margeo.2005.06.007
+  — 引用箇所: `scenarios/sasanian.py:159`; `docs/p4-engine.md:622`.
+- Kelts, K., & Shahrabi, M. (1986). Holocene sedimentology of hypersaline Lake Urmia, northwestern Iran. *Palaeogeography,
+  Palaeoclimatology, Palaeoecology*, 54, 105–130. https://doi.org/10.1016/0031-0182(86)90120-3
+  — 引用箇所: `scenarios/sasanian.py:170`; `docs/p4-engine.md:614–615`.
+- **要確認** Kempe & Degens（年なし）。ヴァン湖の完新世の水位（今日の ±10 m）。候補：Landmann, G., Reimer, A., & Kempe, S. (1996).
+  Climatically induced lake level changes at Lake Van, Turkey, during the Pleistocene/Holocene transition. *Global
+  Biogeochemical Cycles*, 10(4), 797–808. https://doi.org/10.1029/96GB02347 、または Degens, E. T., & Kurtman, F. (eds.) (1978).
+  *The Geology of Lake Van*. MTA Press 所収の論文。
+  — 引用箇所: `scenarios/sasanian.py:172–173`.
+- Krapp, M., Beyer, R. M., Edmundson, S. L., Valdes, P. J., & Manica, A. (2021). A statistics-based reconstruction of
+  high-resolution global terrestrial climate for the last 800,000 years. *Scientific Data*, 8, 228.
+  https://doi.org/10.1038/s41597-021-01009-3 — 引用箇所: `docs/plan.md:279`.
+- Leopold, L. B., & Maddock, T., Jr. (1953). The hydraulic geometry of stream channels and some physiographic implications.
+  U.S. Geological Survey Professional Paper 252. https://doi.org/10.3133/pp252
+  — 引用箇所: `src/eranshahr/features/river.py:190`; `src/eranshahr/data/rivers.py:92`; `docs/p4-engine.md:565`.
+- Leroy, S. A. G., Reimer, P. J., Lahijani, H. A. K., Naderi Beni, A., et al. (2022). Caspian Sea levels over the last 2200 years,
+  with new data from the S-E corner. *Geomorphology*, 403, 108136. https://doi.org/10.1016/j.geomorph.2022.108136
+  — 引用箇所: `scenarios/sasanian.py:155, 220`; `docs/p4-engine.md:622`; `docs/plan.md:197`; `docs/p3-data.md:154`.
+- Moody, J. A., & Troutman, B. M. (2002). Characterization of the spatial variability of channel morphology. *Earth Surface
+  Processes and Landforms*, 27, 1251–1266. https://doi.org/10.1002/esp.403
+  — 引用箇所: `src/eranshahr/data/rivers.py:25, 90, 127`; `src/eranshahr/features/river.py:193, 252`; `docs/p2-contracts.md:507`;
+  `docs/p3-data.md:103, 106`.
+- Timmermann, A., & Friedrich, T. (2016). Late Pleistocene climate drivers of early human migration. *Nature*, 538, 92–95.
+  https://doi.org/10.1038/nature19365 — 引用箇所: `docs/plan.md:284`.
+- Tobler, W. (1993). *Three Presentations on Geographical Analysis and Modeling*. NCGIA Technical Report 93-1. National Center
+  for Geographic Information and Analysis, Santa Barbara. https://escholarship.org/uc/item/05r820mz
+  — 歩行関数（勾配の費用）。 — 引用箇所: `src/eranshahr/space/cost.py:9`; `docs/p4-engine.md:529`.
+
+## 人口・農業・経済
+
+- Adams, R. McC. (1981). *Heartland of Cities: Surveys of Ancient Settlement and Land Use on the Central Floodplain of the
+  Euphrates*. University of Chicago Press. https://openlibrary.org/works/OL3258508W
+  — 引用箇所: `docs/p4-engine.md:293, 1305`.
+- APHLIS: African Postharvest Losses Information System. https://www.aphlis.net/
+  — リポジトリで要確認とされている（数値の出典として）。 — 引用箇所: `docs/p4-engine.md:234`.
+- Boserup, E. (1965). *The Conditions of Agricultural Growth: The Economics of Agrarian Change under Population Pressure*.
+  George Allen & Unwin. https://doi.org/10.4324/9781315016320 （DOI は Routledge 2013 年の再刊）
+  — 引用箇所: `docs/p4-engine.md:196`.
+- Bray, F. (1986). *The Rice Economies: Technology and Development in Asian Societies*. Basil Blackwell / University of
+  California Press. https://doi.org/10.1525/9780520914933 — 引用箇所: `docs/p4-engine.md:187`.
+- Dahl, G., & Hjort, A. (1976). *Having Herds: Pastoral Herd Growth and Household Economy*. Stockholm Studies in Social
+  Anthropology 2. Department of Social Anthropology, University of Stockholm. https://openlibrary.org/works/OL5554845W
+  — 引用箇所: `docs/p4-engine.md:203, 298, 1307`.
+- English, P. W. (1966). *City and Village in Iran: Settlement and Economy in the Kirman Basin*. University of Wisconsin Press.
+  https://openlibrary.org/works/OL2459259W — 引用箇所: `docs/p4-engine.md:295, 1306`.
+- FAO (2011). Gustavsson, J., Cederberg, C., Sonesson, U., van Otterdijk, R., & Meybeck, A. *Global Food Losses and Food Waste:
+  Extent, Causes and Prevention*. Food and Agriculture Organization of the United Nations, Rome.
+  https://www.fao.org/4/mb060e/mb060e00.htm — 引用箇所: `docs/p4-engine.md:234`.
+- Halstead, P. (2014). *Two Oxen Ahead: Pre-Mechanized Farming in the Mediterranean*. Wiley-Blackwell.
+  https://doi.org/10.1002/9781118819333 — 引用箇所: `docs/p4-engine.md:184, 225, 233`.
+- **要確認** Hopkins（年・題なし）。ローマ期パレスティナの播種収量比 1:5 前後。 — 引用箇所: `docs/p4-engine.md:225`.
+- Jursa, M. (2010). *Aspects of the Economic History of Babylonia in the First Millennium BC: Economic Geography, Economic
+  Mentalities, Agriculture, the Use of Money and the Problem of Economic Growth*. Alter Orient und Altes Testament 377.
+  Ugarit-Verlag. https://openlibrary.org/works/OL19099337W — 引用箇所: `docs/p4-engine.md:226`.
+- **要確認** Lee, R. D. (1987). Population dynamics of humans and other animals. *Demography*, 24(4), 443–465.
+  https://doi.org/10.2307/2061385 （同定は推定。前近代イングランドの死亡・出生の実質賃金弾力性の推定）
+  — 引用箇所: `docs/p4-engine.md:407`.
+- Lieth, H. (1975). Modeling the primary productivity of the world. In H. Lieth & R. H. Whittaker (eds.), *Primary
+  Productivity of the Biosphere* (Ecological Studies 14, pp. 237–263). Springer. https://doi.org/10.1007/978-3-642-80913-2_12
+  — マイアミ・モデル。 — 引用箇所: `src/eranshahr/systems/production.py:82, 1010`; `docs/p4-engine.md:199`.
+- **要確認** Maekawa（年・題なし）。ウル第三王朝の播種収量比 1:20–1:30。 — 引用箇所: `docs/p4-engine.md:226`.
+- **要確認** Powell（年・題なし）。メソポタミアの収量を低く見る説。候補：Powell, M. A. (1985). Salt, seed, and yields in
+  Sumerian agriculture: a critique of the theory of progressive salinization. *Zeitschrift für Assyriologie*, 75, 7–38.
+  https://doi.org/10.1515/zava.1985.75.1.7 — 引用箇所: `docs/p4-engine.md:226`.
+- Slicher van Bath, B. H. (1963). *The Agrarian History of Western Europe, A.D. 500–1850*. Edward Arnold.
+  https://openlibrary.org/works/OL769197W — 引用箇所: `docs/p4-engine.md:225`.
+- Wrigley, E. A., & Schofield, R. S. (1981). *The Population History of England, 1541–1871: A Reconstruction*. Edward Arnold /
+  Harvard University Press. https://openlibrary.org/works/OL4639840W
+  — リポジトリで要確認とされている（粗出生率の目安）。 — 引用箇所: `docs/p4-engine.md:406`.
+- Wulff, H. E. (1966). *The Traditional Crafts of Persia*. MIT Press. https://openlibrary.org/works/OL183076W
+  — カナート。 — 引用箇所: `docs/p4-engine.md:295, 1306`.
+- **要確認** Zohary, D., Hopf, M., & Weiss, E. (2012). *Domestication of Plants in the Old World* (4th ed.). Oxford University
+  Press. https://doi.org/10.1093/acprof:osobl/9780199549061.001.0001 （リポジトリは年・版を書いていない）
+  — 引用箇所: `docs/p4-engine.md:297, 1307`.
+
+## 戦争・交渉・国家（政治学・軍事史）
+
+- Bennett, D. S., & Stam, A. C., III (1996). The duration of interstate wars, 1816–1985. *American Political Science Review*,
+  90(2), 239–257. https://doi.org/10.2307/2082882
+  — 引用箇所: `docs/p6-borders.md` §13.1（:1020, 1062）, §13.8（:1477）; `src/eranshahr/systems/border_model.py:260`.
+- Blainey, G. (1973). *The Causes of War*. Macmillan. https://doi.org/10.1007/978-1-349-01690-7
+  — リポジトリで要確認とされている（楽観の偏り）。 — 引用箇所: `docs/p6-borders.md:1491`; `border_model.py:341–342`.
+- Bodart, G. (1916). *Losses of Life in Modern Wars: Austria-Hungary; France*. Clarendon Press (Carnegie Endowment).
+  https://archive.org/details/lossesoflifeinmo00bodauoft — 引用箇所: `docs/p6-borders.md:1444`; `border_model.py:321`.
+- Boulding, K. E. (1962). *Conflict and Defense: A General Theory*. Harper & Brothers. https://openlibrary.org/works/OL1423812W
+  — 力の距離による減衰（loss-of-strength gradient）。 — 引用箇所: `docs/p6-borders.md:316`.
+- Clodfelter, M. (2017). *Warfare and Armed Conflicts: A Statistical Encyclopedia of Casualty and Other Figures, 1492–2015*
+  (4th ed.). McFarland. https://openlibrary.org/works/OL2725142W — 引用箇所: `docs/p6-borders.md:1444`; `border_model.py:321`.
+- Croco, S. E. (2011). The decider's dilemma: leader culpability, war outcomes, and domestic punishment. *American Political
+  Science Review*, 105(3), 457–477. https://doi.org/10.1017/S0003055411000219
+  — 引用箇所: `docs/p6-borders.md:1344`; `border_model.py:358`.
+- **要確認** Delbrück, H.（年・巻なし）. *Geschichte der Kriegskunst im Rahmen der politischen Geschichte*（英訳 *History of the Art of
+  War within the Framework of Political History*, trans. W. J. Renfroe, Greenwood / University of Nebraska Press, 1975–1985）.
+  https://openlibrary.org/works/OL1104599W — 敗走で散った兵の帰還。 — 引用箇所: `docs/p6-borders.md:1445`; `border_model.py:327`.
+- Engels, D. W. (1978). *Alexander the Great and the Logistics of the Macedonian Army*. University of California Press.
+  https://doi.org/10.1525/9780520352162 — 引用箇所: `docs/p6-borders.md:1136, 1146`; `border_model.py:317`.
+- Fearon, J. D. (1994). Domestic political audiences and the escalation of international disputes. *American Political Science
+  Review*, 88(3), 577–592. https://doi.org/10.2307/2944796 — 引用箇所: `docs/p6-borders.md:1343`; `border_model.py:356`.
+- Fearon, J. D. (1995). Rationalist explanations for war. *International Organization*, 49(3), 379–414.
+  https://doi.org/10.1017/S0020818300033324
+  — 引用箇所: `docs/p6-borders.md` §13.2（:1076）, §13.12（:1341, 1380）, §13.13（:1397）; `border_model.py:192, 350, 1510`.
+- Filson, D., & Werner, S. (2002). A bargaining model of war and peace: anticipating the onset, duration, and outcome of war.
+  *American Journal of Political Science*, 46(4), 819–837. https://doi.org/10.2307/3088436 — 引用箇所: `docs/p6-borders.md:1486`.
+- Fortna, V. P. (2004). *Peace Time: Cease-Fire Agreements and the Durability of Peace*. Princeton University Press.
+  https://doi.org/10.1515/9780691187952 — 引用箇所: `docs/p6-borders.md:1480`; `border_model.py:374, 384, 387`.
+- Goemans, H. E. (2000). *War and Punishment: The Causes of War Termination and the First World War*. Princeton University
+  Press. https://doi.org/10.1515/9781400823956
+  — 引用箇所: `docs/p6-borders.md:1021, 1060, 1342–1344`; `border_model.py:196, 356–358`.
+- Goertz, G., & Diehl, P. F. (1992). *Territorial Changes and International Conflict*. Routledge.
+  https://doi.org/10.4324/9780203207420 （DOI は Routledge の電子版） — 引用箇所: `docs/p6-borders.md:1077`.
+- Goldstone, J. A. (1991). *Revolution and Rebellion in the Early Modern World*. University of California Press.
+  https://doi.org/10.4324/9781315408620 （DOI は Routledge 2016 年の 25 周年版） — 引用箇所: `docs/p6-borders.md:1105`.
+- **要確認** Hughes 1995（同定できない）。Lanchester の法則の前近代の会戦への適用として。 — 引用箇所: `docs/p6-borders.md:1138`.
+- Iklé, F. C. (1971). *Every War Must End*. Columbia University Press. https://openlibrary.org/works/OL4087146W
+  — 引用箇所: `docs/p6-borders.md:1342`; `border_model.py:356`.
+- Johnson, D. D. P. (2004). *Overconfidence and War: The Havoc and Glory of Positive Illusions*. Harvard University Press.
+  https://doi.org/10.4159/9780674039162 — 引用箇所: `docs/p6-borders.md:1491`; `border_model.py:342`.
+- Kokkonen, A., & Sundell, A. (2014). Delivering stability—primogeniture and autocratic survival in European monarchies
+  1000–1800. *American Political Science Review*, 108(2), 438–453. https://doi.org/10.1017/S000305541400015X
+  — 引用箇所: `docs/p6-borders.md:1105, 1116`; `border_model.py:299`.
+- Lanchester, F. W. (1916). *Aircraft in Warfare: The Dawn of the Fourth Arm*. Constable.
+  https://archive.org/details/aircraftinwarfar00lancrich — 引用箇所: `docs/p6-borders.md:1033, 1137–1138`.
+- Landers, J. (2003). *The Field and the Forge: Population, Production, and Power in the Pre-industrial West*. Oxford University
+  Press. https://doi.org/10.1093/acprof:oso/9780199279579.001.0001
+  — リポジトリで要確認とされている（ch. 13、損耗と攻囲の病の率）。
+  — 引用箇所: `docs/p6-borders.md:1021, 1049, 1446`; `border_model.py:263, 336`.
+- Mueller, J. E. (1973). *War, Presidents and Public Opinion*. Wiley. https://openlibrary.org/works/OL3455278W
+  — 引用箇所: `docs/p6-borders.md:1019, 1059`; `border_model.py:265`.
+- Powell, R. (2004). Bargaining and learning while fighting. *American Journal of Political Science*, 48(2), 344–361.
+  https://doi.org/10.1111/j.0092-5853.2004.00074.x — 引用箇所: `docs/p6-borders.md:1341`; `border_model.py:192, 350–351`.
+- Powell, R. (2006). War as a commitment problem. *International Organization*, 60(1), 169–203.
+  https://doi.org/10.1017/S0020818306060061 — 引用箇所: `docs/p6-borders.md:1380, 1397`; `border_model.py:1510`.
+- Sabin, P. (2000). The face of Roman battle. *Journal of Roman Studies*, 90, 1–17. https://doi.org/10.2307/300198
+  — 引用箇所: `docs/p6-borders.md:1443–1444`; `border_model.py:320, 323`.
+- Slantchev, B. L. (2003). The principle of convergence in wartime negotiations. *American Political Science Review*, 97(4),
+  621–632. https://doi.org/10.1017/S0003055403000911 — 引用箇所: `docs/p6-borders.md:1076, 1483, 1486, 1341`; `border_model.py:192`.
+- Slantchev, B. L. (2004). How initiators end their wars: the duration of warfare and the terms of peace. *American Journal of
+  Political Science*, 48(4), 813–829. https://doi.org/10.1111/j.0092-5853.2004.00103.x — 引用箇所: `docs/p6-borders.md:1477`.
+- Smith, A., & Stam, A. C. (2004). Bargaining and the nature of war. *Journal of Conflict Resolution*, 48(6), 783–813.
+  https://doi.org/10.1177/0022002704268026 — 引用箇所: `docs/p6-borders.md:1486, 1469`; `border_model.py:347`.
+- Staw, B. M. (1976). Knee-deep in the big muddy: a study of escalating commitment to a chosen course of action.
+  *Organizational Behavior and Human Performance*, 16(1), 27–44. https://doi.org/10.1016/0030-5073(76)90005-2
+  — 引用箇所: `docs/p6-borders.md:1343`; `border_model.py:356`.
+- **要確認** Taylor & Leventhal（年・題なし、同定できない）。関与の深まりの文献として Staw 1976 と並べて挙げられている。
+  — 引用箇所: `docs/p6-borders.md:1343`.
+- Tullock, G. (1980). Efficient rent seeking. In J. M. Buchanan, R. D. Tollison & G. Tullock (eds.), *Toward a Theory of the
+  Rent-Seeking Society* (pp. 97–112). Texas A&M University Press. https://doi.org/10.1007/978-1-4757-5055-3_2 （DOI は
+  Lockard & Tullock (eds.) *Efficient Rent-Seeking*, Springer 2001 の再録）
+  — 競争関数。 — 引用箇所: `docs/p6-borders.md:23, 390`; `border_model.py:229`.
+- Turchin, P., & Nefedov, S. A. (2009). *Secular Cycles*. Princeton University Press. https://doi.org/10.1515/9781400830688
+  — 引用箇所: `docs/p6-borders.md:1104`.
+- van Creveld, M. (1977). *Supplying War: Logistics from Wallenstein to Patton*. Cambridge University Press.
+  https://doi.org/10.1017/9780511816215 （DOI は 2004 年の第 2 版） — 引用箇所: `docs/p6-borders.md:1136`.
+- Wagner, R. H. (2000). Bargaining and war. *American Journal of Political Science*, 44(3), 469–484.
+  https://doi.org/10.2307/2669259 — 引用箇所: `docs/p6-borders.md:1076, 1091, 1486`.
+- **要確認** Walter, B. F. (2006)。本文は *Reputation and Civil War* の題で引く（その本は 2009 年、次項）。主張（政府は他の
+  離反を抑えるため小さな分離とも戦う）に最も合う 2006 年の論文：Walter, B. F. (2006). Building reputation: why governments fight
+  some separatists but not others. *American Journal of Political Science*, 50(2), 313–330.
+  https://doi.org/10.1111/j.1540-5907.2006.00186.x 。もう一本：Walter, B. F. (2006). Information, uncertainty, and the decision to
+  secede. *International Organization*, 60(1), 105–135. https://doi.org/10.1017/S0020818306060048
+  — 引用箇所: `docs/p6-borders.md:1384, 1394`; `border_model.py:362, 1505`; `tests/systems/test_border_model.py:1217`.
+- Walter, B. F. (2009). *Reputation and Civil War: Why Separatist Conflicts Are So Violent*. Cambridge University Press.
+  https://doi.org/10.1017/CBO9780511642012 — 引用箇所: `docs/p6-borders.md:1394`; `border_model.py:1505`.
+- Weisiger, A., & Yarhi-Milo, K. (2015). Revisiting reputation: how past actions matter in international politics.
+  *International Organization*, 69(2), 473–495. https://doi.org/10.1017/S0020818314000393
+  — 引用箇所: `docs/p6-borders.md:1397`; `border_model.py:363, 1510`.
+- Werner, S. (1999). The precarious nature of peace: resolving the issues, enforcing the settlement, and renegotiating the
+  terms. *American Journal of Political Science*, 43(3), 912–934. https://doi.org/10.2307/2991840
+  — 引用箇所: `docs/p6-borders.md:1480`; `border_model.py:378, 384`.
+- Werner, S., & Yuen, A. (2005). Making and keeping peace. *International Organization*, 59(2), 261–292.
+  https://doi.org/10.1017/S0020818305050095 — 引用箇所: `border_model.py:378, 387`.
+
+## 史料と歴史研究（古典・二次文献）
+
+### 史料（古典・一次史料）
+
+- Ammianus Marcellinus. *Res Gestae* 25.7.9–11（ヨウィアヌスの和約）, 25.9（ニシビスの退去）. Latin text and trans. J. C. Rolfe
+  (Loeb, 1940), LacusCurtius: https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Ammian/25*.html ; Latin: The Latin Library,
+  https://www.thelatinlibrary.com/ammianus/25.shtml
+  — 引用箇所: `scenarios/sasanian_borders.py:251`; `docs/p6-borders.md:291, 490, 764`.
+- *Chronicon Paschale*, a. 628. Whitby, M., & Whitby, M. (trans.) (1989). *Chronicon Paschale 284–628 AD*. Translated Texts for
+  Historians 7. Liverpool University Press. https://doi.org/10.3828/978-0-85323-096-0
+  — 引用箇所: `scenarios/sasanian_borders.py:314–315`.
+- *Codex Iustinianus* 4.32.26（528 年。通常の法定利率 6 %）. Blume, F. H. (trans.), *Annotated Justinian Code* (ed. T. Kearley),
+  University of Wyoming. https://www.uwyo.edu/lawlib/blume-justinian/
+  — リポジトリはサーサーン朝への適用を要確認とする。 — 引用箇所: `src/eranshahr/systems/border_model.py:351–352`.
+- Maurice. *Strategikon* VIII. Dennis, G. T. (trans.) (1984). *Maurice's Strategikon: Handbook of Byzantine Military Strategy*.
+  University of Pennsylvania Press. https://doi.org/10.9783/9781512828375 （DOI は同出版社の再刊）
+  — 引用箇所: `docs/p6-borders.md:1438`; `border_model.py:331`.
+- Nöldeke, Th. (1879). *Geschichte der Perser und Araber zur Zeit der Sasaniden. Aus der arabischen Chronik des Tabari
+  übersetzt*. Brill. https://archive.org/details/GeschichteDerPerserUndAraber — 引用箇所: `docs/p4-engine.md:334`.
+- Petrus Patricius, fr. 14（299 年のニシビスの和約）. Banchich, T. M. (trans.) (2015). *The Lost History of Peter the Patrician*.
+  Routledge. https://doi.org/10.4324/9781315714585 （リポジトリは Dodgeon & Lieu 1991 の訳で引く）
+  — 引用箇所: `scenarios/sasanian_borders.py:237`; `docs/p6-borders.md:763`.
+- **要確認** al-Ṭabarī. *Ta'rīkh al-rusul wa-l-mulūk*, ed. M. J. de Goeje et al., *Annales quos scripsit Abu Djafar Mohammed ibn
+  Djarir at-Tabari*, Brill, 1879–1901（Prima series I 2431–2445, 2596–2632, 2872–2881）。英訳 *The History of al-Ṭabarī*
+  (SUNY Press) vols. 12–15。版の安定な URL を未確定（archive.org に複数の巻のスキャンがある）。
+  — 引用箇所: `scenarios/sasanian_borders.py:328, 342, 370, 855`; `docs/p4-engine.md:334`.
+- Theophylact Simocatta. *Historiae* 4.13–5.15. Whitby, M., & Whitby, M. (trans.) (1986). *The History of Theophylact
+  Simocatta*. Clarendon Press. https://openlibrary.org/works/OL4896601W
+  — 引用箇所: `scenarios/sasanian_borders.py:289`; `docs/p6-borders.md:767`.
+- Vegetius. *Epitoma rei militaris* III.9, III.26. Latin: The Latin Library, https://www.thelatinlibrary.com/vegetius3.html ;
+  Milner, N. P. (trans.) (1993). *Vegetius: Epitome of Military Science*. Liverpool University Press.
+  https://doi.org/10.3828/978-0-85323-910-9 — 引用箇所: `docs/p6-borders.md:1437`; `border_model.py:331`.
+
+### 二次文献
+
+- **要確認** Bosworth, C. E.（とリポジトリは書く）. "Lakhmids". *Encyclopaedia of Islam, Second Edition*. Brill. EI2 の
+  「Lakhmids」の著者は I. Shahîd と見られる。DOI 未確定。 — 引用箇所: `scenarios/sasanian_borders.py:301`; `docs/p6-borders.md:768`.
+- Dignas, B., & Winter, E. (2007). *Rome and Persia in Late Antiquity: Neighbours and Rivals*. Cambridge University Press.
+  https://doi.org/10.1017/CBO9780511619182 — 引用箇所: `scenarios/sasanian_borders.py:657, 683`.
+- Dodgeon, M. H., & Lieu, S. N. C. (eds.) (1991). *The Roman Eastern Frontier and the Persian Wars AD 226–363: A Documentary
+  History*. Routledge. https://doi.org/10.4324/9780203425343
+  — 引用箇所: `scenarios/sasanian.py:290`; `scenarios/sasanian_borders.py:237`; `docs/p4-engine.md:639`; `docs/p6-borders.md:260, 763`.
+- Donner, F. M. (1981). *The Early Islamic Conquests*. Princeton University Press. https://doi.org/10.1515/9781400847877
+  — 引用箇所: `scenarios/sasanian_borders.py:301, 328`; `docs/p6-borders.md:768`.
+- **要確認** Garsoïan, N. G. (1997). In R. G. Hovannisian (ed.), *The Armenian People from Ancient to Modern Times*, vol. I: *The
+  Dynastic Periods* (pp. 92–95). St. Martin's Press. https://openlibrary.org/works/OL16982337W （章の特定が必要。上の一覧）
+  — 引用箇所: `scenarios/sasanian_borders.py:276`; `docs/p6-borders.md:766`.
+- Greatrex, G., & Lieu, S. N. C. (eds.) (2002). *The Roman Eastern Frontier and the Persian Wars, Part II: AD 363–630*.
+  Routledge. https://doi.org/10.4324/9780203994542
+  — 引用箇所: `scenarios/sasanian_borders.py:263, 658`; `docs/p6-borders.md:260, 765`.
+- **要確認** Gyselen, R. (1989). *La géographie administrative de l'empire sassanide: les témoignages sigillographiques*. Res
+  Orientales 1. Groupe pour l'Étude de la Civilisation du Moyen-Orient. https://openlibrary.org/works/OL2874478W （年は推定）
+  — 引用箇所: `docs/p6-borders.md:261`.
+- Howard-Johnston, J. (1999). Heraclius' Persian campaigns and the revival of the East Roman Empire, 622–630. *War in History*,
+  6(1), 1–44. https://doi.org/10.1177/096834459900600101 — 引用箇所: `scenarios/sasanian_borders.py:314`; `docs/p6-borders.md:769`.
+- Kennedy, H. (2007). *The Great Arab Conquests: How the Spread of Islam Changed the World We Live In*. Weidenfeld & Nicolson /
+  Da Capo. https://openlibrary.org/works/OL3275651W
+  — 引用箇所: `scenarios/sasanian_borders.py:342, 357, 370`; `docs/p6-borders.md:772`.
+- Pourshariati, P. (2008). *Decline and Fall of the Sasanian Empire: The Sasanian-Parthian Confederacy and the Arab Conquest of
+  Iran*. I.B. Tauris. https://doi.org/10.5040/9780755695270
+  — 引用箇所: `scenarios/sasanian_borders.py:357, 856`; `docs/p6-borders.md:772, 950, 1103`.
+- Rubin, Z. (1995). The reforms of Khusro Anūshirwān. In Av. Cameron (ed.), *The Byzantine and Early Islamic Near East III:
+  States, Resources and Armies* (pp. 227–297). Darwin Press. https://doi.org/10.2307/j.ctv1b9f5rq.11 （DOI は Gerlach Press 2021
+  年の再刊）。リポジトリで要確認とされている（税率）。 — 引用箇所: `docs/p4-engine.md:334`.
+- Talbert, R. J. A. (ed.) (2000). *Barrington Atlas of the Greek and Roman World*. Princeton University Press.
+  https://openlibrary.org/works/OL5608156W — 地図 67、89–91。
+  — 引用箇所: `scenarios/sasanian.py:290`; `docs/p4-engine.md:639`; `docs/p6-borders.md:259`.
+- Treadgold, W. (1995). *Byzantium and Its Army, 284–1081*. Stanford University Press. https://doi.org/10.1515/9780804779302
+  — リポジトリで要確認とされている（東方野戦軍の兵力）。 — 引用箇所: `scenarios/sasanian_borders.py:164`.
+- Whitby, M. (1988). *The Emperor Maurice and his Historian: Theophylact Simocatta on Persian and Balkan Warfare*. Clarendon
+  Press. https://openlibrary.org/works/OL4982094W — 引用箇所: `scenarios/sasanian_borders.py:289`; `docs/p6-borders.md:767`.
+
+## ソフトウェア（主要ライブラリ）
+
+ライセンスの区分が設計に関わるもの（`docs/requirements.md` §7、`docs/plan.md:33, 43`）。本体は MIT、`plugins/eranshahr-gmsh` は
+GPL-3.0-or-later（`README.md:20`、`plugins/eranshahr-gmsh/pyproject.toml`）。版は `uv.lock` のもの。
+
+- Geuzaine, C., & Remacle, J.-F. (2009). Gmsh: a 3-D finite element mesh generator with built-in pre- and post-processing
+  facilities. *International Journal for Numerical Methods in Engineering*, 79(11), 1309–1331. https://doi.org/10.1002/nme.2579
+  （https://gmsh.info/ ）— gmsh ≥ 4.13（lock 4.15.2）、**GPL**。本体は import しない（`tests/test_license_boundary.py`）。
+  — 引用箇所: `docs/requirements.md:202`; `docs/p2-contracts.md:193–218`; `plugins/eranshahr-gmsh/pyproject.toml`.
+- Gillies, S., van der Wel, C., Van den Bossche, J., Taves, M. W., Arnott, J., Ward, B. C., et al. Shapely. Zenodo.
+  https://doi.org/10.5281/zenodo.5597138 （概念 DOI。lock 2.2.0）— BSD-3-Clause。
+  — 引用箇所: `pyproject.toml`; `docs/p2-contracts.md:173, 578`; `docs/requirements.md:148`.
+- Gustafsson, T., & McBain, G. D. (2020). scikit-fem: A Python package for finite element assembly. *Journal of Open Source
+  Software*, 5(52), 2369. https://doi.org/10.21105/joss.02369 — lock 12.0.2、BSD。
+  — 引用箇所: `src/eranshahr/mesh/assembly.py:1`; `docs/requirements.md:148, 198`; `docs/p2-contracts.md:242`.
+- Harris, C. R., Millman, K. J., van der Walt, S. J., Gommers, R., et al. (2020). Array programming with NumPy. *Nature*, 585,
+  357–362. https://doi.org/10.1038/s41586-020-2649-2 — lock 2.5.5。 — 引用箇所: `pyproject.toml`.
+- Hunter, J. D. (2007). Matplotlib: a 2D graphics environment. *Computing in Science & Engineering*, 9(3), 90–95.
+  https://doi.org/10.1109/MCSE.2007.55 — 任意の依存（viz）、lock 3.11.2。 — 引用箇所: `pyproject.toml`; `scripts/p3_overview.py`.
+- JAX. https://github.com/jax-ml/jax — 任意の依存グループ（jax）、lock 0.12.1。 — 引用箇所: `pyproject.toml`; `experiments/jax_production/`.
+- pyarrow (Apache Arrow). https://arrow.apache.org/ — lock 26.0.1。 — 引用箇所: `pyproject.toml`; `docs/requirements.md:148`.
+- pyogrio. https://pyogrio.readthedocs.io/ — lock 0.13.0。 — 引用箇所: `pyproject.toml`; `src/eranshahr/data/sources/grwl.py:40`.
+- pyproj. https://pyproj4.github.io/pyproj/ — lock 3.8.0。 — 引用箇所: `pyproject.toml`; `docs/requirements.md:148`.
+- rasterio. https://rasterio.readthedocs.io/ — lock 1.5.2。 — 引用箇所: `pyproject.toml`.
+- Schlömer, N. meshio: Tools for mesh files. Zenodo. https://doi.org/10.5281/zenodo.1173115 （DataCite の版 v5.3.5 は lock と一致）
+  — MIT。gmsh 2.2 形式の読み書き。 — 引用箇所: `src/eranshahr/mesh/io.py:27–35`; `docs/requirements.md:148, 205`.
+- Shewchuk, J. R. (1996). Triangle: engineering a 2D quality mesh generator and Delaunay triangulator. In *Applied
+  Computational Geometry: Towards Geometric Engineering* (LNCS 1148, pp. 203–222). Springer. https://doi.org/10.1007/BFb0014497
+  （https://www.cs.cmu.edu/~quake/triangle.html ）— 自由ソフトウェアのライセンスではない（任意のプラグイン候補）。
+  — 引用箇所: `docs/requirements.md:203`; `docs/p2-contracts.md:193`.
+- Virtanen, P., Gommers, R., Oliphant, T. E., Haberland, M., et al. (2020). SciPy 1.0: fundamental algorithms for scientific
+  computing in Python. *Nature Methods*, 17, 261–272. https://doi.org/10.1038/s41592-019-0686-2 — lock 1.18.1、BSD。
+  — 引用箇所: `pyproject.toml`; `docs/requirements.md:148`.
+
+### アルゴリズム
+
+- Barry, P. J., & Goldman, R. N. (1988). A recursive evaluation algorithm for a class of Catmull-Rom splines. *ACM SIGGRAPH
+  Computer Graphics*, 22(4), 199–204. https://doi.org/10.1145/378456.378511 — 引用箇所: `src/eranshahr/features/spline.py:11`.
+- Catmull, E., & Rom, R. (1974). A class of local interpolating splines. In R. E. Barnhill & R. F. Riesenfeld (eds.), *Computer
+  Aided Geometric Design* (pp. 317–326). Academic Press. https://doi.org/10.1016/B978-0-12-079050-0.50020-5
+  — 引用箇所: `docs/requirements.md:47, 168`; `docs/p2-contracts.md:273`; `src/eranshahr/features/spline.py:1`.
+- Douglas, D. H., & Peucker, T. K. (1973). Algorithms for the reduction of the number of points required to represent a
+  digitized line or its caricature. *Cartographica*, 10(2), 112–122. https://doi.org/10.3138/FM57-6770-U75U-7727
+  — 引用箇所: `docs/p3-data.md:101`; `docs/p6-borders.md:582, 633`.
+- Kahn, A. B. (1962). Topological sorting of large networks. *Communications of the ACM*, 5(11), 558–562.
+  https://doi.org/10.1145/368996.369025 — 引用箇所: `docs/p2-contracts.md:359`.
+- Yuksel, C., Schaefer, S., & Keyser, J. (2011). Parameterization and applications of Catmull–Rom curves. *Computer-Aided
+  Design*, 43(7), 747–755. https://doi.org/10.1016/j.cad.2010.08.008 — 引用箇所: `src/eranshahr/features/spline.py:15`.
