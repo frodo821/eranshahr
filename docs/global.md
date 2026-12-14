@@ -572,6 +572,79 @@ Modal の実行器は別パッケージのプラグイン（gmsh と同じく `p
 - 検証（`-m data`）：HYDE の 0 年の世界の人口（格子の和）と、メッシュへ射影した総数が相対 1e-3 以内／CHELSA の全球の平均気温が
   妥当（要確認の値と比べる）。
 - 完了条件：全球の製品がキャッシュだけで組み立つ（生ファイルを消しても）。
+- **状況（2026-12-15、ブランチ `g2-data`）**：実装した。HYDE（手動）と全球の都市（ライセンス）を除く。
+  - 作ったもの：
+    - `GridSpec.windows`・`lon_pieces`：日付変更線をまたぐ窓。bbox は東端を 360 まで書ける（`(170, s, 190, n)`）。全球の格子では
+      西端から続けて読み、ベクタは `[-180, 180]` の 2 片を読んで東の片を +360° ずらす。
+    - `read_geotiff_blocks`：ブロック行の帯ごとに読んで平均する（全体を一度にメモリに置かない。メモリで読む道と同じバイト）。
+    - `Etopo2022("60s")`：全球 1 ファイル。CHELSA に `bio18`・`bio19`、6,700 万セルを超える窓は帯で読む。
+      `HydroRivers(regions)`：9 地域。`NaturalEarth` に `lakes`（貯水池を除く）。Pleiades も日付変更線をまたぐ。
+    - HYDE：ファイルの `source` 属性が置き場所の推計と違えば拒む（lower と upper は同じ名前）。`HYDE_FILES`・`check_files` で
+      §3.3 の大きさと sha256 と比べる。
+    - `data.terrain`（`subgrid_terrain`）：ETOPO 60″ の 10′ ブロックごとに勾配 < 0.05・< 0.15 の面積の割合（全体と、0 m 以上の
+      うち）、0 m 以上の割合、標高の分位（0.1・0.25・0.5・0.75・0.9）。メッシュへは割合を面積の加重平均で、ノードの分位を
+      ブロックの分位を集めた加重分位で。
+    - `data.crops`（作物の有無の層の形）：`CropRange`（作物、経緯度の多角形、`[start, end)`、出典）と `CropPresence`、
+      層 `crop_availability[<作物>]`（ノードで 0/1、変わる年に 1 年の傾斜）。中身（文献の多角形）は G4。
+    - `data.world.build_global_products`：全球の製品の一覧（`elevation`、`subgrid_terrain`、`temperature`・`precipitation`・
+      `precipitation_warmest_quarter`・`precipitation_coldest_quarter`、HYDE の 5 つ、`rivers`、`coastline`・`land`・`lakes`）。
+      生ファイルを消してもキャッシュから同じ鍵で組み立つ（テスト）。HYDE が無ければ `ManualDownloadRequired`、
+      `missing="skip"` なら記録して続ける。
+    - 検証のスクリプト `scripts/g2_run.py`。ライセンスの記録は `docs/requirements.md` §6 の G2 の表。
+  - **設計からの逸脱**：
+    (1) **全球の都市の出典は取り込んでいない**。Reba et al. (2016) のデータのライセンスが不明確：NASA の記録（Earthdata CMR）
+    の利用条件は「非商用・帰属・継承」（CC BY-NC-SA 相当）、figshare の 3 件はライセンス欄が空、論文だけが CC BY 4.0。
+    指示どおりここで止めた（§7 の 9 は所有者の判断を待つ）。
+    (2) ETOPO の解像度は `options` の `resolution` ではなく、出典の `version`（`2022v1-60s-surface`）で鍵を分けた。15″ の鍵は
+    変わらない点は同じで、sidecar の版の文字列が中身と合う。
+    (3) HYDE の放牧地・稲の変数は足していない（ファイル名がファイル無しでは確かめられない）。
+    (4) Natural Earth の湖から貯水池を除いた（紀元 1 年には無い。設計に無かった決定）。
+    (5) CHELSA は 1 世紀（ID 1、0〜99 年）の 4 変数だけを取った（ディスクの空きが 27 GB のため）。既定の期間 0〜200 年には
+    ID 2・3 が要る（計 2.65 GB、`build_global_products(download=True)` で取れる）。
+  - テスト：`make check` 通過（1046、新しく 45：既存の地域の製品の鍵 15 件の回帰（`test_regional_keys`、各出典の本物の
+    `extract` が作る仕様の鍵を 661b4ca の値と比べる）、日付変更線をまたぐ窓（格子の窓、GeoTIFF、ETOPO の 15″ タイルと 60″、
+    CHELSA、HYDE、HydroRIVERS、Natural Earth、Pleiades、`subgrid_terrain`、作物の有無）、帯で読むのと一度に読むのがバイトで
+    同じ、HYDE が無ければ `ManualDownloadRequired`（手順の文つき）、推計の取り違えを拒む、全球の製品が生ファイルを消しても
+    同じ鍵で組み立つ）。`-m data` は 21 通過・3 スキップ（地域の ETOPO 15″ と CHELSA ID 3〜8 の生ファイルは消されている、HYDE は
+    未取得）。`-m data` の地域の鍵の検査は `Members().inputs()` の製品の鍵と sidecar の配列の sha256 も確かめる。
+  - 検証：（`scripts/g2_run.py`、期間 0〜99 年、`data/cache/runs/g2/validation.json`）
+    - CHELSA bio01（ID 1、50 年に日付）の全球の面積加重平均 **13.93 °C**（格子は北緯 84° まで、球の 99.7 %）。0 m 以上のセル
+      だけでは 8.34 °C。正二十面体の細分（レベル 6、40,962 ノード、約 120 km）に射影して 13.90 °C（データの無い北極の 77 ノードを
+      除く）。比べる値は産業革命前の全球の地上気温 約 13.7 °C（要確認の値）：**妥当**。地点：クテシフォン 24.4 °C、
+      ボストーク −50.6 °C、シベリア（東経 130°・北緯 65°）−15.7 °C。
+    - **HYDE の 0 年の世界の人口（格子の和とメッシュへの射影）：未実施**。HYDE 3.5 の全球のファイルが手元に無い（手動の取得、
+      下記）。合成の全球 5′ 格子（4320 × 2160）での同じ手順は相対 1.3e-16 で一致（`-m data` のテストは置けば走る）。
+    - 速さ（実測）：全球 5′ 格子から 40,962 ノードへの中心の規則の重み 44 s（HYDE の 4320 × 2160）・21 s（CHELSA の
+      4320 × 2088）、1 枚の射影 1 s、最大常駐 1.2 GB。§3.2 の見込み（数十秒）の中なので最適化していない。製品の切り出し：
+      CHELSA の 30″ 全球 1 ファイルを 5′ に 約 14 s、ETOPO 60″ から 5′ の標高と 10′ の `subgrid_terrain` で 約 60 s。
+    - 実データの所見：60″（約 1.8 km）の勾配は細かい起伏を均す。ザグロスの 10′ ブロックで勾配 < 0.05 の割合が 0.58、チベットの
+      ブロックで 0.85（サワード 1.00）。`qanat_max_slope` などの閾値を 60″ の勾配の割合に当てるときは G4 でこの均しを考える。
+  - 取得したもの：（スクリプト、ライセンスを確かめてから。生ファイルは `data/raw`）ETOPO 60″ 465,969,062 B（CC0-1.0）、
+    CHELSA-TraCE21k ID 1 の bio01・bio12・bio18・bio19 計 1,325,558,907 B（CC-BY-SA-4.0 として扱う）、HydroRIVERS 9 地域
+    555,124,304 B（HydroSHEDS v1、restricted）、Natural Earth の land・coastline・lakes 計 8,688,206 B（パブリックドメイン）。
+    計 約 2.36 GB。全球の製品（キャッシュ）は計 約 0.43 GB（河川 137 MB、`subgrid_terrain` 93 MB、標高と CHELSA の 5′ が
+    各 36–37 MB）。
+  - **所有者の手動の取得**（HYDE 3.5、§3.3 の手順）：https://doi.org/10.24416/UU01-F45D44 をブラウザで開き、
+    `base`・`lower`・`upper` の netCDF を `$ERANSHAHR_DATA_DIR/raw/hyde35/<variant>/`（既定 `data/raw/hyde35/<variant>/`）に置く：
+    `base/population_density.nc`（671,927,878 B）、`base/cropland.nc`（460,859,103 B）、`base/total_irrigated.nc`
+    （77,161,027 B）、`lower/population_density.nc`（664,259,208 B）、`upper/population_density.nc`（672,534,149 B）。
+    lower と upper は `ncdump -h <file> | grep source` で `_lower`・`_upper` を確かめる（違えば取り込みが拒む）。sha256 は §3.3
+    の表。`hyde.check_files(paths)` が大きさと sha256 を比べる。放牧地・稲のファイルがあれば名前を知らせてもらう（変数を足す）。
+    置いたら `uv run python scripts/g2_run.py` と `uv run pytest -m data` で 0 年の検証が走る。`data/cache/hyde35` には触れない。
+  - G3 への持ち越し：
+    - 全球の都市の出典（ライセンスの判断、§7 の 9）。代わりの候補を探すかも含めて所有者に。
+    - CHELSA の ID 2・3（0〜200 年の既定の期間、2.65 GB）の取得。北緯 84° より北にデータが無い：全球のメッシュの場では
+      `fill` か最も北の行の値で埋める規則が要る。
+    - 全球の研究領域 `WORLD`：製品のメッシュへの射影とそのキャッシュ（`_Fields` の全球版、鍵はメッシュの鍵 + 製品の鍵）、
+      `land_fraction` を Natural Earth の陸の球面の切断から、湖の層、`subgrid_terrain_layers` の配線。
+    - 河川：90 万の河道（1000 km² 以上）から地物（閾値 1 万 km² から）と全球の `RiverLayer`（点を `(n, 3)` に、G1 の持ち越し）。
+    - `subgrid_terrain` の `flat_land` は 0 m 未満を海に数える（カスピ海の低地）。G4 で陸の層と組み合わせる。極の近くの勾配は
+      東西の間隔が縮むので意味が薄い。
+    - CHELSA の bio18・bio19 は一部のセルで年の降水 bio12 を超える（5′ で bio18 が 0.13 %、多くは年 20 mm ほどの極乾燥の地、
+      bio19 が 0.005 %）。また最暖と最寒の四半期は重なりうる（和が bio12 を超えるセルが 0.2 %）。G4 で「夏の雨の割合」を作る
+      ときは割合を [0, 1] に収める。
+    - Natural Earth の zip ごとの版（lakes 5.0.0、coastline 5.0.0-pre9）と出典の版の文字列 5.1.1 の食い違い（鍵は変えない）。
+    - 作物の有無の範囲（文献の多角形、G4）。
 
 ### G3. 全球メッシュと場（約 5–7 人日）
 
