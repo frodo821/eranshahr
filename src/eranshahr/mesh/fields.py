@@ -67,18 +67,21 @@ class MeshField:
 
     @classmethod
     def from_layer(cls, layer: Layer, mesh: Mesh, t: float) -> MeshField:
-        """Nodal interpolation of any layer at time ``t``: ``layer.values(t, mesh.nodes)``.
-        Lets a non-mesh layer (e.g. one with overrides) be integrated."""
-        return cls(mesh, layer.values(t, mesh.nodes))
+        """Nodal interpolation of any layer at time ``t``:
+        ``layer.values(t, mesh.sample_points)`` (``mesh.nodes`` on a plane mesh). Lets a
+        non-mesh layer (e.g. one with overrides) be integrated."""
+        return cls(mesh, layer.values(t, mesh.sample_points))
 
     def with_values(self, values: ArrayLike) -> MeshField:
         return MeshField(self.mesh, np.asarray(values, dtype=np.float64))
 
     def evaluate(self, points: ArrayLike, *, outside: float = np.nan) -> Values:
-        """Value at each point (``(n, 2)`` metres) by barycentric interpolation in the
-        containing triangle (``Mesh.barycentric``); ``outside`` for points off the mesh.
-        Exact at nodes; continuous across edges."""
-        tri, bary = self.mesh.barycentric(as_points(points))
+        """Value at each point (``(n, 2)`` metres; on a sphere mesh unit vectors ``(n, 3)``
+        or a patch's plane points) by barycentric interpolation in the containing triangle
+        (``Mesh.barycentric``); ``outside`` for points off the mesh. Exact at nodes;
+        continuous across edges."""
+        pts = points if self.mesh.is_sphere else as_points(points)
+        tri, bary = self.mesh.barycentric(pts)
         out: Values = np.full(len(tri), float(outside))
         on = tri >= 0
         if np.any(on):
@@ -102,8 +105,17 @@ class MeshField:
         return float(np.dot(weights, self.values))
 
     def gradient(self) -> NDArray[np.float64]:
-        """``(M, 2)`` gradient on each triangle (constant per triangle for P1)."""
+        """``(M, 2)`` gradient on each triangle (constant per triangle for P1). Sphere
+        meshes: ``(M, 3)``, the gradient in the plane of each flat triangle (a 3-D vector
+        tangent to it, per metre)."""
         mesh = self.mesh
+        if mesh.is_sphere:
+            p = mesh.positions[mesh.triangles]
+            e = np.roll(p, 1, axis=1) - np.roll(p, -1, axis=1)  # edge opposite k, CCW
+            n = mesh.triangle_normals
+            grad_lam = np.cross(n[:, None, :], e) / (2.0 * mesh.chord_areas)[:, None, None]
+            g3: NDArray[np.float64] = np.einsum("mk,mki->mi", self.values[mesh.triangles], grad_lam)
+            return g3
         corners = mesh.nodes[mesh.triangles]
         f = self.values[mesh.triangles]
         e1 = corners[:, 1] - corners[:, 0]
@@ -209,7 +221,7 @@ class MeshFieldLayer(Layer):
         without locating the points (the same values up to rounding: a node interpolates
         to its own value)."""
         field = self.field_at(t)
-        if points is self._mesh.nodes:
+        if points is self._mesh.nodes or points is self._mesh.sample_points:
             return Sample.uniform(np.array(field.values, dtype=np.float64), self.provenance)
         values = field.evaluate(points, outside=self.outside)
         return Sample.uniform(values, self.provenance)
