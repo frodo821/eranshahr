@@ -302,3 +302,37 @@ def test_land_fraction_and_sanitize() -> None:
     assert [k.tag for k in kept] == ["a", "c"]
     assert len(notes) == 1
     assert "b" in notes[0]
+
+
+def test_build_study_area_on_a_sphere_patch(tmp_path: Path) -> None:
+    """G1: the same study area lifted onto the sphere: the same triangles, layers
+    projected onto the patch under their own cache keys, totals as on the plane."""
+    from dataclasses import replace
+
+    from eranshahr.mesh.fields import MeshField
+
+    paths = _world(tmp_path)
+    config = _config("builtin")
+    plane = build_study_area(config, paths)
+    sphere = build_study_area(replace(config, geometry="sphere"), paths)
+    assert sphere.mesh.is_sphere
+    assert sphere.mesh.chart is not None
+    assert np.array_equal(sphere.mesh.triangles, plane.mesh.triangles)
+    assert sphere.projection is not config.projection
+    assert sphere.projection.crs == sphere.mesh.crs
+    assert plane.projection is config.projection
+    # the same source products; the projected fields are cached under the lifted mesh's
+    # key, so a planar rebuild still finds (and equals) its own
+    assert sphere.products == plane.products
+    assert sphere.mesh_path == plane.mesh_path
+    rebuilt = build_study_area(config, paths)
+    for name in plane.layers:
+        a = plane.layers[name].values(250.0, plane.mesh.nodes)
+        assert np.array_equal(rebuilt.layers[name].values(250.0, rebuilt.mesh.nodes), a), name
+    for name in ("population_density", "cropland_fraction", "land_fraction"):
+        ip = MeshField(plane.mesh, plane.layers[name].values(250.0, plane.mesh.nodes)).integrate()
+        sm = sphere.mesh
+        vs = sphere.layers[name].values(250.0, sm.sample_points)
+        assert MeshField(sm, vs).integrate() == pytest.approx(ip, rel=1e-4), name
+    with pytest.raises(ValueError, match="geometry"):
+        replace(config, geometry="torus")  # type: ignore[arg-type]

@@ -24,6 +24,18 @@ planar projection, period, mesh backend and sizes, data options), it
 5. builds the ``rivers`` :class:`~eranshahr.features.river.RiverLayer` (HydroRIVERS +
    GRWL widths).
 
+``geometry="sphere"`` (G1, ``docs/global.md`` §2.4, §3.4) runs the same study area as a
+**sphere patch**: the planar mesh above (same spec, same cache file) is lifted onto the
+authalic sphere (:func:`~eranshahr.mesh.sphere.lift_mesh`), and from there on the run's
+planar coordinates are the gnomonic chart tangent at the projection's origin
+(:attr:`StudyArea.projection` is its :class:`~eranshahr.space.chart.ChartProjection`):
+the land and coastline are projected into that chart, the rivers' coordinates mapped
+into it (:func:`~eranshahr.data.rivers.map_river_data`: the same vertices, so the
+embedded main stems stay on their mesh edges), and the layers are
+projected onto the lifted mesh with the sphere ``GridProjector`` and cached under new keys
+(the mesh key plus ``"+lift-authalic.<SPHERE_PRODUCTS>"``). Planar products and their
+keys are unchanged.
+
 The result is a :class:`StudyArea`: the mesh, a ``LayerSet`` (a scenario's base layers),
 the feature layers, and the licences behind them (it is
 :class:`~eranshahr.data.licence.Licensed`). Nothing is downloaded unless
@@ -61,7 +73,7 @@ from eranshahr.data.grid import BBox, GridProjector, GridSpec, check_bbox
 from eranshahr.data.layers import HistoricalLayer, raster_layer
 from eranshahr.data.licence import Licence, licences_of
 from eranshahr.data.paths import DataPaths
-from eranshahr.data.rivers import RiverData, RiverOptions, build_river_network
+from eranshahr.data.rivers import RiverData, RiverOptions, build_river_network, map_river_data
 from eranshahr.data.source import ManualDownloadRequired
 from eranshahr.data.sources.base import load_raster, load_vector
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
@@ -85,13 +97,16 @@ from eranshahr.layers.names import (
 )
 from eranshahr.mesh.backend import available_backends, generate_mesh, get_backend
 from eranshahr.mesh.io import read_mesh, write_mesh
-from eranshahr.mesh.spec import ConstraintCurve, Mesh, MeshSpec
+from eranshahr.mesh.spec import ConstraintCurve, Geometry, Mesh, MeshSpec
+from eranshahr.mesh.sphere import LIFT, lift_mesh
+from eranshahr.space.chart import ChartProjection
 from eranshahr.space.projection import Projection, lonlat_box
 
 __all__ = [
     "ALL_LAYERS",
     "POPULATION_LOWER",
     "POPULATION_UPPER",
+    "SPHERE_PRODUCTS",
     "Progress",
     "StudyArea",
     "StudyAreaConfig",
@@ -165,8 +180,14 @@ class StudyAreaConfig:
     water_levels: tuple[Layer, ...] = ()
     """The level layers of ``water_bodies`` (one per level name they use), added to the
     layer set (scenario parameters: override them to move the coast)."""
+    geometry: Geometry = "plane"
+    """``"plane"``: the run lives in ``projection``'s plane; ``"sphere"``: the planar mesh
+    is lifted onto the sphere and the run's plane is the gnomonic chart tangent at
+    ``projection``'s origin (module docstring)."""
 
     def __post_init__(self) -> None:
+        if self.geometry not in ("plane", "sphere"):
+            raise ValueError(f"geometry must be 'plane' or 'sphere', got {self.geometry!r}")
         object.__setattr__(self, "bbox", check_bbox(self.bbox))
         unknown = set(self.layers) - set(ALL_LAYERS)
         if unknown:
@@ -218,6 +239,9 @@ class StudyArea:
     mesh_path: Path | None = None
     products: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     """Cache keys of the data products behind each layer."""
+    plane: Projection | None = None
+    """The run's planar projection when it is not ``config.projection`` (a sphere patch:
+    the chart's :class:`~eranshahr.space.chart.ChartProjection`)."""
 
     @property
     def licences(self) -> tuple[Licence, ...]:
@@ -225,8 +249,15 @@ class StudyArea:
 
     @property
     def projection(self) -> Projection:
-        return self.config.projection
+        """The run's planar projection: longitude/latitude <-> the coordinates of the
+        features, layers and outputs (``config.projection``, or a sphere patch's chart)."""
+        return self.plane if self.plane is not None else self.config.projection
 
+
+SPHERE_PRODUCTS: Final = 2
+"""Version of the sphere patch's projected products (in their cache keys, after
+:data:`~eranshahr.mesh.sphere.LIFT`; the planar products' keys do not carry it). 2: cells
+wholly on the mesh measured by their cut weights (``data.grid``)."""
 
 _PAD_DEG: Final = 0.5
 """Vector data are read this far (degrees) beyond the bbox, then cut to the domain."""
@@ -502,7 +533,33 @@ def build_study_area(
         config, constraints, paths, progress=progress
     )
     notes += mesh_notes
-    fields = _Fields(paths, mesh, mesh_path.stem, proj)
+    mesh_key = mesh_path.stem
+    plane: Projection | None = None
+    if config.geometry == "sphere":
+        _say(progress, "sphere: lifting the mesh onto the authalic sphere")
+        mesh = lift_mesh(mesh, proj)
+        assert mesh.chart is not None
+        proj = plane = ChartProjection(mesh.chart)
+        mesh_key = f"{mesh_path.stem}+lift-{LIFT}.{SPHERE_PRODUCTS}"
+        domain = shapely.make_valid(mesh.domain_polygon)
+        land = shapely.intersection(
+            shapely.union_all([project_geometry(g, proj) for g in load_vector(land_p).geometries]),
+            domain,
+        )
+        coastline = tuple(
+            g
+            for g in (shapely.intersection(project_geometry(c, proj), domain) for c in coast_ll)
+            if not g.is_empty
+        )
+        laea, plane_proj = config.projection, proj
+        river_data = map_river_data(
+            river_data, lambda xy: plane_proj.forward(laea.inverse(np.asarray(xy)))
+        )
+        notes.append(
+            f"sphere patch: mesh lifted ({LIFT} latitude), plane {mesh.chart.key}; land, "
+            "coast and rivers projected into the chart"
+        )
+    fields = _Fields(paths, mesh, mesh_key, proj)
     built: list[Layer] = []
     wanted = set(config.layers)
 
@@ -573,7 +630,7 @@ def build_study_area(
             config.water_bodies,
             lambda: fields.projector(grid),
             cache=paths.cache_dir("fields"),
-            key=cache_key({"mesh": mesh_path.stem, "product": etopo_p.key}),
+            key=cache_key({"mesh": mesh_key, "product": etopo_p.key}),
             source=f"etopo ({etopo_p.key})",
         )
         notes += model.notes
@@ -609,4 +666,5 @@ def build_study_area(
         missing=tuple(skipped),
         mesh_path=mesh_path,
         products=MappingProxyType(products),
+        plane=plane,
     )
