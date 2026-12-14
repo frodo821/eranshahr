@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Final, Literal
 
 import numpy as np
@@ -258,9 +258,12 @@ def build(
     download: bool = False,
     missing: Literal["raise", "skip"] = "raise",
     progress: Progress | None = None,
+    geometry: Literal["plane", "sphere"] = "plane",
 ) -> StudyArea:
-    """Build (or load from the cache) the Sasanian study area."""
-    return build_study_area(SASANIAN, paths, download=download, missing=missing, progress=progress)
+    """Build (or load from the cache) the Sasanian study area; ``geometry="sphere"``: as a
+    sphere patch (G1: the same mesh lifted onto the sphere)."""
+    config = SASANIAN if geometry == "plane" else replace(SASANIAN, geometry=geometry)
+    return build_study_area(config, paths, download=download, missing=missing, progress=progress)
 
 
 # ----------------------------------------------------------------------------- polities
@@ -380,7 +383,7 @@ ROAD_COST: Final = 0.5
 
 def _snap_to_boundary(mesh: Mesh, xy: np.ndarray) -> np.ndarray:
     lines = shapely.MultiLineString(
-        [mesh.nodes[np.concatenate([loop, loop[:1]])] for loop in mesh.boundary_loops]
+        [mesh.xy[np.concatenate([loop, loop[:1]])] for loop in mesh.boundary_loops]
     )
     p = shapely.line_interpolate_point(lines, shapely.line_locate_point(lines, shapely.Point(xy)))
     return np.array([p.x, p.y])
@@ -470,7 +473,7 @@ class Baseline(Scenario):
 
     @property
     def projection(self) -> Projection:
-        return self.area.config.projection if self.area is not None else sasanian_laea()
+        return self.area.projection if self.area is not None else sasanian_laea()
 
     def features(self, base: Mapping[str, FeatureLayer], p: Params) -> Mapping[str, FeatureLayer]:
         out = dict(super().features(base, p))
@@ -619,7 +622,7 @@ def simulate(
         t0=t0,
         t1=t1 + 0.5,
         cost=TerrainCost(),
-        projection=area.config.projection,
+        projection=area.projection,
         snapshot_times=snapshot_times,
         snapshot_variables=snapshot_variables,
     )
@@ -679,8 +682,8 @@ REGIONS: tuple[tuple[str, Any], ...] = (
 def region_of_nodes(area: StudyArea) -> np.ndarray:
     """The :data:`REGIONS` label of every mesh node (object array; "other" if none
     matches), the Alborz split into :data:`ALBORZ_N` and :data:`ALBORZ_S`."""
-    ll = area.projection.inverse(area.mesh.nodes)
-    z = area.layers["elevation"].values(0.0, area.mesh.nodes)
+    ll = area.projection.inverse(area.mesh.sample_points)
+    z = area.layers["elevation"].values(0.0, area.mesh.sample_points)
     out = np.full(area.mesh.n_nodes, "other", dtype=object)
     for name, test in REGIONS[::-1]:
         out[test(ll[:, 0], ll[:, 1], z)] = name
@@ -702,16 +705,19 @@ SAWAD: Final = "Sawad (central)"
 
 # ----------------------------------------------------------------------------- ensembles
 
-_LOADED: dict[str | None, tuple[StudyArea, Any, DataPaths]] = {}
+_LOADED: dict[tuple[str | None, str], tuple[StudyArea, Any, DataPaths]] = {}
 
 
-def _loaded(data: str | None) -> tuple[StudyArea, Any, DataPaths]:
+def _loaded(
+    data: str | None, geometry: Literal["plane", "sphere"] = "plane"
+) -> tuple[StudyArea, Any, DataPaths]:
     """The study area, gazetteer and data paths, built from the cache once per
-    process."""
-    if data not in _LOADED:
+    process (per geometry)."""
+    key = (data, geometry)
+    if key not in _LOADED:
         paths = DataPaths.default() if data is None else DataPaths.under(data)
-        _LOADED[data] = (build(paths), places(paths), paths)
-    return _LOADED[data]
+        _LOADED[key] = (build(paths, geometry=geometry), places(paths), paths)
+    return _LOADED[key]
 
 
 @dataclass(frozen=True)
@@ -719,7 +725,9 @@ class Members:
     """The member factory of an ensemble (:func:`eranshahr.analysis.run_ensemble`):
     ``Members(Drought)(seed)`` is :func:`simulate` of the scenario on the study area
     (built from the cache under ``data``, default ``DataPaths.default()``; once per
-    process) with the Pleiades gazetteer when cached. Picklable, for worker processes."""
+    process) with the Pleiades gazetteer when cached. Picklable, for worker processes.
+    ``geometry="sphere"``: on the sphere patch (G1); recorded in the identity only then,
+    so planar ensembles keep theirs."""
 
     scenario: type[Baseline] = Baseline
     t0: float = PERIOD[0]
@@ -727,12 +735,13 @@ class Members:
     snapshot_times: tuple[float, ...] = ()
     snapshot_variables: tuple[str, ...] = ("population",)
     data: str | None = None
+    geometry: Literal["plane", "sphere"] = "plane"
 
     def area(self) -> StudyArea:
-        return _loaded(self.data)[0]
+        return _loaded(self.data, self.geometry)[0]
 
     def __call__(self, seed: int) -> Any:
-        area, gazetteer, _ = _loaded(self.data)
+        area, gazetteer, _ = _loaded(self.data, self.geometry)
         return simulate(
             area,
             self.scenario,
@@ -748,19 +757,22 @@ class Members:
         """The identity of the data the members read (checked when an ensemble is
         resumed): the data directories, the cache keys of the study area's products, the
         mesh file (its name carries its hash) and the gazetteer's cache key."""
-        area, gazetteer, paths = _loaded(self.data)
-        return {
+        area, gazetteer, paths = _loaded(self.data, self.geometry)
+        out = {
             "raw": str(paths.raw.resolve()),
             "cache": str(paths.cache.resolve()),
             "products": {k: list(v) for k, v in sorted(area.products.items())},
             "mesh": area.mesh_path.name if area.mesh_path is not None else None,
             "places": getattr(gazetteer, "key", None),
         }
+        if self.geometry != "plane":
+            out["geometry"] = self.geometry
+        return out
 
     def describe(self) -> dict[str, Any]:
         cls = self.scenario
         module = "__main__" if cls.__module__ == "__mp_main__" else cls.__module__
-        return {
+        out: dict[str, Any] = {
             "scenario": f"{module}.{cls.__qualname__}",
             "fingerprint": cls.fingerprint(),
             "t0": self.t0,
@@ -768,3 +780,6 @@ class Members:
             "snapshot_times": list(self.snapshot_times),
             "snapshot_variables": list(self.snapshot_variables),
         }
+        if self.geometry != "plane":
+            out["geometry"] = self.geometry
+        return out

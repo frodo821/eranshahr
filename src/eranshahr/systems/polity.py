@@ -322,8 +322,8 @@ class WarSystem(System):
 
         def distance(a: FeatureId, b: FeatureId) -> NDArray[np.float64]:
             if state is None:
-                return frontier_distance(owner, a, b, ctx.mesh.nodes)
-            nodes = ctx.mesh.nodes
+                return frontier_distance(owner, a, b, ctx.mesh.xy)
+            nodes = ctx.mesh.xy
             chart = ctx.world.charts.chart_for(nodes)
             return distance_to_edges(state.units, frontier_edges(state, a, b), nodes, chart)
 

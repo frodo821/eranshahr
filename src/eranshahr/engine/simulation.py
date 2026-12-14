@@ -511,7 +511,7 @@ class Simulation:
         mesh = world.mesh
         layers = self._layers
         if MOVEMENT_COST.name in layers:
-            return MeshField(mesh, layers[MOVEMENT_COST.name].values(t, mesh.nodes))
+            return MeshField(mesh, layers[MOVEMENT_COST.name].values(t, mesh.sample_points))
         if world.cost is not None:
             return world.cost.field(mesh, layers, t)
         return MeshField(mesh, np.ones(mesh.n_nodes))
@@ -540,7 +540,7 @@ class Simulation:
         c = self._cost_field(t) if cost is None else cost
         out = {MOVEMENT_COST.name: np.log(np.maximum(np.asarray(c.values, float), 1e-300))}
         for name in self._routing_inputs():
-            v = np.asarray(self.world.layers[name].values(t, mesh.nodes), dtype=np.float64)
+            v = np.asarray(self.world.layers[name].values(t, mesh.sample_points), dtype=np.float64)
             out[name] = np.log(np.maximum(v, 1e-6))
         return out
 
@@ -573,7 +573,7 @@ class Simulation:
         the quantile) and the provenance of the layers behind the cost and the inputs."""
         mesh = self.world.mesh
         layers = self._layers
-        probe = mesh.nodes[:: max(1, mesh.n_nodes // 64)]
+        probe = mesh.sample_points[:: max(1, mesh.n_nodes // 64)]
         causes = []
         for name, m in metric.items():
             behind: list[str] = [name]
@@ -617,7 +617,7 @@ class Simulation:
             self._samples.move_to_end(key)
             return hit
         mesh = self.world.mesh
-        sample = self._layers[layer].sample(t, mesh.nodes)
+        sample = self._layers[layer].sample(t, mesh.sample_points)
         self._samples[key] = sample
         if len(self._samples) > _SAMPLE_CACHE:
             self._samples.popitem(last=False)

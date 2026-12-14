@@ -37,7 +37,7 @@ def initial_population(
     """Persons per node at ``t``: the density layer (persons/m²) at the nodes times the
     nodes' lumped mass (so ``Σ`` equals the integral of the P1 density field), with the
     layer's provenance per node. Negative or non-finite densities count as 0."""
-    sample = layers[layer].sample(t, world.mesh.nodes)
+    sample = layers[layer].sample(t, world.mesh.sample_points)
     rho = np.where(np.isfinite(sample.values), np.maximum(sample.values, 0.0), 0.0)
     return Update(rho * world.mass, NodalProvenance.of_sample(sample))
 

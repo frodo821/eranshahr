@@ -58,7 +58,8 @@ __all__ = ["TerrainCost", "node_slopes"]
 def node_slopes(elevation: MeshField) -> NDArray[np.float64]:
     """Per node: the area-weighted mean over its triangles of ``|∇z|`` (m/m)."""
     mesh = elevation.mesh
-    g = np.hypot(*elevation.gradient().T)
+    grad = elevation.gradient()
+    g = np.linalg.norm(grad, axis=1) if mesh.is_sphere else np.hypot(*grad.T)
     area = mesh.triangle_areas
     num = np.zeros(mesh.n_nodes)
     den = np.zeros(mesh.n_nodes)
@@ -156,7 +157,7 @@ class TerrainCost:
         def nodal(name: str) -> NDArray[np.float64] | None:
             if name not in layers:
                 return None
-            return np.asarray(layers[name].values(t, mesh.nodes), dtype=np.float64)
+            return np.asarray(layers[name].values(t, mesh.sample_points), dtype=np.float64)
 
         return MeshField(
             mesh,

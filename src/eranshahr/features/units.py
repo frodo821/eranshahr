@@ -111,7 +111,7 @@ def _labels(
     lab[reached] = [seed_of[int(s)] for s in sources[reached]]
     lost = np.flatnonzero(land & (lab == _OUT))
     if len(lost):
-        _, k = cKDTree(mesh.nodes[seed_nodes]).query(mesh.nodes[lost])
+        _, k = cKDTree(mesh.positions[seed_nodes]).query(mesh.positions[lost])
         lab[lost] = np.asarray(k, dtype=np.intp)
     n_water = 0
     if water.any():
@@ -195,7 +195,7 @@ def _build(
     tol: float,
     simplify: float | None,
 ) -> PartitionLayer:
-    nodes = mesh.nodes
+    nodes = mesh.xy
     edges = np.asarray(mesh.edges)
     tris = np.asarray(mesh.triangles)
     n_e, n_t = len(edges), len(tris)

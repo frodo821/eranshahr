@@ -82,7 +82,7 @@ class IrrigationEffect(Effect):
         cropland = ctx.layers[CROPLAND_FRACTION.name]
         elevation = ctx.layers.get(ELEVATION.name)
         static_t = ctx.t
-        nodes = ctx.mesh.nodes
+        nodes = ctx.mesh.sample_points
         at_nodes: list[NDArray[np.float64]] = []  # the potential at the mesh nodes, once
 
         def fn(t: float, points: Points, values: Values) -> Values:

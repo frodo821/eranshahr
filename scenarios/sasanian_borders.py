@@ -415,7 +415,7 @@ SEED_TYPES: Final = frozenset({"settlement", "fort", "station"})
 def _seeds(area: StudyArea, places: Any | None) -> tuple[np.ndarray, np.ndarray]:
     """Seed points (planar) and priorities: the curated cities (2), then the Pleiades
     places of :data:`SEED_TYPES` attested in the period with a precise location (1)."""
-    proj = area.config.projection
+    proj = area.projection
     city_xy = proj.forward(np.array([c.lonlat for c in locate(CITIES, places)]))
     pts = [np.asarray(city_xy, dtype=np.float64)]
     prio = [np.full(len(pts[0]), 2.0)]
@@ -448,7 +448,9 @@ def units(area: StudyArea, places: Any | None = None) -> PartitionLayer:
     sim = simulate(area, Baseline, seed=0, t0=PERIOD[0], t1=PERIOD[0] + 1.0, places=places)
     graph = sim.graph()
     mesh = area.mesh
-    land = np.asarray(area.layers[LAND_FRACTION.name].values(PERIOD[0], mesh.nodes), dtype=float)
+    land = np.asarray(
+        area.layers[LAND_FRACTION.name].values(PERIOD[0], mesh.sample_points), dtype=float
+    )
     water = land < 0.5
     xy, prio = _seeds(area, places)
     nearest = graph.nearest_nodes(xy, mesh_only=True)
@@ -558,11 +560,13 @@ def history_data(
         source.fetch(paths)
     product = source.extract(paths, "polities", SASANIAN_LONLAT_BOUNDS, (period[0], period[1]))
     raw_rows = cliopatria_rows(product)
-    proj = area.config.projection
+    proj = area.projection
     layer = units(area, places)
     mesh = area.mesh
     rows = timeline_rows(raw_rows, CROSSWALK, proj.forward, period=period)
-    land = np.asarray(area.layers[LAND_FRACTION.name].values(period[0], mesh.nodes), dtype=float)
+    land = np.asarray(
+        area.layers[LAND_FRACTION.name].values(period[0], mesh.sample_points), dtype=float
+    )
     weight = np.asarray(lumped_mass_vector(mesh)) * np.clip(land, 0.0, 1.0)
     raw = ownership_timeline(
         layer,

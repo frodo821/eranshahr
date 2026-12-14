@@ -165,7 +165,9 @@ class DemographySystem(System):
             if shock.region is not None:
                 from eranshahr.features.base import region_mask
 
-                mask &= np.asarray(region_mask(shock.region)(ctx.t, ctx.mesh.nodes), dtype=bool)
+                mask &= np.asarray(
+                    region_mask(shock.region)(ctx.t, ctx.mesh.sample_points), dtype=bool
+                )
             if shock.polities:
                 m = membership(ctx, self.params.polities)
                 if m is None:

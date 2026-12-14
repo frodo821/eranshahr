@@ -1017,7 +1017,10 @@ def miami_npp(p: NDArray[np.float64], t: NDArray[np.float64]) -> NDArray[np.floa
 def downslope(mesh: Any, z: NDArray[np.float64]) -> NDArray[np.intp]:
     """Each node's steepest-descent mesh neighbour (``-1`` at a pit)."""
     e = np.asarray(mesh.edges, dtype=np.intp)
-    length = np.hypot(*(mesh.nodes[e[:, 1]] - mesh.nodes[e[:, 0]]).T)
+    if getattr(mesh, "is_sphere", False):
+        length = np.asarray(mesh.edge_lengths, dtype=np.float64)
+    else:
+        length = np.hypot(*(mesh.nodes[e[:, 1]] - mesh.nodes[e[:, 0]]).T)
     drop = (z[e[:, 0]] - z[e[:, 1]]) / np.maximum(length, 1e-9)
     tail = np.r_[e[:, 0], e[:, 1]]
     head = np.r_[e[:, 1], e[:, 0]]
@@ -1379,7 +1382,7 @@ class ProductionSystem(System):
             landing = np.flatnonzero(land >= 0.5)
             wet = np.flatnonzero(water > 0)
             if len(landing) and len(wet):
-                d, k = cKDTree(mesh.nodes[landing]).query(mesh.nodes[wet])
+                d, k = cKDTree(mesh.positions[landing]).query(mesh.positions[wet])
                 ok = d <= param(p.fish_range)
                 dst = landing[k[ok]]
                 src = wet[ok]
@@ -1388,7 +1391,7 @@ class ProductionSystem(System):
                 np.add.at(deep, dst[~on_shelf], water[src][~on_shelf])
             rivers: Any = ctx.world.features.get(p.rivers)
             if rivers is not None and len(getattr(rivers, "ids", ())) > 0:
-                tree = cKDTree(mesh.nodes)
+                tree = cKDTree(mesh.xy)
                 for e in rivers.ids:
                     pts, s = rivers.centreline(e)
                     if len(s) < 2:
@@ -1763,7 +1766,7 @@ class ProductionSystem(System):
         cell = param(self.params.harvest_cell)
 
         def make() -> tuple[int, NDArray[np.intp]]:
-            ij = np.floor(ctx.mesh.nodes / cell).astype(np.int64)
+            ij = np.floor(ctx.mesh.xy / cell).astype(np.int64)
             keys, inverse = np.unique(ij, axis=0, return_inverse=True)
             return len(keys), np.asarray(inverse, dtype=np.intp).reshape(-1)
 
