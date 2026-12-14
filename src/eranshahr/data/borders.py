@@ -324,7 +324,7 @@ def ownership_timeline(
     total = np.where(total > 0, total, 1.0)
     cuts = {float(r.first) for r in rows} | {float(r.last) + 1.0 for r in rows}
     breaks = sorted({t0} | {b for b in cuts if t0 < b < t1})
-    nodes = np.asarray(mesh.nodes)
+    nodes = np.asarray(mesh.xy)
     masks: dict[int, NDArray[np.bool_]] = {}
     ids = units.ids
     water = {u for u in ids if units.properties(u).get("water")}
@@ -420,7 +420,7 @@ def units_in_region(
     ``region`` (planar), in unit order."""
     uw = _unit_weights(units, mesh, weight)
     total = np.asarray(uw.sum(axis=1)).reshape(-1)
-    inside = np.asarray(uw @ _node_mask(np.asarray(mesh.nodes), region).astype(float)).reshape(-1)
+    inside = np.asarray(uw @ _node_mask(np.asarray(mesh.xy), region).astype(float)).reshape(-1)
     frac = inside / np.where(total > 0, total, 1.0)
     return tuple(u for u, f in zip(units.ids, frac, strict=True) if f >= min_share)
 

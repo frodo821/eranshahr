@@ -4,7 +4,10 @@ Install the extra with ``pip install eranshahr[viz]`` (or ``uv sync --extra viz`
 Importing this module never imports matplotlib; each function does, and raises an
 ``ImportError`` explaining the extra if it is missing. Functions draw on a given
 matplotlib ``Axes`` (or a new figure) and return the axes, so maps compose; coordinates
-are the run's planar metres, shown in kilometres.
+are the run's planar metres, shown in kilometres (a sphere patch: its chart's plane).
+A *global* sphere mesh is drawn in the Equal Earth projection (:func:`equal_earth`, the
+EPSG:8857 formulas on the authalic sphere), its triangles across the antimeridian drawn
+on both sides.
 
 - :func:`plot_field`: a ``tripcolor`` map of a :class:`~eranshahr.mesh.fields.MeshField`
   (Gouraud shading, i.e. the P1 field itself);
@@ -22,6 +25,8 @@ import numpy as np
 import shapely
 
 from eranshahr.mesh.fields import MeshField
+from eranshahr.mesh.spec import Mesh
+from eranshahr.space.sphere import R_Q
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -29,9 +34,71 @@ if TYPE_CHECKING:
 
     from eranshahr.features.river import RiverLayer
 
-__all__ = ["field_map", "plot_field", "plot_lines", "plot_rivers", "require_matplotlib"]
+__all__ = [
+    "equal_earth",
+    "field_map",
+    "plot_field",
+    "plot_lines",
+    "plot_rivers",
+    "require_matplotlib",
+]
 
 _KM = 1e-3
+
+_EE_A = (1.340264, -0.081106, 0.000893, 0.003796)
+
+
+def equal_earth(points: Any, *, radius: float = R_Q, lon_shift: Any = 0.0) -> np.ndarray:
+    """Equal Earth (Šavrič, Patterson & Jenny 2018; EPSG:8857) coordinates, metres, of
+    unit vectors ``points`` ``(n, 3)`` on the authalic sphere of ``radius`` (their
+    ``z`` is the sine of the authalic latitude, as the ellipsoidal EPSG:8857 uses).
+    ``lon_shift`` (radians, scalar or per point) is added to the longitude unwrapped, to
+    draw a piece beyond ±180°."""
+    u = np.asarray(points, dtype=np.float64)
+    lam = np.arctan2(u[:, 1], u[:, 0]) + np.asarray(lon_shift, dtype=np.float64)
+    beta = np.arcsin(np.clip(u[:, 2], -1.0, 1.0))
+    a1, a2, a3, a4 = _EE_A
+    m = np.sqrt(3.0) / 2.0
+    th = np.arcsin(m * np.sin(beta))
+    t2 = th * th
+    t6 = t2 * t2 * t2
+    x = (
+        2.0
+        * np.sqrt(3.0)
+        * lam
+        * np.cos(th)
+        / (3.0 * (9 * a4 * t6 * t2 + 7 * a3 * t6 + 3 * a2 * t2 + a1))
+    )
+    y = th * (a1 + a2 * t2 + t6 * (a3 + a4 * t2))
+    return np.column_stack([x, y]) * radius
+
+
+def _crossing(mesh: Mesh) -> np.ndarray:
+    lon = np.arctan2(mesh.nodes[:, 1], mesh.nodes[:, 0])[mesh.triangles]
+    out: np.ndarray = lon.max(axis=1) - lon.min(axis=1) > np.pi
+    return out
+
+
+def _plot_coords(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
+    """Node coordinates (metres) and triangles to draw: the stored plane, a patch's
+    chart plane, or Equal Earth with antimeridian triangles duplicated on both sides."""
+    if not mesh.is_sphere or mesh.chart is not None:
+        return mesh.xy, mesh.triangles
+    lon = np.arctan2(mesh.nodes[:, 1], mesh.nodes[:, 0])
+    cross = np.flatnonzero(_crossing(mesh))
+    base = equal_earth(mesh.nodes, radius=mesh.radius)
+    if not len(cross):
+        return base, mesh.triangles
+    keep = np.setdiff1d(np.arange(mesh.n_triangles), cross)
+    parts, tris = [base], [mesh.triangles[keep]]
+    offset = mesh.n_nodes
+    for side in (1.0, -1.0):  # east copy (negative longitudes + 2π), west copy
+        nodes = mesh.triangles[cross].ravel()
+        shift = np.where(side * lon[nodes] < 0, side * 2 * np.pi, 0.0)
+        parts.append(equal_earth(mesh.nodes[nodes], radius=mesh.radius, lon_shift=shift))
+        tris.append(offset + np.arange(len(nodes)).reshape(-1, 3))
+        offset += len(nodes)
+    return np.concatenate(parts), np.concatenate(tris)
 
 
 def require_matplotlib() -> Any:
@@ -66,19 +133,29 @@ def plot_field(
     colorbar: str | None = None,
 ) -> Axes:
     """Draw the P1 field (``tripcolor`` with Gouraud shading); ``colorbar`` labels a
-    colour bar if given."""
+    colour bar if given. A global sphere mesh is drawn in Equal Earth."""
     ax = _axes(ax)
     mesh = field.mesh
-    x, y = mesh.nodes[:, 0] * _KM, mesh.nodes[:, 1] * _KM
+    xy, triangles = _plot_coords(mesh)
+    values = np.asarray(field.values)
+    if len(xy) > mesh.n_nodes:  # duplicated antimeridian nodes carry their values
+        dup = mesh.triangles[_crossing(mesh)].ravel()
+        values = np.concatenate([values, values[dup], values[dup]])
+    x, y = xy[:, 0] * _KM, xy[:, 1] * _KM
     kwargs: dict[str, Any] = {"cmap": cmap, "shading": "gouraud"}
     if norm is not None:
         kwargs["norm"] = norm
     else:
         kwargs.update(vmin=vmin, vmax=vmax)
     tripcolor: Any = ax.tripcolor  # (overloads cannot see the shading in **kwargs)
-    art = tripcolor(x, y, mesh.triangles, np.asarray(field.values), **kwargs)
+    art = tripcolor(x, y, triangles, values, **kwargs)
     if colorbar is not None:
         ax.figure.colorbar(art, ax=ax, label=colorbar, shrink=0.8)
+    if mesh.is_sphere and mesh.chart is None:  # the map's own outline: ±180°, the poles
+        corner = equal_earth(np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]), radius=mesh.radius)
+        ax.set_xlim(-abs(corner[0, 0]) * _KM, abs(corner[0, 0]) * _KM)
+        ax.set_ylim(-corner[1, 1] * _KM, corner[1, 1] * _KM)
+        return ax
     ax.set_xlim(x.min(), x.max())
     ax.set_ylim(y.min(), y.max())
     return ax

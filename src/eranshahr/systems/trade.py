@@ -161,7 +161,10 @@ def city_network(graph: RoutingGraph, cities: Any, hinterland: float) -> CityNet
         # node's terrain cost instead
         same = (nodes[:, None] == nodes[None, :]) & ~np.eye(c, dtype=bool)
         if same.any():
-            gap = np.linalg.norm(pts[:, None, :] - pts[None, :, :], axis=-1)
+            if graph.is_sphere:
+                gap = graph.segment_lengths(pts[:, None, :], pts[None, :, :])
+            else:
+                gap = np.linalg.norm(pts[:, None, :] - pts[None, :, :], axis=-1)
             floor = gap * graph.node_costs[nodes][:, None]
             costs = np.where(same, np.maximum(costs, floor), costs)
         np.fill_diagonal(costs, 0.0)
@@ -402,7 +405,19 @@ class TradeSystem(System):
         if p.record_routes and c:
             usage = net.paths.T @ flows.reshape(-1)
             graph = ctx.graph
-            for arc in np.flatnonzero(usage > 0).tolist():
+            used = np.flatnonzero(usage > 0)
+            if graph.is_sphere:  # great-circle lengths, all at once
+                ends = graph.arcs[used]
+                sphere_length = dict(
+                    zip(
+                        used.tolist(),
+                        graph.segment_lengths(
+                            graph.coords[ends[:, 0]], graph.coords[ends[:, 1]]
+                        ).tolist(),
+                        strict=True,
+                    )
+                )
+            for arc in used.tolist():
                 tail, head = graph.arcs[arc]
                 (x0, y0), (x1, y1) = graph.coords[tail], graph.coords[head]
                 ctx.record(
@@ -414,7 +429,9 @@ class TradeSystem(System):
                     y0=float(y0),
                     x1=float(x1),
                     y1=float(y1),
-                    length=float(np.hypot(x1 - x0, y1 - y0)),
+                    length=float(
+                        sphere_length[arc] if graph.is_sphere else np.hypot(x1 - x0, y1 - y0)
+                    ),
                     label=graph.label_of(arc),
                     flow=float(usage[arc]),
                 )

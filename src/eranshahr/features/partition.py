@@ -84,8 +84,9 @@ from eranshahr.features.topology import (
 from eranshahr.layers.base import Points, as_points
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import BOUNDARY_TAG, Mesh
+from eranshahr.space.chart import CubeAtlas
 
-__all__ = ["Face", "PartitionEdge", "PartitionLayer"]
+__all__ = ["Face", "PartitionEdge", "PartitionLayer", "home_chart", "rehomed"]
 
 BOUNDARY: Final = BOUNDARY_TAG
 """``PartitionEdge.snapped`` of domain boundary edges."""
@@ -100,16 +101,65 @@ class PartitionEdge:
     ``snapped`` names the mesh tag the edge was snapped to (then ``curve`` is a
     ``Polyline`` along mesh edges and its control points cannot be moved), or ``None``.
     Domain boundary edges carry ``snapped == "boundary"``.
+
+    ``chart``: the edge's *home chart* key (``docs/global.md`` §2.5: the chart whose plane
+    the curve is interpolated in, :func:`home_chart`), or ``None`` for the layer's plane
+    (every planar run, and a sphere patch, whose features all live in its one chart).
+    Edits that keep the edge keep its home; :func:`rehomed` moves an edge whose control
+    points left it.
     """
 
     curve: EdgeCurve
     start: int
     end: int
     snapped: str | None = None
+    chart: str | None = None
 
     def __post_init__(self) -> None:
         if self.curve.closed:
             raise ValueError("a partition edge's curve must be open")
+
+
+def home_chart(atlas: CubeAtlas, points: ArrayLike) -> str:
+    """The home chart key of an edge through ``points`` (its control points as global
+    unit vectors): :meth:`~eranshahr.space.chart.CubeAtlas.chart_for` of them, fixed when
+    the edge is made (``docs/global.md`` §2.5). The edge's curve is then stored and
+    interpolated in that chart's plane (so its straight pieces are geodesics)."""
+    return atlas.chart_for(points).key
+
+
+def rehomed(edge: PartitionEdge, atlas: CubeAtlas) -> tuple[PartitionEdge, dict[str, str] | None]:
+    """``edge`` (its curve in its home chart's plane) with that home kept while the chart
+    still covers the control points, else moved to :func:`home_chart` of them, its curve
+    re-expressed in the new plane (control points and Catmull-Rom phantoms mapped through
+    the sphere). The second value is ``None`` when unchanged, else the ``{"from", "to"}``
+    keys to record in ``Change.detail``. Edges without a home chart (``chart is None``:
+    the layer's plane) are returned unchanged."""
+    if edge.chart is None:
+        return edge, None
+    old = atlas.chart(edge.chart)
+    curve = edge.curve
+    u = old.from_plane(curve.control_points)
+    if np.all(old.covers(u)):
+        return edge, None
+    new = atlas.chart(home_chart(atlas, u))
+    if new.key == edge.chart:
+        return edge, None
+
+    def move(xy: ArrayLike) -> Points:
+        return new.to_plane(old.from_plane(xy))
+
+    moved_curve: EdgeCurve
+    if isinstance(curve, CatmullRom):
+        sp = None if curve.start_phantom is None else move(curve.start_phantom)[0]
+        ep = None if curve.end_phantom is None else move(curve.end_phantom)[0]
+        moved_curve = CatmullRom(
+            move(curve.control_points), False, curve.alpha, start_phantom=sp, end_phantom=ep
+        )
+    else:
+        moved_curve = Polyline(move(curve.control_points))
+    moved = PartitionEdge(moved_curve, edge.start, edge.end, edge.snapped, new.key)
+    return moved, {"from": edge.chart, "to": new.key}
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +234,7 @@ class PartitionLayer:
         for i, loop in enumerate(mesh.boundary_loops):
             k = int(np.argmin(loop))
             nodes = np.roll(loop, -k)
-            pts = mesh.nodes[np.concatenate([nodes, nodes[:1]])]
+            pts = mesh.xy[np.concatenate([nodes, nodes[:1]])]
             vertices[i] = pts[0]
             edges[i + 1] = PartitionEdge(Polyline(pts), i, i, snapped=BOUNDARY)
             (outer if _signed_area(pts[:-1]) > 0 else holes).append(i + 1)
@@ -595,7 +645,9 @@ class PartitionLayer:
             raise ValueError(f"edge {edge_id}: index {index} is not an interior control point")
         p = _xy(xy)
         curve = _edit_curve(edge_id, lambda: edge.curve.moved(index, p))
-        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+        return self._replace_edge(
+            edge_id, PartitionEdge(curve, edge.start, edge.end, chart=edge.chart)
+        )
 
     def insert_control_point(self, edge_id: int, index: int, xy: ArrayLike) -> PartitionLayer:
         """Insert a control point before ``index`` (``0 < index < n``)."""
@@ -605,7 +657,9 @@ class PartitionLayer:
             raise ValueError(f"edge {edge_id}: cannot insert before index {index} (n={n})")
         p = _xy(xy)
         curve = _edit_curve(edge_id, lambda: edge.curve.inserted(index, p))
-        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+        return self._replace_edge(
+            edge_id, PartitionEdge(curve, edge.start, edge.end, chart=edge.chart)
+        )
 
     def remove_control_point(self, edge_id: int, index: int) -> PartitionLayer:
         """Remove an interior control point."""
@@ -614,7 +668,9 @@ class PartitionLayer:
         if not 0 < index < n - 1:
             raise ValueError(f"edge {edge_id}: index {index} is not an interior control point")
         curve = _edit_curve(edge_id, lambda: edge.curve.removed(index))
-        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+        return self._replace_edge(
+            edge_id, PartitionEdge(curve, edge.start, edge.end, chart=edge.chart)
+        )
 
     def move_control_points(
         self, edge_id: int, indices: Sequence[int], xy: ArrayLike
@@ -639,7 +695,9 @@ class PartitionLayer:
         pts = edge.curve.control_points.copy()
         pts[idx] = pts_new
         curve = _edit_curve(edge_id, lambda: _with_control_points(edge.curve, pts))
-        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+        return self._replace_edge(
+            edge_id, PartitionEdge(curve, edge.start, edge.end, chart=edge.chart)
+        )
 
     def replace_edge_points(self, edge_id: int, points: ArrayLike) -> PartitionLayer:
         """Replace every control point of a non-snapped edge (P6: resampling a frontier),
@@ -656,7 +714,9 @@ class PartitionLayer:
         if not (np.array_equal(pts[0], old[0]) and np.array_equal(pts[-1], old[-1])):
             raise ValueError(f"edge {edge_id}: the end points must stay on the edge's vertices")
         curve = _edit_curve(edge_id, lambda: _with_control_points(edge.curve, pts))
-        return self._replace_edge(edge_id, PartitionEdge(curve, edge.start, edge.end))
+        return self._replace_edge(
+            edge_id, PartitionEdge(curve, edge.start, edge.end, chart=edge.chart)
+        )
 
     def move_vertex(self, vertex_id: int, xy: ArrayLike) -> PartitionLayer:
         """Move a vertex and the matching endpoint of every incident edge.
@@ -942,10 +1002,10 @@ class PartitionLayer:
         if len(pairs) == 0:
             raise TopologyError(f"mesh tag {tag!r} has no edges")
         tag_nodes = np.unique(pairs)
-        lengths = np.hypot(*(mesh.nodes[pairs[:, 1]] - mesh.nodes[pairs[:, 0]]).T)
+        lengths = np.hypot(*(mesh.xy[pairs[:, 1]] - mesh.xy[pairs[:, 0]]).T)
 
         def nearest(xy: tuple[float, float]) -> int:
-            d = np.hypot(*(mesh.nodes[tag_nodes] - np.asarray(xy)).T)
+            d = np.hypot(*(mesh.xy[tag_nodes] - np.asarray(xy)).T)
             return int(tag_nodes[int(np.argmin(d))])
 
         s_node = nearest(self._vertices[edge.start])
@@ -961,7 +1021,7 @@ class PartitionLayer:
             chain = _shortest_cycle(mesh.n_nodes, pairs, lengths, s_node)
         if chain is None:
             raise TopologyError(f"no chain of {tag!r} edges joins the ends of edge {edge_id}")
-        coords = mesh.nodes[chain].copy()
+        coords = mesh.xy[chain].copy()
         if edge.start == edge.end:
             old = self._geom[edge_id].points[:-1]
             if (_signed_area(coords[:-1]) > 0) != (_signed_area(old) > 0):
@@ -978,7 +1038,9 @@ class PartitionLayer:
                     f"{tuple(p.tolist())} of {tag!r} (a boundary vertex stays on the boundary)"
                 )
         curve = _edit_curve(edge_id, lambda: Polyline(coords))
-        draft.edges[edge_id] = PartitionEdge(curve, edge.start, edge.end, snapped=tag)
+        draft.edges[edge_id] = PartitionEdge(
+            curve, edge.start, edge.end, snapped=tag, chart=edge.chart
+        )
         return PartitionLayer._derive(self, draft)
 
     def with_properties(self, fid: FeatureId, properties: Properties) -> PartitionLayer:
@@ -1075,7 +1137,7 @@ class PartitionLayer:
                 continue
             e = draft.edges[eid]
             curve = _edit_curve(eid, partial(_moved_ends, e, vid, p))
-            draft.edges[eid] = PartitionEdge(curve, e.start, e.end, e.snapped)
+            draft.edges[eid] = PartitionEdge(curve, e.start, e.end, e.snapped, e.chart)
         draft.vertices[vid] = target
 
     def _slide(self, draft: _Draft, vid: int, xy: NDArray[np.float64]) -> tuple[float, float]:
@@ -1132,7 +1194,9 @@ class PartitionLayer:
     def _set_boundary(draft: _Draft, e: int, pts: NDArray[np.float64]) -> None:
         old = draft.edges[abs(e)]
         pts = pts if e > 0 else pts[::-1]
-        draft.edges[abs(e)] = PartitionEdge(Polyline(pts), old.start, old.end, old.snapped)
+        draft.edges[abs(e)] = PartitionEdge(
+            Polyline(pts), old.start, old.end, old.snapped, old.chart
+        )
 
     def _attach(self, draft: _Draft, fid: FeatureId, p: NDArray[np.float64]) -> int:
         """The vertex of face ``fid`` at ``p`` (splitting an edge there if needed)."""
@@ -1189,7 +1253,7 @@ class PartitionLayer:
             return draft.edges[eid].start if k == 0 else draft.edges[eid].end
         old = draft.edges[eid]
         curve = _edit_curve(eid, lambda: old.curve.inserted(j + 1, point))
-        draft.edges[eid] = PartitionEdge(curve, old.start, old.end, old.snapped)
+        draft.edges[eid] = PartitionEdge(curve, old.start, old.end, old.snapped, old.chart)
         return draft.split_edge(eid, j + 1)
 
     def _new_faces(
@@ -1362,8 +1426,8 @@ class _Draft:
         vid = max(self.vertices) + 1
         p = first.control_points[-1]
         self.vertices[vid] = (float(p[0]), float(p[1]))
-        self.edges[eid] = PartitionEdge(first, old.start, vid, old.snapped)
-        new = self.new_edge(PartitionEdge(second, vid, old.end, old.snapped))
+        self.edges[eid] = PartitionEdge(first, old.start, vid, old.snapped, old.chart)
+        new = self.new_edge(PartitionEdge(second, vid, old.end, old.snapped, old.chart))
         for fid, face in list(self.faces.items()):
             if eid not in face.edge_ids:
                 continue

@@ -3,7 +3,10 @@
 Owner: impl-fields (``Raster`` and ``GaussianKernel`` are contract and implemented).
 
 Coordinates are planar metres. Rasters are given in the run's projection (reprojecting
-from lon/lat is the data-loading code's job, P3).
+from lon/lat is the data-loading code's job, P3). On a sphere patch (G1) they are the
+patch's chart plane (``Mesh.xy``): kernels are Gaussians in that plane, integrated over the
+flat triangles (quadrature points mapped into the plane, areas spherical), so the interior
+kernels' totals are still conserved exactly.
 """
 
 from __future__ import annotations
@@ -296,7 +299,7 @@ def _home_triangles(mesh: Mesh, centers: Points, tri: NDArray[np.intp]) -> NDArr
 
 def _distance_to_boundary(mesh: Mesh, points: Points) -> NDArray[np.float64]:
     """Distance (metres) from each point to the domain boundary."""
-    segs = mesh.nodes[mesh.edges[mesh.boundary_edges]]
+    segs = mesh.xy[mesh.edges[mesh.boundary_edges]]
     boundary = shapely.multilinestrings(shapely.linestrings(segs))
     out: NDArray[np.float64] = shapely.distance(shapely.points(points), boundary)
     return out
@@ -381,9 +384,15 @@ def _kernel_load(
     for n in np.unique(levels).tolist():
         tris = near[levels == n]
         lam, w = _subdivided_rule(int(n))
-        corners = mesh.nodes[mesh.triangles[tris]]  # (T, 3, 2)
+        corners = mesh.nodes[mesh.triangles[tris]]  # (T, 3, 2) (sphere: (T, 3, 3))
         pts = np.einsum("qk,tkd->tqd", lam, corners)  # (T, Q, 2)
-        dens = kernel.density(pts.reshape(-1, 2)).reshape(len(tris), len(w))
+        if mesh.is_sphere:
+            if mesh.chart is None:
+                raise ValueError("kernels on a sphere mesh need a patch with a chart")
+            flat = mesh.chart.to_plane(pts.reshape(-1, 3))
+        else:
+            flat = pts.reshape(-1, 2)
+        dens = kernel.density(flat).reshape(len(tris), len(w))
         scaled = dens * w * mesh.triangle_areas[tris][:, None]  # (T, Q)
         contrib = scaled @ lam  # (T, 3)
         idx_parts.append(mesh.triangles[tris].ravel())

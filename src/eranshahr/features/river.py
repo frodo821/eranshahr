@@ -1100,7 +1100,7 @@ class RiverEffect(Effect):
         dry = tagged_nodes[~wet[tagged_nodes]]
         if len(dry):
             k = int(dry[0])
-            far = float(rivers.nearest(mesh.nodes[[k]]).distance[0])
+            far = float(rivers.nearest(mesh.xy[[k]]).distance[0])
             raise ValueError(
                 f"mesh node {k} is tagged {RIVER_TAG!r} but lies {far:.6g} m from every "
                 "river centreline"
@@ -1126,8 +1126,8 @@ class RiverEffect(Effect):
                 f"{self.name}.crossing",
                 f"{self.name}.bridge",
             )
-        out = self._stem_boats(out, mesh.nodes, tagged, rivers, eps, ctx)
-        embedded = _embedded_edges(rivers, mesh.nodes[tagged], eps)
+        out = self._stem_boats(out, mesh.xy, tagged, rivers, eps, ctx)
+        embedded = _embedded_edges(rivers, mesh.xy[tagged], eps)
         free = [e for e in rivers.ids if e not in embedded]
         spacing = edge if self.access_spacing is None else self.access_spacing
         return self._reach_boats(out, rivers, free, spacing, wet, ctx)
@@ -1432,7 +1432,10 @@ def _boat_arcs(
 ) -> RoutingGraph:
     """For each ``(upstream, downstream)`` node pair with mean current ``velocity``, the
     downstream and upstream arcs (:meth:`Boats.cost_per_metre`)."""
-    length = np.hypot(*(graph.coords[down[:, 1]] - graph.coords[down[:, 0]]).T)
+    if graph.is_sphere:
+        length = graph.segment_lengths(graph.coords[down[:, 0]], graph.coords[down[:, 1]])
+    else:
+        length = np.hypot(*(graph.coords[down[:, 1]] - graph.coords[down[:, 0]]).T)
     floor = 1e-9 * max(float(np.median(length)), 1.0) if len(length) else 1.0
     base = np.maximum(length, floor)
     per_down, per_up = boats.cost_per_metre(velocity)
@@ -1463,4 +1466,6 @@ def _relabelled(
         arc_mesh=graph.arc_mesh,
         arc_label=codes,
         labels=tuple(labels),
+        chart=graph.chart,
+        radius=graph.radius if graph.coords.shape[1] == 3 else None,
     )

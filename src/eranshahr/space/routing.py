@@ -54,6 +54,18 @@ geometry (walls, river crossings), they have ``arc_mesh == -1`` and keep their l
 (:meth:`RoutingGraph.arcs_labelled`); :meth:`RoutingGraph.to_csgraph` with
 ``long_arcs=False`` leaves them out (nearest-neighbour processes such as local
 exchange). Compare routes with a margin, not exactly.
+
+Sphere (G1, ``docs/global.md`` §2.7): on a sphere mesh lengths are great-circle lengths.
+A sphere **patch** keeps its graph coordinates in its chart's plane (``Mesh.xy``; the
+graph's :attr:`RoutingGraph.chart`), where geodesics are straight segments, so the
+geometric queries (``arcs_crossing``, effects) are unchanged; every length (mesh edges,
+long arcs, network segments, access arcs) is the great-circle length through the chart,
+and nearest nodes are found on the sphere. Long arcs keep the domain test in the plane;
+their weight integrates the P1 cost along the geodesic, piecewise linearly in arc length
+between the points where it crosses mesh edges (values at the crossings interpolate along
+the chord edges). A **closed** sphere mesh's graph has unit-vector coordinates ``(V, 3)``
+(no chart): long arcs need no domain test; plane geometry (``arcs_crossing``,
+``with_network``) is per chart and comes with the global features (G3).
 """
 
 from __future__ import annotations
@@ -71,6 +83,8 @@ from scipy.spatial import cKDTree
 
 from eranshahr.layers.base import Points, as_points
 from eranshahr.mesh.fields import MeshField
+from eranshahr.space.chart import GnomonicChart
+from eranshahr.space.sphere import R_Q, central_angle
 
 if TYPE_CHECKING:
     from eranshahr.features.network import NetworkLayer
@@ -106,6 +120,8 @@ class Route:
     cost: float
     nodes: NDArray[np.intp]
     coords: Points
+    graph: RoutingGraph | None = None
+    """The graph the route was found on (for lengths on the sphere)."""
 
     @property
     def reachable(self) -> bool:
@@ -113,9 +129,11 @@ class Route:
 
     @property
     def length(self) -> float:
-        """Polyline length of the route in metres."""
+        """Polyline length of the route in metres (great-circle on a sphere graph)."""
         if len(self.coords) < 2:
             return 0.0
+        if self.graph is not None and self.graph.is_sphere:
+            return float(self.graph.segment_lengths(self.coords[:-1], self.coords[1:]).sum())
         return float(np.linalg.norm(np.diff(self.coords, axis=0), axis=1).sum())
 
 
@@ -129,6 +147,10 @@ class RoutingGraph:
     stored read-only.
 
     Defaults: ``arc_mesh`` all ``-1``; ``arc_label`` all ``0`` with ``labels=("mesh",)``.
+
+    Sphere: ``chart`` (a sphere patch's gnomonic chart) makes ``coords`` plane points of
+    that chart and lengths great-circle lengths; ``coords`` of shape ``(V, 3)`` (unit
+    vectors, ``radius`` metres) make a closed-sphere graph. See the module docstring.
     """
 
     coords: Points
@@ -139,6 +161,8 @@ class RoutingGraph:
     arc_mesh: NDArray[np.intp]
     arc_label: NDArray[np.intp]
     labels: tuple[str, ...]
+    chart: GnomonicChart | None
+    radius: float
 
     def __init__(
         self,
@@ -151,9 +175,21 @@ class RoutingGraph:
         arc_mesh: ArrayLike | None = None,
         arc_label: ArrayLike | None = None,
         labels: tuple[str, ...] = (MESH_LABEL,),
+        chart: GnomonicChart | None = None,
+        radius: float | None = None,
     ) -> None:
         object.__setattr__(self, "n_mesh_nodes", int(n_mesh_nodes))
-        xy = as_points(coords).copy()
+        raw = np.asarray(coords, dtype=np.float64)
+        if raw.ndim == 2 and raw.shape[1] == 3:
+            if chart is not None:
+                raise ValueError("a graph with unit-vector coordinates takes no chart")
+            xy = raw.copy()
+        else:
+            xy = as_points(coords).copy()
+        if chart is not None:
+            radius = chart.radius
+        object.__setattr__(self, "chart", chart)
+        object.__setattr__(self, "radius", float(R_Q if radius is None else radius))
         c = np.array(node_costs, dtype=np.float64).reshape(-1)
         ij = np.array(arcs, dtype=np.intp).reshape(-1, 2)
         w = np.array(weights, dtype=np.float64).reshape(-1)
@@ -193,6 +229,55 @@ class RoutingGraph:
         return len(self.coords)
 
     @property
+    def is_sphere(self) -> bool:
+        """Whether lengths are great-circle lengths (a sphere patch or a closed sphere)."""
+        return self.chart is not None or self.coords.shape[1] == 3
+
+    def to_unit(self, points: ArrayLike) -> NDArray[np.float64]:
+        """Points in this graph's coordinates as unit vectors (sphere graphs only)."""
+        arr = np.asarray(points, dtype=np.float64)
+        if self.chart is not None:
+            out: NDArray[np.float64] = self.chart.from_plane(arr)
+            return out
+        arr = arr.reshape(-1, 3)
+        out = arr / np.linalg.norm(arr, axis=1)[:, None]
+        return out
+
+    @cached_property
+    def _metric_coords(self) -> NDArray[np.float64]:
+        """Coordinates whose Euclidean distances rank like true distances: ``coords`` on
+        a plane graph, ``radius`` times the unit vectors on a sphere graph."""
+        if not self.is_sphere:
+            return self.coords
+        out: NDArray[np.float64] = self.radius * self.to_unit(self.coords)
+        return out
+
+    def _metric_points(self, points: ArrayLike) -> NDArray[np.float64]:
+        if not self.is_sphere:
+            return as_points(points)
+        if self.chart is not None:
+            return self.radius * self.to_unit(as_points(points))
+        return self.radius * self.to_unit(points)
+
+    def segment_lengths(self, p0: ArrayLike, p1: ArrayLike) -> NDArray[np.float64]:
+        """True lengths (metres) of the segments ``p0 -> p1`` given in this graph's
+        coordinates: planar lengths, or great-circle lengths on a sphere graph (a
+        segment in a gnomonic chart's plane is a geodesic)."""
+        a = np.asarray(p0, dtype=np.float64)
+        b = np.asarray(p1, dtype=np.float64)
+        if not self.is_sphere:
+            d = b - a
+            out: NDArray[np.float64] = np.hypot(d[..., 0], d[..., 1])
+            return out
+        a, b = np.broadcast_arrays(a, b)
+        width = a.shape[-1]
+        flat = self.radius * central_angle(
+            self.to_unit(a.reshape(-1, width)), self.to_unit(b.reshape(-1, width))
+        )
+        out = flat.reshape(a.shape[:-1])
+        return out
+
+    @property
     def n_arcs(self) -> int:
         return len(self.arcs)
 
@@ -228,17 +313,24 @@ class RoutingGraph:
         edges = mesh.edges
         weights = mesh.edge_lengths * 0.5 * (c[edges[:, 0]] + c[edges[:, 1]])
         arcs = np.stack([edges, edges[:, ::-1]], axis=1).reshape(-1, 2)
+        sphere: dict[str, Any] = (
+            {"chart": mesh.chart, "radius": mesh.radius} if mesh.is_sphere else {}
+        )
         graph = cls(
-            mesh.nodes,
+            mesh.sample_points,
             mesh.n_nodes,
             arcs,
             np.repeat(weights, 2),
             node_costs=c,
             arc_mesh=np.repeat(np.arange(len(edges), dtype=np.intp), 2),
+            **sphere,
         )
         if rings == 1:
             return graph
-        pairs, long_w = _long_arcs(mesh, c, int(rings))
+        if mesh.is_sphere:
+            pairs, long_w = _long_arcs_sphere(mesh, c, int(rings))
+        else:
+            pairs, long_w = _long_arcs(mesh, c, int(rings))
         return graph.with_edges(pairs, long_w, label=LONG_LABEL)
 
     # -- structural transformations --------------------------------------------------------
@@ -251,11 +343,15 @@ class RoutingGraph:
         ``costs`` (per metre) default to the cost of each new node's nearest mesh node
         (``ValueError`` if the graph has no mesh nodes).
         """
-        new = as_points(coords)
+        new = (
+            np.asarray(coords, dtype=np.float64).reshape(-1, 3)
+            if self.coords.shape[1] == 3
+            else as_points(coords)
+        )
         if costs is None:
             if self.n_mesh_nodes == 0:
                 raise ValueError("no mesh nodes to take default node costs from")
-            _, nearest = cKDTree(self.coords[: self.n_mesh_nodes]).query(new)
+            _, nearest = self._mesh_node_tree.query(self._metric_points(new))
             c = self.node_costs[np.asarray(nearest, dtype=np.intp)]
         else:
             c = np.broadcast_to(np.asarray(costs, dtype=np.float64), (len(new),))
@@ -369,7 +465,9 @@ class RoutingGraph:
     @cached_property
     def arc_tree(self) -> Any:
         """shapely ``STRtree`` over the arcs' straight segments (item ``k`` is arc ``k``),
-        built once per graph."""
+        built once per graph. ``ValueError`` on a closed-sphere graph (no plane)."""
+        if self.coords.shape[1] != 2:
+            raise ValueError("a closed-sphere graph has no plane: cut per chart (G3)")
         return shapely.STRtree(shapely.linestrings(self.coords[self.arcs]))
 
     def with_access(self, nodes: ArrayLike, *, label: str, extra: ArrayLike = 0.0) -> RoutingGraph:
@@ -388,8 +486,10 @@ class RoutingGraph:
             raise ValueError("access surcharges must be finite and >= 0")
         if len(idx) == 0:
             return self.with_arcs(np.zeros((0, 2), np.intp), np.zeros(0), label=label)
-        dist, nearest = self._mesh_node_tree.query(self.coords[idx])
+        dist, nearest = self._mesh_node_tree.query(self._metric_coords[idx])
         nearest = np.asarray(nearest, dtype=np.intp)
+        if self.is_sphere:
+            dist = self.segment_lengths(self.coords[idx], self.coords[nearest])
         floor = MIN_ACCESS_REL * self._mesh_edge_scale()
         w = np.maximum(np.asarray(dist, dtype=np.float64), floor) * self.node_costs[nearest]
         return self.with_edges(np.column_stack([idx, nearest]), w + surcharge, label=label)
@@ -443,6 +543,8 @@ class RoutingGraph:
         _check_label(label)
         if self.n_mesh_nodes == 0:
             raise ValueError("the graph has no mesh nodes to connect a network to")
+        if self.coords.shape[1] != 2:
+            raise ValueError("a closed-sphere graph takes networks per chart (G3)")
         floor = MIN_ACCESS_REL * self._mesh_edge_scale()
 
         node_ids = sorted(network.nodes)
@@ -469,7 +571,7 @@ class RoutingGraph:
             local[1:-1] = np.arange(n_new, n_new + n_inner, dtype=np.intp)
             new_coords.append(pts[1:-1])
             n_new += n_inner
-            w = np.maximum(np.hypot(*np.diff(pts, axis=0).T), floor) * factor
+            w = np.maximum(self.segment_lengths(pts[:-1], pts[1:]), floor) * factor
             fwd = np.column_stack([local[:-1], local[1:]])
             if props.get(_ONE_WAY, 0.0) != 0.0:
                 arc_parts.append(fwd)
@@ -479,7 +581,7 @@ class RoutingGraph:
                 weight_parts.append(np.repeat(w, 2))
 
         coords = np.concatenate(new_coords)
-        _, nearest = self._mesh_node_tree.query(coords)
+        _, nearest = self._mesh_node_tree.query(self._metric_points(coords))
         graph, idx = self.with_nodes(coords, self.node_costs[np.asarray(nearest, dtype=np.intp)])
         if arc_parts:
             graph = graph.with_arcs(
@@ -497,6 +599,9 @@ class RoutingGraph:
         ):
             if mask.any():
                 ij = self.arcs[mask]
+                if self.is_sphere:
+                    lengths = self.segment_lengths(self.coords[ij[:, 0]], self.coords[ij[:, 1]])
+                    return float(np.median(lengths))
                 d = self.coords[ij[:, 1]] - self.coords[ij[:, 0]]
                 return float(np.median(np.hypot(d[:, 0], d[:, 1])))
         return 1.0
@@ -535,18 +640,19 @@ class RoutingGraph:
     def _mesh_node_tree(self) -> cKDTree:
         if self.n_mesh_nodes == 0:
             raise ValueError("the graph has no mesh nodes")
-        return cKDTree(self.coords[: self.n_mesh_nodes])
+        return cKDTree(self._metric_coords[: self.n_mesh_nodes])
 
     @cached_property
     def _node_tree(self) -> cKDTree:
         if self.n_nodes == 0:
             raise ValueError("the graph has no nodes")
-        return cKDTree(self.coords)
+        return cKDTree(self._metric_coords)
 
     def nearest_nodes(self, points: ArrayLike, *, mesh_only: bool = True) -> NDArray[np.intp]:
-        """Nearest graph node to each point (among mesh nodes only, by default).
-        ``ValueError`` if there is no candidate node."""
-        pts = as_points(points)
+        """Nearest graph node to each point (among mesh nodes only, by default; on a
+        sphere graph by great-circle distance). ``ValueError`` if there is no candidate
+        node."""
+        pts = self._metric_points(points)
         tree = self._mesh_node_tree if mesh_only else self._node_tree
         _, idx = tree.query(pts)
         out: NDArray[np.intp] = np.asarray(idx, dtype=np.intp).reshape(-1)
@@ -556,18 +662,21 @@ class RoutingGraph:
         """Cheapest route *from* the mesh node nearest to ``start`` *to* the one nearest to
         ``end`` (``(2,)`` metres each), along arcs in their direction. Dijkstra via
         ``scipy.sparse.csgraph``."""
-        s, t = (int(k) for k in self.nearest_nodes(np.vstack([as_points(start), as_points(end)])))
+        width = self.coords.shape[1]
+        ends = np.vstack([np.asarray(p, dtype=np.float64).reshape(-1, width) for p in (start, end)])
+        s, t = (int(k) for k in self.nearest_nodes(ends))
         dist, pred = scipy.sparse.csgraph.dijkstra(
             self.to_csgraph(), directed=True, indices=s, return_predecessors=True
         )
         cost = float(dist[t])
         if not np.isfinite(cost):
-            return Route(float("inf"), np.zeros(0, dtype=np.intp), np.zeros((0, 2)))
+            width = self.coords.shape[1]
+            return Route(float("inf"), np.zeros(0, dtype=np.intp), np.zeros((0, width)), self)
         path = [t]
         while path[-1] != s:
             path.append(int(pred[path[-1]]))
         nodes = _readonly(np.array(path[::-1], dtype=np.intp))
-        return Route(cost, nodes, _readonly(self.coords[nodes].copy()))
+        return Route(cost, nodes, _readonly(self.coords[nodes].copy()), self)
 
     def costs(self, sources: ArrayLike, targets: ArrayLike) -> NDArray[np.float64]:
         """``(S, T)`` matrix of cheapest costs from the mesh node nearest to each source
@@ -652,6 +761,161 @@ def _long_arcs(
     np.add.at(mean, seg[:-1], piece)
     length = np.hypot(*(p1 - p0).T)
     return pairs, length * mean
+
+
+def _ring_pairs(mesh: Any, rings: int) -> NDArray[np.intp]:
+    """Node pairs ``(i, k)``, ``i < k``, sorted, 2..``rings`` edges apart."""
+    n = mesh.n_nodes
+    edges = np.asarray(mesh.edges, dtype=np.intp)
+    one = scipy.sparse.csr_matrix(
+        (
+            np.ones(2 * len(edges)),
+            (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]]),
+        ),
+        shape=(n, n),
+    )
+    near = (one + scipy.sparse.identity(n, format="csr")).astype(bool).astype(np.int64)
+    reach = near
+    for _ in range(rings - 1):
+        reach = (reach @ near).astype(bool).astype(np.int64)
+    far = (reach - near).tocoo()
+    i, k = far.row[far.data > 0], far.col[far.data > 0]
+    keep = i < k
+    pairs = np.column_stack([i[keep], k[keep]]).astype(np.intp)
+    out: NDArray[np.intp] = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
+    return out
+
+
+def _chord_fraction(
+    a: NDArray[np.float64], b: NDArray[np.float64], d: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Where the ray along ``d`` meets the chord ``a -> b`` (``a``, ``b``, ``d`` coplanar
+    with the origin): the fraction ``u`` with ``a + u (b - a) ∥ d``."""
+    da = np.linalg.norm(np.cross(a, d), axis=1)
+    db = np.linalg.norm(np.cross(b, d), axis=1)
+    out: NDArray[np.float64] = np.clip(da / np.maximum(da + db, 1e-300), 0.0, 1.0)
+    return out
+
+
+def _integrate_arcs(
+    m: int,
+    pairs: NDArray[np.intp],
+    c: NDArray[np.float64],
+    u0: NDArray[np.float64],
+    u1: NDArray[np.float64],
+    seg_of: NDArray[np.intp],
+    crossing: NDArray[np.float64],
+    values: NDArray[np.float64],
+    radius: float,
+) -> NDArray[np.float64]:
+    """``∫ c ds`` along each geodesic ``u0[k] -> u1[k]`` (unit vectors), piecewise linear
+    in arc length between its crossings ``crossing`` (unit vectors) of segment ``seg_of``
+    with values ``values``."""
+    s_end = central_angle(u0, u1)
+    s_cross = central_angle(u0[seg_of], crossing)
+    seg = np.concatenate([np.arange(m), np.arange(m), seg_of])
+    ss = np.concatenate([np.zeros(m), s_end, np.minimum(s_cross, s_end[seg_of])])
+    vv = np.concatenate([c[pairs[:, 0]], c[pairs[:, 1]], values])
+    order = np.lexsort((ss, seg))
+    seg, ss, vv = seg[order], ss[order], vv[order]
+    same = seg[1:] == seg[:-1]
+    piece = np.where(same, np.diff(ss) * 0.5 * (vv[1:] + vv[:-1]), 0.0)
+    total = np.zeros(m)
+    np.add.at(total, seg[:-1], piece)
+    out: NDArray[np.float64] = radius * total
+    return out
+
+
+def _long_arcs_sphere(
+    mesh: Any, c: NDArray[np.float64], rings: int
+) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+    """:func:`_long_arcs` on a sphere mesh (module docstring): a patch tests the domain
+    and finds the crossings in its chart's plane; a closed sphere needs no domain test and
+    finds the crossings with the great-circle planes."""
+    pairs = _ring_pairs(mesh, rings)
+    if not len(pairs):
+        return pairs, np.zeros(0)
+    edges = np.asarray(mesh.edges, dtype=np.intp)
+    nodes = mesh.nodes
+    if mesh.chart is not None:
+        xy = mesh.xy
+        p0, p1 = xy[pairs[:, 0]], xy[pairs[:, 1]]
+        segments = shapely.linestrings(np.stack([p0, p1], axis=1))
+        loops = mesh.boundary_loops
+        rings_xy = [xy[lp] for lp in loops]
+        area = [
+            0.5 * float(np.sum(r[:, 0] * np.roll(r[:, 1], -1) - np.roll(r[:, 0], -1) * r[:, 1]))
+            for r in rings_xy
+        ]
+        outer = [r for r, a in zip(rings_xy, area, strict=True) if a > 0]
+        holes = [r for r, a in zip(rings_xy, area, strict=True) if a <= 0]
+        domain = shapely.buffer(shapely.Polygon(outer[0], holes), mesh.locate_tol)
+        shapely.prepare(domain)
+        inside = shapely.covers(domain, segments)
+        pairs, p0, p1, segments = pairs[inside], p0[inside], p1[inside], segments[inside]
+        q0, q1 = xy[edges[:, 0]], xy[edges[:, 1]]
+        tree = shapely.STRtree(shapely.linestrings(np.stack([q0, q1], axis=1)))
+        si, ei = tree.query(segments, predicate="intersects")
+        si, ei = np.asarray(si, dtype=np.intp), np.asarray(ei, dtype=np.intp)
+        r = p1[si] - p0[si]
+        sv = q1[ei] - q0[ei]
+        qp = q0[ei] - p0[si]
+        den = r[:, 0] * sv[:, 1] - r[:, 1] * sv[:, 0]
+        scale = np.hypot(*r.T) * np.hypot(*sv.T)
+        ok = np.abs(den) > 1e-12 * scale
+        si, ei, r, qp, den = si[ok], ei[ok], r[ok], qp[ok], den[ok]
+        t = np.clip((qp[:, 0] * sv[ok][:, 1] - qp[:, 1] * sv[ok][:, 0]) / den, 0.0, 1.0)
+        crossing = mesh.chart.from_plane(p0[si] + t[:, None] * r)
+    else:
+        u0, u1 = nodes[pairs[:, 0]], nodes[pairs[:, 1]]
+        normal = np.cross(u0, u1)
+        mid = u0 + u1
+        mid = mid / np.linalg.norm(mid, axis=1)[:, None]
+        half = 0.5 * central_angle(u0, u1)
+        emid = nodes[edges[:, 0]] + nodes[edges[:, 1]]
+        emid = emid / np.linalg.norm(emid, axis=1)[:, None]
+        ehalf = float(0.5 * central_angle(nodes[edges[:, 0]], nodes[edges[:, 1]]).max())
+        reach = 2.0 * np.sin(0.5 * (half + ehalf)) + 1e-12
+        tree = cKDTree(emid)
+        cand = tree.query_ball_point(mid, reach)
+        lengths = np.fromiter((len(x) for x in cand), dtype=np.intp, count=len(pairs))
+        si = np.repeat(np.arange(len(pairs), dtype=np.intp), lengths)
+        ei = np.fromiter((e for x in cand for e in x), dtype=np.intp, count=int(lengths.sum()))
+        a, b = nodes[edges[ei, 0]], nodes[edges[ei, 1]]
+        na = np.einsum("ki,ki->k", normal[si], a)
+        nb = np.einsum("ki,ki->k", normal[si], b)
+        opposite = (na * nb <= 0) & (na != nb)
+        si, ei, a, b, na, nb = (
+            si[opposite],
+            ei[opposite],
+            a[opposite],
+            b[opposite],
+            na[opposite],
+            nb[opposite],
+        )
+        uc = na / (na - nb)
+        point = a + uc[:, None] * (b - a)
+        point = point / np.linalg.norm(point, axis=1)[:, None]
+        # on the arc between u0 and u1 (not on the far side of the great circle)
+        on_arc = (np.einsum("ki,ki->k", np.cross(u0[si], point), normal[si]) >= 0) & (
+            np.einsum("ki,ki->k", np.cross(point, u1[si]), normal[si]) >= 0
+        )
+        si, ei, crossing = si[on_arc], ei[on_arc], point[on_arc]
+    a, b = nodes[edges[ei, 0]], nodes[edges[ei, 1]]
+    uc = _chord_fraction(a, b, crossing)
+    val = (1.0 - uc) * c[edges[ei, 0]] + uc * c[edges[ei, 1]]
+    weights = _integrate_arcs(
+        len(pairs),
+        pairs,
+        c,
+        nodes[pairs[:, 0]],
+        nodes[pairs[:, 1]],
+        si,
+        crossing,
+        val,
+        mesh.radius,
+    )
+    return pairs, weights
 
 
 def _check_label(label: str) -> None:

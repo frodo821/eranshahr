@@ -43,3 +43,32 @@ def test_field_map_writes_a_png(tmp_path: Path) -> None:
     fig.savefig(path)
     assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     assert np.isfinite(fig.axes[0].get_xlim()).all()
+
+
+def test_equal_earth_matches_proj() -> None:
+    """The sphere formulas on authalic unit vectors are EPSG:8857 on WGS 84."""
+    pyproj = pytest.importorskip("pyproj")
+    from eranshahr.space.sphere import lonlat_to_unit
+
+    rng = np.random.default_rng(0)
+    ll = np.column_stack([rng.uniform(-180, 180, 500), rng.uniform(-89.9, 89.9, 500)])
+    t = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:8857", always_xy=True)
+    ref = np.column_stack(t.transform(ll[:, 0], ll[:, 1]))
+    assert np.abs(viz.equal_earth(lonlat_to_unit(ll)) - ref).max() < 1e-6
+
+
+def test_a_global_field_is_drawn_in_equal_earth(tmp_path: Path) -> None:
+    from eranshahr.mesh.sphere import icosphere
+
+    mesh = icosphere(2)
+    field = MeshField(mesh, mesh.nodes[:, 2].copy())
+    ax = viz.plot_field(field, colorbar="z")
+    # antimeridian triangles are drawn on both sides: the map spans the whole width
+    half_width = viz.equal_earth(np.array([[-1.0, 0.0, 0.0]]))[0, 0]
+    x0, x1 = ax.get_xlim()
+    assert x0 == pytest.approx(-abs(half_width) * 1e-3, rel=0.05)
+    assert x1 == pytest.approx(abs(half_width) * 1e-3, rel=0.05)
+    fig = ax.get_figure(root=True)
+    assert fig is not None
+    fig.savefig(tmp_path / "globe.png")
+    assert (tmp_path / "globe.png").stat().st_size > 0

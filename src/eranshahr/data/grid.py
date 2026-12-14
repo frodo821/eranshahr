@@ -36,6 +36,18 @@ The weights ``w_ci`` (``∫_{cell c} φ_i`` in projected m²) come from one of t
 
 A projector precomputes the weights once for a (mesh, projection, grid) and applies them
 to every time slice and variable on that grid.
+
+**Sphere meshes** (G1, ``docs/global.md`` §3.2): cells go to the sphere through the
+authalic latitude (:func:`~eranshahr.space.sphere.lonlat_to_unit`), so a cell's area on
+the authalic sphere *is* its ellipsoidal area. ``"exact"``: each cell's ring (edges
+densified, joined by geodesics) is cut exactly against the flat-triangle P1 basis
+(``features.cut``: in the patch's chart, ``projection`` being its
+:class:`~eranshahr.space.chart.ChartProjection`; on a closed sphere across the cube tiles,
+``projection`` unused); the "projected" area of a cell wholly on the mesh is its cut
+weights' sum (the flat triangles' measure, so its true area is conserved exactly), of a
+cell across the boundary the geodesic ring's spherical area.
+``"centres"``: the cell's spherical area at its centre's unit vector, split by
+barycentric coordinates; ``true_over_projected`` is then 1.
 """
 
 from __future__ import annotations
@@ -51,11 +63,18 @@ import scipy.sparse
 import shapely
 from numpy.typing import ArrayLike, NDArray
 
-from eranshahr.features.cut import cut_matrix
+from eranshahr.features.cut import cut_matrix, cut_matrix_charts
 from eranshahr.mesh.assembly import lumped_mass_vector
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
+from eranshahr.space.chart import CubeAtlas
 from eranshahr.space.projection import Projection
+from eranshahr.space.sphere import (
+    R_Q,
+    lonlat_to_unit,
+    spherical_polygon_area,
+    unit_to_lonlat,
+)
 
 __all__ = [
     "AUTO_EXACT_MAX_CELLS",
@@ -326,9 +345,12 @@ class GridProjector:
     ) -> GridProjector:
         """Weights for ``grid`` on ``mesh`` (in ``projection``). ``densify``: points added
         inside each cell edge before projecting (``"exact"`` only; edges of meridians and
-        parallels are curved in most projections)."""
+        parallels are curved in most projections). Sphere meshes: see the module
+        docstring."""
         if method not in ("auto", "exact", "centres"):
             raise ValueError(f"unknown method {method!r}")
+        if mesh.is_sphere:
+            return cls._build_sphere(mesh, projection, grid, method, densify)
         i0, j0, i1, j1 = _mesh_window(mesh, projection, grid)
         gi, gj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1))
         ii, jj = gi.ravel(), gj.ravel()
@@ -364,6 +386,78 @@ class GridProjector:
                 (x * np.roll(y, -1, axis=1) - np.roll(x, -1, axis=1) * y).sum(axis=1)
             )
             tri, bary = mesh.barycentric(projection.forward(centres))
+            on = np.flatnonzero(tri >= 0)
+            rows = mesh.triangles[tri[on]].ravel()
+            cols = np.repeat(on, 3)
+            data = (bary[on] * proj_area[on, None]).ravel()
+            w = scipy.sparse.csr_matrix((data, (rows, cols)), shape=(mesh.n_nodes, len(ii)))
+        used = np.flatnonzero(np.asarray(abs(w).sum(axis=0)).ravel() > 0)
+        w = scipy.sparse.csr_matrix(w[:, used])
+        w.sort_indices()
+        cells = (jj * grid.nx + ii)[used]
+        ratio = true_area[used] / proj_area[used]
+        cells.setflags(write=False)
+        ratio.setflags(write=False)
+        return cls(mesh, grid, chosen, cells, w, ratio)
+
+    @classmethod
+    def _build_sphere(
+        cls,
+        mesh: Mesh,
+        projection: Projection | None,
+        grid: GridSpec,
+        method: ProjectionMethod,
+        densify: int,
+    ) -> GridProjector:
+        if mesh.chart is not None:
+            ll = unit_to_lonlat(mesh.nodes)
+            margin = np.array([grid.dlon, grid.dlat]) + 0.01
+            w, s = ll.min(axis=0) - margin
+            e, n = ll.max(axis=0) + margin
+            i0, j0, i1, j1 = grid.window(
+                (max(w, -180.0), max(s, -90.0), min(e, 360.0), min(n, 90.0))
+            )
+        else:
+            i0, j0, i1, j1 = 0, 0, grid.nx, grid.ny
+        gi, gj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1))
+        ii, jj = gi.ravel(), gj.ravel()
+        chosen: Literal["exact", "centres"]
+        if method == "auto":
+            chosen = "exact" if len(ii) <= AUTO_EXACT_MAX_CELLS else "centres"
+        else:
+            chosen = method
+        lon_e, lat_e = grid.lon_edges(), grid.lat_edges()
+        true_area = cell_areas(grid.south, grid.dlat, grid.ny, grid.dlon)[jj]
+        scale2 = (mesh.radius / R_Q) ** 2
+        if chosen == "exact":
+            rings = _cell_rings(lon_e, lat_e, ii, jj, densify)
+            u = lonlat_to_unit(rings.reshape(-1, 2)).reshape(*rings.shape[:2], 3)
+            sphere_area = mesh.radius**2 * spherical_polygon_area(u)
+            if mesh.chart is not None:
+                if projection is None:
+                    raise ValueError("a sphere patch needs its chart's projection")
+                xy = projection.forward(rings.reshape(-1, 2)).reshape(rings.shape)
+                polys = shapely.polygons(xy)
+                w = cut_matrix(mesh, list(polys)).T.tocsr()
+                inside = shapely.contains_properly(mesh.domain_polygon, polys)
+            else:
+                atlas = CubeAtlas(mesh.radius)
+                charts = [atlas.chart_for(r) for r in u]  # (the edges' home-chart rule)
+                polys = [shapely.Polygon(ch.to_plane(r)) for ch, r in zip(charts, u, strict=True)]
+                w = cut_matrix_charts(mesh, polys, charts, atlas=atlas).T.tocsr()
+                inside = np.ones(len(polys), dtype=bool)
+            # a cell wholly on the mesh is measured by its cut weights (flat triangles
+            # with sigma_T: they differ from the geodesic ring's spherical area by the
+            # mesh's resolution), so its true area is conserved exactly; a cell across
+            # the boundary by its spherical area
+            cut_area = np.asarray(w.sum(axis=0)).ravel()
+            proj_area = np.where(inside, cut_area, sphere_area)
+        else:
+            centres = np.column_stack(
+                [(lon_e[ii] + lon_e[ii + 1]) / 2, (lat_e[jj] + lat_e[jj + 1]) / 2]
+            )
+            proj_area = true_area * scale2
+            tri, bary = mesh.barycentric(lonlat_to_unit(centres))
             on = np.flatnonzero(tri >= 0)
             rows = mesh.triangles[tri[on]].ravel()
             cols = np.repeat(on, 3)
@@ -439,7 +533,7 @@ def _cell_rings(
 def _mesh_window(mesh: Mesh, projection: Projection, grid: GridSpec) -> tuple[int, int, int, int]:
     """Index window of the grid cells that may touch the mesh (one cell of margin)."""
     edges = mesh.edges[mesh.boundary_edges]
-    a, b = mesh.nodes[edges[:, 0]], mesh.nodes[edges[:, 1]]
+    a, b = mesh.xy[edges[:, 0]], mesh.xy[edges[:, 1]]
     t = np.linspace(0.0, 1.0, 9)[:, None, None]
     boundary = (a[None] + (b - a)[None] * t).reshape(-1, 2)
     lonlat = projection.inverse(boundary)

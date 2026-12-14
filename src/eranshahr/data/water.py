@@ -323,7 +323,7 @@ class WaterLayer(DerivedLayer):
         state = self.model.state(levels)
         nodal = state.land if self.quantity == "land" else state.depth
         mesh = self.model.mesh
-        if pts.shape == mesh.nodes.shape and np.array_equal(pts, mesh.nodes):
+        if pts.shape == mesh.sample_points.shape and np.array_equal(pts, mesh.sample_points):
             values = np.array(nodal)
             body = np.asarray(state.body)
         else:
@@ -345,7 +345,7 @@ def _body_at(mesh: Mesh, state: WaterState, pts: NDArray[np.float64]) -> NDArray
     """Per point, the body of the nearest mesh node (``-1`` where that node is dry)."""
     from scipy.spatial import cKDTree
 
-    _, k = cKDTree(np.asarray(mesh.nodes)).query(pts)
+    _, k = cKDTree(np.asarray(mesh.sample_points)).query(pts)
     out: NDArray[np.intp] = np.asarray(state.body, dtype=np.intp)[np.asarray(k, dtype=np.intp)]
     return out
 

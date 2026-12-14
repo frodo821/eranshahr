@@ -56,8 +56,8 @@ Mesopotamia).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -74,6 +74,7 @@ from eranshahr.features.ids import FeatureId, feature_id
 from eranshahr.features.network import NetworkEdge
 from eranshahr.features.river import HydraulicGeometry, RiverLayer
 from eranshahr.features.spline import CatmullRom, Polyline
+from eranshahr.layers.base import Points
 from eranshahr.space.projection import Projection
 
 __all__ = [
@@ -84,6 +85,7 @@ __all__ = [
     "RiverOptions",
     "build_river_network",
     "hydraulic_width",
+    "map_river_data",
 ]
 
 HYDRAULIC_A: Final = 7.2
@@ -466,3 +468,53 @@ def _grwl_points(
     ok = np.isin(widths["lakeFlag"], GRWL_RIVER_FLAGS) & (widths["width_m"] > 0)
     lonlat = np.column_stack([widths["lon"][ok], widths["lat"][ok]])
     return projection.forward(lonlat), np.asarray(widths["width_m"][ok], dtype=np.float64)
+
+
+def map_river_data(data: RiverData, fn: Callable[[Points], Points]) -> RiverData:
+    """``data`` with every coordinate of its river layer (nodes, control points, Catmull-Rom
+    phantoms) and :attr:`RiverData.control_points` mapped by ``fn`` (plane to plane, e.g.
+    from a study area's projection into a sphere patch's chart): the same vertices, edges,
+    ids, profiles and properties, so mesh nodes built on the vertices stay on them."""
+    layer = data.layer
+    net = layer.network
+
+    def curve(c: Any) -> Any:
+        pts = np.asarray(fn(np.asarray(c.control_points, dtype=np.float64)), dtype=np.float64)
+        if isinstance(c, CatmullRom):
+            sp = None if c.start_phantom is None else fn(np.asarray(c.start_phantom))[0]
+            ep = None if c.end_phantom is None else fn(np.asarray(c.end_phantom))[0]
+            return CatmullRom(pts, False, c.alpha, start_phantom=sp, end_phantom=ep)
+        if isinstance(c, Polyline):
+            return Polyline(pts)
+        raise TypeError(f"cannot map a {type(c).__name__} river curve")
+
+    node_ids = sorted(layer.nodes)
+    xy = np.asarray(fn(np.array([layer.nodes[n] for n in node_ids], dtype=np.float64)))
+    nodes = {n: xy[k] for k, n in enumerate(node_ids)}
+    edges = {
+        e: NetworkEdge(curve(edge.curve), edge.start, edge.end) for e, edge in layer.edges.items()
+    }
+    profiles = {e: layer.profile(e) for e in layer.ids}
+
+    def optional(name: str) -> dict[FeatureId, Any] | None:
+        vals = {e: getattr(p, name) for e, p in profiles.items()}
+        if all(v is None for v in vals.values()):
+            return None
+        return {e: v for e, v in vals.items() if v is not None}
+
+    mapped = RiverLayer(
+        nodes,
+        edges,
+        tol=layer.tol,
+        widths={e: p.width for e, p in profiles.items()},
+        discharges=optional("discharge"),
+        properties={e: dict(net.properties(e)) for e in layer.ids},
+        origins={e: net.origin(e) for e in layer.ids},
+        depths=optional("depth"),
+        velocities=optional("velocity"),
+    )
+    control = {
+        e: np.asarray(fn(np.asarray(v, dtype=np.float64)), dtype=np.float64)
+        for e, v in data.control_points.items()
+    }
+    return replace(data, layer=mapped, control_points=MappingProxyType(control))

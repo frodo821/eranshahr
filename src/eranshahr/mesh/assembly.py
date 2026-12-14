@@ -1,6 +1,16 @@
-"""Finite-element matrices for P1 fields, assembled with scikit-fem.
+"""Finite-element matrices for P1 fields, assembled with scikit-fem (plane) or numpy
+(sphere, and on request the plane).
 
 Owner: impl-fields.
+
+Sphere meshes (G1, ``docs/global.md`` §2.3) use the flat ("chord") triangle P1 element
+(Dziuk 1988) with the per-triangle area correction ``σ_T`` (``Mesh.area_correction``)
+multiplied into mass and stiffness, assembled in numpy: mass ``σ_T A/12 [2 1 1; 1 2 1;
+1 1 2]``, stiffness ``σ_T κ̄_T (e_i · e_j) / (4 A)`` (the cotangent formula; ``e_i`` the edge
+opposite vertex ``i``, ``κ̄_T`` the mean of a P1 diffusivity over the triangle, exact for
+P1 ``κ``). Plane meshes keep scikit-fem (the regional results do not change);
+:func:`numpy_mass_matrix` and :func:`numpy_stiffness_matrix` assemble any mesh in numpy
+(equal to scikit-fem's to round-off on a plane mesh).
 
 All matrices are ``scipy.sparse.csr_matrix`` of shape ``(N, N)`` indexed by mesh node,
 symmetric, in SI-style units of the mesh (metres):
@@ -35,6 +45,8 @@ __all__ = [
     "diffusion_step",
     "lumped_mass_vector",
     "mass_matrix",
+    "numpy_mass_matrix",
+    "numpy_stiffness_matrix",
     "stiffness_matrix",
     "to_skfem",
 ]
@@ -42,7 +54,9 @@ __all__ = [
 
 def to_skfem(mesh: Mesh) -> Any:
     """The mesh as ``skfem.MeshTri`` with the same node and triangle order (so DOF ``i``
-    is node ``i`` for the P1 element ``ElementTriP1``)."""
+    is node ``i`` for the P1 element ``ElementTriP1``). Plane meshes only."""
+    if mesh.is_sphere:
+        raise ValueError("scikit-fem's MeshTri is planar: sphere meshes assemble in numpy")
     return skfem.MeshTri(
         np.ascontiguousarray(mesh.nodes.T),
         np.ascontiguousarray(mesh.triangles.T),
@@ -54,20 +68,33 @@ class _Cache:
     """Per-mesh assembled data (weakly keyed: dropped with the mesh)."""
 
     def __init__(self, mesh: Mesh) -> None:
-        self.basis = skfem.Basis(to_skfem(mesh), skfem.ElementTriP1())
+        self.mesh = mesh
+        self._basis: Any = None
         self._mass: scipy.sparse.csr_matrix | None = None
         self._unit_stiffness: scipy.sparse.csr_matrix | None = None
 
     @property
+    def basis(self) -> Any:
+        if self._basis is None:
+            self._basis = skfem.Basis(to_skfem(self.mesh), skfem.ElementTriP1())
+        return self._basis
+
+    @property
     def mass(self) -> scipy.sparse.csr_matrix:
         if self._mass is None:
-            self._mass = _symmetric_csr(_MASS.assemble(self.basis))
+            if self.mesh.is_sphere:
+                self._mass = numpy_mass_matrix(self.mesh)
+            else:
+                self._mass = _symmetric_csr(_MASS.assemble(self.basis))
         return self._mass
 
     @property
     def unit_stiffness(self) -> scipy.sparse.csr_matrix:
         if self._unit_stiffness is None:
-            self._unit_stiffness = _zero_row_sums(_STIFFNESS.assemble(self.basis))
+            if self.mesh.is_sphere:
+                self._unit_stiffness = numpy_stiffness_matrix(self.mesh)
+            else:
+                self._unit_stiffness = _zero_row_sums(_STIFFNESS.assemble(self.basis))
         return self._unit_stiffness
 
 
@@ -120,6 +147,49 @@ def _zero_row_sums(matrix: Any) -> scipy.sparse.csr_matrix:
     return k
 
 
+def _flat_corners(mesh: Mesh) -> NDArray[np.float64]:
+    """``(M, 3, d)`` triangle corners in metres (sphere: ``radius`` times the unit
+    vectors, the chord triangles)."""
+    out: NDArray[np.float64] = mesh.positions[mesh.triangles]
+    return out
+
+
+def _local_pairs(mesh: Mesh) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    tris = mesh.triangles
+    rows = np.repeat(tris, 3, axis=1).ravel()
+    cols = np.tile(tris, (1, 3)).ravel()
+    return rows, cols
+
+
+def numpy_mass_matrix(mesh: Mesh) -> scipy.sparse.csr_matrix:
+    """The consistent P1 mass matrix assembled in numpy, ``σ_T`` included (see the module
+    docstring); symmetric CSR."""
+    area = mesh.chord_areas * mesh.area_correction
+    local = np.array([[2.0, 1.0, 1.0], [1.0, 2.0, 1.0], [1.0, 1.0, 2.0]]) / 12.0
+    data = (area[:, None, None] * local[None]).ravel()
+    rows, cols = _local_pairs(mesh)
+    m = scipy.sparse.csr_matrix((data, (rows, cols)), shape=(mesh.n_nodes, mesh.n_nodes))
+    return _symmetric_csr(m)
+
+
+def numpy_stiffness_matrix(
+    mesh: Mesh, kappa: NDArray[np.float64] | None = None
+) -> scipy.sparse.csr_matrix:
+    """The P1 stiffness matrix ``∫ κ ∇φ_i · ∇φ_j`` assembled in numpy (cotangent formula,
+    ``σ_T`` included); ``kappa``: nodal diffusivity (P1), default 1. Rows sum to zero."""
+    p = _flat_corners(mesh)
+    e = np.roll(p, -1, axis=1) - np.roll(p, 1, axis=1)  # e_i: edge opposite vertex i
+    area = mesh.chord_areas
+    dots = np.einsum("mid,mjd->mij", e, e)
+    scale = mesh.area_correction / (4.0 * area)
+    if kappa is not None:
+        scale = scale * np.asarray(kappa, dtype=np.float64)[mesh.triangles].mean(axis=1)
+    data = (scale[:, None, None] * dots).ravel()
+    rows, cols = _local_pairs(mesh)
+    k = scipy.sparse.csr_matrix((data, (rows, cols)), shape=(mesh.n_nodes, mesh.n_nodes))
+    return _zero_row_sums(k)
+
+
 def lumped_mass_vector(mesh: Mesh) -> NDArray[np.float64]:
     """``∫ φ_i dA`` per node (m²): the sum of ``area / 3`` over the triangles at node
     ``i``. Positive; sums to ``mesh.area``. Matches whole-mesh ``MeshField.integrate``
@@ -146,6 +216,8 @@ def stiffness_matrix(mesh: Mesh, diffusivity: float | MeshField = 1.0) -> scipy.
             raise ValueError("the diffusivity field must live on the same mesh")
         if np.any(diffusivity.values < 0):
             raise ValueError("diffusivity must be non-negative")
+        if mesh.is_sphere:
+            return numpy_stiffness_matrix(mesh, diffusivity.values)
         entry = _cache(mesh)
         kappa = entry.basis.interpolate(diffusivity.values)
         return _zero_row_sums(_WEIGHTED_STIFFNESS.assemble(entry.basis, kappa=kappa))
