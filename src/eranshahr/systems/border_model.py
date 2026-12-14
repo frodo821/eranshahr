@@ -307,6 +307,10 @@ class BorderModelParams(BorderParams):
     capital: ``q = q_0 (1 - K)(1 - exp(-c/λ))`` (要確認)."""
     armies: bool = True
     """Field armies, battles and sieges (§13.4) instead of the per-unit contests."""
+    army_table: bool = False
+    """Diagnostic: record each army's year (unit, condition, trail, siege) in the
+    ``armies`` table (with ``table``; for figures and videos). Off by default: the run is
+    the same either way, only the table is added."""
     march_range: Param = 1.5e6
     """Route cost (m-equivalent) an army covers in a year's campaign: about 20 km a day
     for 75 days (Engels 1978; 要確認)."""
@@ -458,6 +462,16 @@ class _Army:
     condition: float
     dispersed: float = 0.0
     """The share scattered in a rout this year: back by the next campaign."""
+    trail: list[FeatureId] = field(default_factory=list)
+    """The units it entered this year, in order (from where it started the year)."""
+    besieged: FeatureId | None = None
+    """The fortress it besieged this year, if any."""
+
+    def move(self, u: FeatureId) -> None:
+        """Go to ``u`` (and add it to the year's trail)."""
+        self.unit = u
+        if not self.trail or self.trail[-1] != u:
+            self.trail.append(u)
 
 
 @dataclass
@@ -510,6 +524,7 @@ class BorderModel(HistoricalBorders):
             "war_exhaustion": TableSpec(("t", "polity")),
             "cohesion": TableSpec(("t", "polity")),
             "war_beliefs": TableSpec(("t", "war")),
+            "armies": TableSpec(("t", "war", "side")),
         }
     )
 
@@ -1992,10 +2007,12 @@ class BorderModel(HistoricalBorders):
             for s_ in w.sides:
                 army = self._armies.get((w.name, s_))
                 if army is None:
-                    self._armies[(w.name, s_)] = _Army(self._home(ctx, state, s_), 1.0)
+                    army = self._armies[(w.name, s_)] = _Army(self._home(ctx, state, s_), 1.0)
                 else:
                     army.condition = min(1.0, army.condition + recover + army.dispersed)
                     army.dispersed = 0.0
+                army.trail = [army.unit]
+                army.besieged = None
             first = float(ctx.substream("armies", w.name, f"{t:g}").random()) < 0.5
             for x, y in ((a, b), (b, a)) if first else ((b, a), (a, b)):
                 self._march(
@@ -2017,6 +2034,18 @@ class BorderModel(HistoricalBorders):
                     release,
                     causes_all,
                 )
+            if p.army_table and p.table:
+                for s_ in w.sides:
+                    army = self._armies[(w.name, s_)]
+                    ctx.record(
+                        "armies",
+                        war=w.name,
+                        side=str(s_),
+                        unit=str(army.unit),
+                        condition=army.condition,
+                        trail=";".join(str(v) for v in army.trail),
+                        besieged=str(army.besieged) if army.besieged is not None else "",
+                    )
         if not occupy and not release:
             return None
         for u, _, o in occupy:
@@ -2149,9 +2178,9 @@ class BorderModel(HistoricalBorders):
                 if refuge is not None:
                     self._decline(ctx, w, x, y, them, u, refuge, odds(u), causes_all)
                     if refuge != u:
-                        them.unit = refuge
+                        them.move(refuge)
                     if i > 0:
-                        me.unit = u
+                        me.move(u)
                     if not held_by(u, theirs) or u in taken:
                         continue
                     # the unit (or the fortress the army shut itself in) is attacked below
@@ -2167,7 +2196,7 @@ class BorderModel(HistoricalBorders):
                     return
                 last = won is True  # the victor holds the field and may take the unit
             if i > 0:
-                me.unit = u
+                me.move(u)
             if not held_by(u, theirs) or u in taken:
                 if last:
                     return
@@ -2216,6 +2245,7 @@ class BorderModel(HistoricalBorders):
                 f_ = self._army_share[x]
                 self._battle_loss[x] = self._battle_loss.get(x, 0.0) + sl * me.condition * f_
                 me.condition *= 1.0 - sl
+                me.besieged = u
             if fortified or draw >= pi or last:
                 return  # a siege, a check or a battle takes the rest of the year
 
@@ -2315,14 +2345,14 @@ class BorderModel(HistoricalBorders):
         lose.dispersed += ld * lose.condition
         lose.condition *= max(0.0, 1.0 - ll - ld)
         win.condition *= 1.0 - lw
-        win.unit = u
+        win.move(u)
         # the loser falls back to the neighbouring unit its side holds nearest its home
         home = self._home(ctx, state, lp)
         dist = self._unit_cost_matrix(ctx, state)
         lp_side = set(self._members(state, lp, ctx.t))
         own = [v for v in state.units.adjacency().get(u, ()) if held_by(v, lp_side)]
         if own:
-            lose.unit = min(own, key=lambda v: (dist[index[v], index[home]], str(v)))
+            lose.move(min(own, key=lambda v: (dist[index[v], index[home]], str(v))))
         ctx.log.event(
             "battle",
             f"{wp} defeats {lp} at {u} ({w.name}, π={pi:.2f} for {x})",

@@ -1315,3 +1315,24 @@ def test_a_siege_year_costs_the_besieger_disease() -> None:
         return float(sum(r["casualties"] for (t, pol), r in rows if pol == str(W)))
 
     assert casualties() > casualties(siege_loss=0.0)
+
+
+def test_the_armies_table_is_a_diagnostic_only() -> None:
+    war = War("w-e", 1.0, 8.0, (W, E))
+    plain = go([BorderModel(armies_only(wars=(war,)))], state(west=1000.0, east=5000.0), years=8.0)
+    seen = go(
+        [BorderModel(replace(armies_only(wars=(war,)), army_table=True))],
+        state(west=1000.0, east=5000.0),
+        years=8.0,
+    )
+    assert "armies" not in plain.recorder.names
+    for table in ("borders", "polity", "war_exhaustion"):
+        assert seen.recorder.rows(table) == plain.recorder.rows(table)
+    assert [e.summary for e in seen.log.events] == [e.summary for e in plain.log.events]
+    rows = seen.recorder.rows("armies")
+    assert {r["side"] for r in rows} == {str(W), str(E)}
+    for r in rows:
+        trail = r["trail"].split(";")
+        assert trail[-1] == r["unit"]  # the trail ends where the army is
+        assert 0.0 <= r["condition"] <= 1.0
+    assert any(len(r["trail"].split(";")) > 1 for r in rows)  # armies march
