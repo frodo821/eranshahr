@@ -197,7 +197,17 @@ def test_chelsa_global_mean_temperature_is_plausible(paths: DataPaths) -> None:
     cold = load_raster(src.extract(paths, "bio19", WORLD, [0.0, 99.0], aggregate=10)).values[0]
     ok = np.isfinite(p) & np.isfinite(warm) & np.isfinite(cold)
     assert np.all(warm[ok] >= 0)
-    assert np.all(warm[ok] + cold[ok] <= p[ok] * 1.001 + 1.0)  # two quarters of the year
+    # a quarter holds at most the year's rain, except in a few hyper-arid cells where the
+    # CHELSA files disagree (measured: bio18 > bio12 in 0.13% of the 5' cells, median
+    # bio12 20 mm; bio19 in 0.005%); the warmest and coldest quarters may also overlap
+    assert np.mean(warm[ok] > p[ok] * 1.001 + 1.0) < 0.005
+    assert np.mean(cold[ok] > p[ok] * 1.001 + 1.0) < 0.005
+    assert np.mean(warm[ok] + cold[ok] > p[ok] * 1.001 + 1.0) < 0.01
+    beijing, rome = (116.0, 40.0), (12.5, 41.9)
+    as_raster = load_raster(src.extract(paths, "bio18", WORLD, [0.0, 99.0], aggregate=10))
+    cold_r = load_raster(src.extract(paths, "bio19", WORLD, [0.0, 99.0], aggregate=10))
+    assert as_raster.sample([beijing])[0] > 5 * cold_r.sample([beijing])[0]  # summer monsoon
+    assert cold_r.sample([rome])[0] > as_raster.sample([rome])[0]  # winter rains
 
 
 def test_hydrorivers_global(paths: DataPaths) -> None:
