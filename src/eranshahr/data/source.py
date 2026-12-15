@@ -241,6 +241,13 @@ def download(
                         done += len(block)
                         if progress is not None:
                             progress(remote.filename, done, total)
+                if length is not None and total is not None and done < total:
+                    # The server closed the connection early without an error: keep
+                    # the partial file so that the next call resumes it.
+                    raise FetchError(
+                        f"download of {remote.url} ended after {done} of {total} bytes; "
+                        "call fetch again to resume"
+                    )
         except urllib.error.HTTPError as exc:
             if exc.code == 416 and done:  # range not satisfiable: already complete
                 pass

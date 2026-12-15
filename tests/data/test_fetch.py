@@ -17,7 +17,7 @@ from eranshahr.data import (
     available_sources,
     get_source,
 )
-from eranshahr.data.source import IntegrityError, download
+from eranshahr.data.source import FetchError, IntegrityError, download
 from eranshahr.data.sources import Hyde35
 
 PAYLOAD = bytes(range(256)) * 64  # 16 KiB
@@ -27,6 +27,7 @@ class _Server:
     def __init__(self) -> None:
         self.ranges: list[str | None] = []
         self.honour_range = True
+        self.cut: int | None = None  # close after this many body bytes
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -45,7 +46,9 @@ class _Server:
                 body = PAYLOAD[start:]
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(body if outer.cut is None else body[: outer.cut])
+                if outer.cut is not None:
+                    self.close_connection = True
 
             def log_message(self, *args: object) -> None:
                 pass
@@ -99,6 +102,20 @@ def test_download_restarts_when_the_server_ignores_ranges(server: _Server, tmp_p
     server.honour_range = False
     (tmp_path / "file.bin.part").write_bytes(b"garbage")
     download(RemoteFile(server.url, "file.bin", size=len(PAYLOAD)), tmp_path / "file.bin")
+    assert (tmp_path / "file.bin").read_bytes() == PAYLOAD
+
+
+def test_download_keeps_a_short_transfer_as_partial(server: _Server, tmp_path: Path) -> None:
+    # No declared size (CHELSA): a connection closed early must not pass as complete.
+    server.cut = 6000
+    remote = RemoteFile(server.url, "file.bin")
+    with pytest.raises(FetchError, match="6000 of 16384"):
+        download(remote, tmp_path / "file.bin")
+    assert not (tmp_path / "file.bin").exists()
+    assert (tmp_path / "file.bin.part").read_bytes() == PAYLOAD[:6000]
+    server.cut = None
+    download(remote, tmp_path / "file.bin")
+    assert server.ranges[-1] == "bytes=6000-"
     assert (tmp_path / "file.bin").read_bytes() == PAYLOAD
 
 
