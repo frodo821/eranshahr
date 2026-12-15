@@ -65,6 +65,7 @@ from eranshahr.data.sources.base import (
 __all__ = [
     "HYDE_DOI_URL",
     "HYDE_FILES",
+    "HYDE_GLOBAL_CACHE",
     "HYDE_LICENCE",
     "HYDE_VARIANTS",
     "Hyde35",
@@ -77,6 +78,10 @@ __all__ = [
 
 HYDE_DOI_URL: Final = "https://doi.org/10.24416/UU01-F45D44"
 HYDE_VARIANTS: Final = ("base", "lower", "upper")
+HYDE_GLOBAL_CACHE: Final = "hyde35_global"
+"""Cache directory of the global HYDE extracts (a bbox spanning the whole circle of
+longitude, or crossing the antimeridian). ``cache/hyde35`` keeps the regional extracts
+only; the directory is not part of the key."""
 
 HYDE_LICENCE: Final = Licence(
     spdx="CC-BY-4.0",
@@ -256,6 +261,14 @@ class Hyde35(SourceBase):
 
     def __repr__(self) -> str:
         return f"Hyde35(variant={self.variant!r})"
+
+    def cache_name(self, spec: Mapping[str, object]) -> str:
+        """``hyde35_global`` (:data:`HYDE_GLOBAL_CACHE`) for a bbox spanning 360 degrees
+        of longitude or crossing the antimeridian, else ``hyde35``."""
+        bbox = spec["bbox"]
+        assert isinstance(bbox, list)
+        west, east = float(bbox[0]), float(bbox[2])
+        return HYDE_GLOBAL_CACHE if east > 180.0 or east - west >= 360.0 else self.id
 
     def required_files(
         self, paths: DataPaths, variable: str | None = None, times: Sequence[float] | None = None

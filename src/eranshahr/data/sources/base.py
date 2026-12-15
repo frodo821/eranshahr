@@ -124,15 +124,21 @@ class SourceBase:
             "options": dict(options or {}),
         }
 
+    def cache_name(self, spec: Mapping[str, object]) -> str:
+        """The directory under ``cache/`` holding the product of ``spec`` (default: the
+        source id). Not part of the key."""
+        return self.id
+
     def cached(
         self,
         paths: DataPaths,
         spec: Mapping[str, object],
         compute: Callable[[], ExtractResult],
     ) -> Product:
-        """The cached product for ``spec``, computing and writing it if absent."""
+        """The cached product for ``spec`` (in ``cache/<cache_name(spec)>``), computing
+        and writing it if absent."""
         stem = f"{spec['variable']}"
-        cache_dir = paths.cache_dir(self.id)
+        cache_dir = paths.cache_dir(self.cache_name(spec))
         found = read_product(cache_dir, stem, spec)
         if found is not None:
             return found

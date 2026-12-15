@@ -276,6 +276,23 @@ def test_hyde_global_extract_and_manual_download(tmp_path: Path) -> None:
     np.testing.assert_allclose(across.values[0, 0], _wrapped(lon_a) / 100 * 1e-6, rtol=1e-5)
 
 
+def test_hyde_global_extracts_are_cached_apart(tmp_path: Path) -> None:
+    # cache/hyde35 keeps the regional extracts only (docs/global.md §6 G2)
+    paths = DataPaths.under(tmp_path)
+    _hyde_world(paths, "base", "gbc2025_7apr_base")
+    src = Hyde35("base")
+    world = src.extract(paths, "population_density", WORLD, [0.0, 0.0])
+    across = src.extract(paths, "population_density", ACROSS, [0.0, 0.0])
+    regional = src.extract(paths, "population_density", (38.0, 25.0, 62.0, 40.0), [0.0, 0.0])
+    assert world.path.parent == paths.cache / hyde.HYDE_GLOBAL_CACHE
+    assert across.path.parent == paths.cache / hyde.HYDE_GLOBAL_CACHE
+    assert regional.path.parent == paths.cache / "hyde35"
+    assert sorted(p.name for p in (paths.cache / "hyde35").iterdir()) == sorted(
+        [regional.path.name, regional.sidecar.name]
+    )
+    assert world.key == cache_key(world.meta["spec"])  # the directory is not in the key
+
+
 def test_hyde_refuses_a_file_of_another_variant(tmp_path: Path) -> None:
     paths = DataPaths.under(tmp_path)
     _hyde_world(paths, "lower", "gbc2025_7apr_upper")  # the upper file in lower/
