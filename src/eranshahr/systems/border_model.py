@@ -321,6 +321,13 @@ class BorderModelParams(BorderParams):
     secession_rate: Param = 0.2
     """``q_0``: a unit's yearly secession chance in a crisis at ``K = 0`` and far from the
     capital: ``q = q_0 (1 - K)(1 - exp(-c/λ))`` (要確認)."""
+    one_revolt_per_crisis: bool = True
+    """A succession crisis raises one rebellion (§13.18): the units that secede during a
+    crisis join that crisis's rebels (one pretender, Kokkonen & Sundell 2014: a succession
+    conflict is a contest of claimants), and once those rebels are beaten or settled the
+    crisis raises no other. ``False``: each crisis year founds a new rebel polity for
+    every connected group of seceding units (the P6d.2 model: hundreds of one-unit
+    revolts, nearly all crushed within the year, §13.18)."""
     armies: bool = True
     """Field armies, battles and sieges (§13.4) instead of the per-unit contests."""
     army_table: bool = False
@@ -720,6 +727,8 @@ class BorderModel(HistoricalBorders):
     def _reset(self) -> None:
         self._occupations: dict[FeatureId, _Occupation] = {}
         self._settled: set[str] = set()
+        self._pretenders: dict[int, FeatureId] = {}
+        """The rebels of each crisis (by its event id), ``one_revolt_per_crisis``."""
         self._drift: dict[int, NDArray[np.float64]] = {}
         self._costs: dict[
             tuple[int, int, FeatureId, str], tuple[Any, PolityState, NDArray[np.float64]]
@@ -1244,6 +1253,11 @@ class BorderModel(HistoricalBorders):
         strength = self._strengths(ctx)
         ops: list[Any] = []
         for pol, crisis in crises:
+            pretender = self._pretenders.get(crisis.event) if p.one_revolt_per_crisis else None
+            if pretender is not None and (
+                pretender not in state.active or f"civil war {pretender}" in self._settled
+            ):
+                continue  # the crisis's rebels are beaten or settled: no other revolt
             k = self.cohesion(pol)
             own = [
                 u for u in state.units.ids if state.owner[u] == pol and state.controller[u] == pol
@@ -1264,7 +1278,33 @@ class BorderModel(HistoricalBorders):
             if not leaving or len(leaving) == len(own):
                 continue
             total = sum(people.get(u, 0.0) for u in own)
-            for group in _components(leaving, adj):
+            if pretender is not None:  # they join the crisis's rebels
+                ops.append(Transfer(tuple(sorted(leaving, key=str)), pretender, kind="secession"))
+                share = sum(people.get(u, 0.0) for u in leaving) / total if total > 0 else 0.0
+                if pretender in self._rebel_shift:
+                    parent, amount = self._rebel_shift[pretender]
+                    self._rebel_shift[pretender] = (
+                        parent,
+                        amount + strength.get(pol, 0.0) * share,
+                    )
+                ctx.log.event(
+                    "secession",
+                    f"{len(leaving)} units of {pol} join {pretender}",
+                    magnitude=float(len(leaving)),
+                    unit="units",
+                    region=str(pretender),
+                    causes=(
+                        Cause("cohesion", k),
+                        Cause("secession_rate", q0, "per year"),
+                        Cause("population share", share),
+                    ),
+                    caused_by=[crisis.event],
+                )
+                continue
+            groups = (
+                [sorted(leaving, key=str)] if p.one_revolt_per_crisis else _components(leaving, adj)
+            )
+            for group in groups:
                 first = min(group, key=str)
                 key = "".join(ch if ch.isalnum() or ch in "_.-" else "_" for ch in str(first))
                 rid = parse_id(f"polity:{str(pol).split(':', 1)[1]}-rebels-{t:g}-{key}")
@@ -1282,6 +1322,8 @@ class BorderModel(HistoricalBorders):
                 self._weariness[rid] = self._weariness.get(pol, 0.0)
                 war = War(f"civil war {rid}", t, max(crisis.end, t + ctx.dt), (pol, rid))
                 self._civil.append(war)
+                if p.one_revolt_per_crisis:
+                    self._pretenders[crisis.event] = rid
                 ctx.log.event(
                     "secession",
                     f"{len(group)} units of {pol} secede as {rid} (civil war until {war.end:.1f})",
@@ -1302,7 +1344,10 @@ class BorderModel(HistoricalBorders):
             tuple(ops),
             self._source("units secede in a succession crisis"),
             "secession",
-            detail=", ".join(str(op.record.id) for op in ops),
+            detail=", ".join(
+                str(op.record.id) if isinstance(op, FoundPolity) else f"{op.to} (joined)"
+                for op in ops
+            ),
         )
 
     def _capital_cost(

@@ -1225,6 +1225,7 @@ def test_a_parent_with_restless_provinces_fights_a_secession_harder() -> None:
             crisis_years=30.0,
             peace_hazard=0.0,
             reputation_weight=rho,
+            one_revolt_per_crisis=False,  # several rebel polities: restless provinces left
         )
         far = cities(("cap", (5_000.0, 5_000.0), 1000.0))
         recs = {W: PolityRecord(W, PROPS, capital=feature_id("city", "cap"))}
@@ -1679,3 +1680,23 @@ def test_the_will_to_make_peace_counts_the_weariness_of_this_war() -> None:
     go([off], state(west=1e3, east=1e3), years=8.0)
     assert off.war_exhaustion(W, "a") == 0.0
     assert off.exhaustion(W) == pytest.approx(model.exhaustion(W))
+
+
+# -- one revolt per crisis (§13.18) -----------------------------------------------------
+
+
+def test_a_crisis_raises_one_rebellion() -> None:
+    p = NoArmies(crisis_rate=1e3, secession_rate=1e3, crisis_years=3.0)
+    sim = go([_Shaken(p), PolitySystem()], state(), years=6.0)
+    sec = events(sim, "secession")
+    assert sec
+    by_crisis: dict[Any, set[str]] = {}
+    for e in sec:
+        by_crisis.setdefault(e.caused_by[0], set()).add(e.region)
+    assert all(len(r) == 1 for r in by_crisis.values())  # one pretender per crisis
+    # after the rebels are beaten or settled, the crisis raises no other revolt
+    for crisis, (rebel,) in by_crisis.items():
+        peace = [e for e in events(sim, "treaty") if f"civil war {rebel}" in e.summary]
+        if peace:
+            later = [e for e in sec if e.caused_by[0] == crisis and e.t > peace[0].t]
+            assert not later
