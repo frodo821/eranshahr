@@ -1682,6 +1682,27 @@ def test_the_will_to_make_peace_counts_the_weariness_of_this_war() -> None:
     assert off.exhaustion(W) == pytest.approx(model.exhaustion(W))
 
 
+def test_material_exhaustion_has_no_war_year_term_and_the_war_takes_it() -> None:
+    war = War("w-m", 1.0, 5.0, (W, E))
+    p = NoArmies(  # the war years only: the material exhaustion stays 0
+        wars=(war,),
+        peace_hazard=0.0,
+        war_weariness=True,
+        material_exhaustion=True,
+        war_year_weariness=0.01,
+        campaign_attrition=0.0,
+        occupation_weariness=0.0,
+        fiscal_weariness=0.0,
+    )
+    model = BorderModel(p)
+    go([model], state(west=1e3, east=1e3), years=4.0)
+    for side in (W, E):
+        assert model.exhaustion(side) == 0.0
+        assert model.war_exhaustion(side, "w-m") == pytest.approx(1 - np.exp(-0.03))
+    with pytest.raises(ValueError, match="material_exhaustion"):
+        NoArmies(material_exhaustion=True)
+
+
 # -- one revolt per crisis (§13.18) -----------------------------------------------------
 
 

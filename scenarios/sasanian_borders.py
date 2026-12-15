@@ -99,6 +99,7 @@ __all__ = [
     "D_SEED",
     "EXTERNAL_PARAMS",
     "FORTRESSES",
+    "MATERIAL_RECOVERY_YEARS",
     "NO_ARAB_CONQUEST",
     "ONSET_PARAMS",
     "PRE_MODERN_FIELD_SHARE",
@@ -108,6 +109,7 @@ __all__ = [
     "HistoryData",
     "Modelled",
     "ModelledOnset",
+    "ModelledOnsetInformation",
     "ModelledOnsetNoClaims",
     "ModelledOnsetNoFitness",
     "ModelledOnsetNoFood",
@@ -919,16 +921,27 @@ PRE_MODERN_FIELD_SHARE: Final = 0.2
 the other frontiers and the garrisons (Lee 1993, *Information and Frontiers*; Haldon
 1999, *Warfare, State and Society in the Byzantine World*; 要確認)."""
 
+MATERIAL_RECOVERY_YEARS: Final = 7.0
+"""The e-folding time of material exhaustion in peace (``docs/p6-borders.md`` §13.19;
+``docs/war-weariness-survey.md`` §5.2, range 5-10): a state's economy is back on its
+pre-war path in 15-20 years (Organski & Kugler 1977, the phoenix factor; Davis &
+Weinstein 2002, Japan's cities within 15 years), read as an exponential recovery."""
+
 ONSET_PARAMS: Final[Mapping[str, Any]] = {
     "onset": True,
     "onset_history": ROME_PERSIA_BEFORE,
     "field_share": PRE_MODERN_FIELD_SHARE,
     "winter_quarters": True,
     "war_weariness": True,
+    "material_exhaustion": True,
+    "war_year_weariness": 0.0,
+    "recovery_years": MATERIAL_RECOVERY_YEARS,
 }
 """The border model's parameters of :class:`ModelledOnset`: onset with the wars before the
-branch, pre-modern projection (seasonal campaigns, a fifth of the soldiers in the field)
-and the weariness of each war for the will to make peace (§13.17)."""
+branch, pre-modern projection (seasonal campaigns, a fifth of the soldiers in the field),
+the weariness of each war for the will to make peace (§13.17), and exhaustion split into
+the material (no war-year term, recovering in 7 years) and the political (this war's, no
+war-year term: war termination is not duration dependent, Bennett & Stam 1996; §13.19)."""
 
 
 class ModelledOnset(Modelled):
@@ -957,6 +970,15 @@ class ModelledOnset(Modelled):
             entries=(*base.entries, (ROME, rome)),
             gateways=((ROME, type(self).branch), (RASHIDUN, ARAB_CONQUEST.start)),
         )
+
+
+class ModelledOnsetInformation(ModelledOnset):
+    """:class:`ModelledOnset` with the information peace hazard (§13.8, §13.19): a war ends
+    when the two sides' beliefs and costs open a bargaining range."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        **ONSET_PARAMS, peace_hazard_form="information"
+    )
 
 
 def _without(term: str) -> BorderModelParams:

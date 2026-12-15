@@ -272,7 +272,11 @@ class BorderModelParams(BorderParams):
     exhaustion: bool = True
     """War exhaustion (§13.1): weariness, its effect on strength and early peace."""
     war_year_weariness: Param = 0.05
-    """``w_dur``: weariness per year at war (Bennett & Stam 1996: duration)."""
+    """``w_dur``: weariness per year at war, whatever its costs (P6d.2: 0.05, one unit a
+    generation of war). No literature value: war termination is not duration dependent
+    once costs and outcomes are counted (Bennett & Stam 1996; the raw hazard falls,
+    Slantchev 2004). With ``material_exhaustion`` it enters only the weariness of each war
+    (survey range 0-0.01, ``docs/war-weariness-survey.md`` §5.1)."""
     campaign_attrition: Param = 0.1
     """``a``: share of the soldiers lost a year of campaigning against an equal enemy
     (disease, desertion, battle; Landers 2003, 要確認)."""
@@ -287,7 +291,10 @@ class BorderModelParams(BorderParams):
     occupation_weariness: Param = 1.0
     """``w_occ``: weariness per unit of the own people under enemy occupation a year."""
     recovery_years: Param = 10.0
-    """``τ``: e-folding time of weariness in peace (要確認)."""
+    """``τ``: e-folding time of the polity's weariness in peace (P6d.2: 10, 要確認). For
+    material exhaustion 7 (range 5-10): a defeated state's economy is back on its pre-war
+    path in 15-20 years (Organski & Kugler 1977; Davis & Weinstein 2002), read as an
+    exponential recovery (``docs/war-weariness-survey.md`` §3.5, §5.2)."""
     peace_hazard: Param = 1.0
     """``h_peace``: early peace a year at ``X_A = X_B = 1``: ``h = h_peace X_A X_B``."""
     collapse_exhaustion: Param = 0.9
@@ -371,10 +378,19 @@ class BorderModelParams(BorderParams):
     """Weariness of the war (§13.17): a side's willingness to make peace in a war
     (``X`` of the peace hazard) counts the weariness of *this* war only: its years, its
     casualties, the people its enemy occupies, its share of the extra spending (Mueller
-    1973; Bennett & Stam 1996; Goemans 2000: the costs of the war at hand). The polity's
+    1973; Weisiger 2016; Goemans 2000: the costs of the war at hand). The polity's
     weariness from all its wars, decaying in peace, still sets what it can field
     (fitness), its collapse and its cohesion. Off: the polity's weariness in every war
     (the P6d.2 model)."""
+    material_exhaustion: bool = False
+    """Two exhaustions (§13.19; ``docs/war-weariness-survey.md`` §5.3): the polity's
+    weariness is its *material* exhaustion (soldiers, treasury, occupied land and people):
+    its casualties, extra spending and occupation, without a war-year term, recovering in
+    peace with ``recovery_years``; it sets fitness, collapse and cohesion. The
+    *political* weariness is the weariness of each war (needs ``war_weariness``): it
+    alone takes ``w_dur`` and sets the will to make peace, and ends with its war (no
+    carry-over: Levy & Morgan 1986; Garnham 1986; Pickering 2002). Off: ``w_dur`` enters
+    the polity's weariness too (the P6d.2 model)."""
     winter_quarters: bool = False
     """Seasonal campaigns (§13.17): an army that ends a campaign outside its side's own
     land goes back to winter quarters in the nearest unit its side owns, and the next
@@ -516,6 +532,8 @@ class BorderModelParams(BorderParams):
             )
         if not self.drift_min_step > 0:
             raise ValueError("drift_min_step must be > 0")
+        if self.material_exhaustion and not self.war_weariness:
+            raise ValueError("material_exhaustion needs war_weariness (the political weariness)")
         names = [w.name for w in self.wars]
         if len(set(names)) != len(names):
             raise ValueError(f"war names must be unique: {names}")
@@ -1127,7 +1145,7 @@ class BorderModel(HistoricalBorders):
                         / total_people
                     )
                 gain = (
-                    param(p.war_year_weariness)
+                    (0.0 if p.material_exhaustion else param(p.war_year_weariness))
                     + param(p.casualty_weariness) * (casualties / soldiers if soldiers > 0 else 0.0)
                     + param(p.occupation_weariness) * occupied
                 )
@@ -2017,7 +2035,8 @@ class BorderModel(HistoricalBorders):
         by the costs it has paid, both in units of the side's stake (§13.8, §13.11-13):
         ``(c_a, c_b, d_a, d_b)``.
 
-        The year's expected weariness gain ``ΔW`` (the last war year's, else ``w_dur``) is
+        The year's expected weariness gain ``ΔW`` (the last war year's, else the polity's
+        war-year term: ``w_dur``, 0 with ``material_exhaustion``) is
         a cost in years of the side's surplus ``Y`` (``W`` = 1: one year's surplus, §13.6);
         it costs more the less capacity is left (over ``fitness``: exhaustion and crisis);
         the side's stake is worth ``V / r`` (``r``: ``discount_rate``), ``V`` the yearly
@@ -2043,7 +2062,8 @@ class BorderModel(HistoricalBorders):
         costs, raises = [], []
         for k, (s_, members) in enumerate(zip(w.sides, (sa, sb), strict=True)):
             big_v = stakes[k]
-            gain = self._gain.get(s_, param(p.war_year_weariness))
+            first = 0.0 if p.material_exhaustion else param(p.war_year_weariness)
+            gain = self._gain.get(s_, first)
             y = sum(surplus.get(m, 0.0) for m in members)
             if not y > 0:
                 y = big_v

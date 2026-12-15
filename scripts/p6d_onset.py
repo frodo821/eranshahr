@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
+import re
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -37,6 +39,7 @@ from eranshahr.data import DataPaths  # noqa: E402
 from scenarios.sasanian import Members, build, places  # noqa: E402
 from scenarios.sasanian_borders import (  # noqa: E402
     ModelledOnset,
+    ModelledOnsetInformation,
     ModelledOnsetNoClaims,
     ModelledOnsetNoFitness,
     ModelledOnsetNoFood,
@@ -65,6 +68,7 @@ SCENARIOS = (
     ModelledOnsetNoFood,
     ModelledOnsetNoSteppe,
     ModelledOnsetNoFitness,
+    ModelledOnsetInformation,
 )
 HISTORY = {  # survey §7.2 (Dodgeon & Lieu 1991; Greatrex & Lieu 2002; counts 要確認)
     "rp_wars": "~9 (5-15)",
@@ -113,6 +117,44 @@ def crises(evs: Sequence[Any]) -> dict[str, list[tuple[float, float]]]:
     return out
 
 
+CRISIS_PENALTY = 0.5  # BorderModelParams.crisis_penalty (the default of every scenario here)
+PRODUCT = re.compile(r"X=([\d.]+), ([\d.]+); war score ([+-][\d.]+)")
+INFORMATION = re.compile(
+    r"beliefs ([\d.]+), ([\d.]+); costs ([\d.e+-]+), ([\d.e+-]+); paid ([\d.]+), ([\d.]+)"
+)
+DRIVERS = ("collapse", "weariness", "score", "crisis", "information", "costs", "end")
+
+
+def driver(ev: Any) -> str:
+    """What made a treaty (§13.19): ``collapse`` (a side's material exhaustion), the war's
+    end (``end``), or for an early peace the largest term of the willingness ``u`` summed
+    over both sides as ``-ln(1 - .)`` (``weariness``: this war's ``X``; ``score``: the
+    loser's ``|s|``; ``crisis``), or with beliefs whether they agree without the costs
+    (``information``: ``E_a - E_b + d_a + d_b <= 0``) or the costs open the range
+    (``costs``)."""
+    summary = str(ev.summary)
+    if "collapse before" in summary:
+        return "collapse"
+    cause = next((c for c in ev.causes if c.name == "early peace" and c.detail), None)
+    if cause is None:
+        return "end"
+    detail = str(cause.detail)
+    m = INFORMATION.search(detail)
+    if m:
+        ea, eb, _, _, da, db = (float(v) for v in m.groups())
+        return "information" if ea - eb + da + db <= 0 else "costs"
+    m = PRODUCT.search(detail)
+    if not m:
+        return "end"
+    xa, xb, sc = (float(v) for v in m.groups())
+    terms = {
+        "weariness": -math.log(max(1e-12, 1 - xa)) - math.log(max(1e-12, 1 - xb)),
+        "score": -math.log(max(1e-12, 1 - min(abs(sc), 0.999999))),
+        "crisis": detail.count("crisis in ") * -math.log(1 - CRISIS_PENALTY),
+    }
+    return max(terms, key=lambda k: terms[k])
+
+
 def in_crisis(c: Mapping[str, list[tuple[float, float]]], p: str, t: float) -> bool:
     return any(a - 1e-9 <= t < b - 1e-9 for a, b in c.get(p, ()))
 
@@ -136,6 +178,13 @@ def member(
     rp_in = [w for w in rp if LO <= w[2] < HI]
     years = {y for _, _, a, b, _ in rp for y in range(int(a), int(b)) if LO <= y < HI}
     gaps = [b[2] - a[3] for a, b in itertools.pairwise(rp) if LO <= b[2] < HI]
+    rp_names = {w[0] for w in rp_in}
+    ended = [
+        driver(ev)
+        for ev in evs
+        if ev.kind == "treaty"
+        and str(ev.summary).split("peace ending ", 1)[1].split(": ", 1)[0] in rp_names
+    ]
     onsets = [w for w in ws if w[4] and w[2] >= LO]
     per: dict[str, int] = {}
     for w in onsets:
@@ -163,6 +212,8 @@ def member(
         "rp_war_years": len(years),
         "rp_onsets": sum(1 for w in rp_in if w[4]),
         "peace": gaps,
+        "lengths": [b - a for _, _, a, b, _ in rp_in],
+        "drivers": ended,
         "onsets": len(onsets),
         "onsets_per_polity_century": 2.0 * len(onsets) / centuries if centuries else 0.0,
         "sas_onsets_per_century": per.get(SAS, 0) / ((T1 - LO) / 100.0),
@@ -219,6 +270,12 @@ def main(argv: list[str] | None = None) -> int:
             stamp(f"{name} seed {seed}: {seconds:.0f} s")
 
         if args.analyse_only:
+            if not directory.exists():  # runs of earlier code: the scenario's only ensemble
+                found = sorted(p for p in directory.parent.glob("*") if p.is_dir())
+                if len(found) != 1:
+                    stamp(f"{cls.__name__}: no single stored ensemble, skipped")
+                    continue
+                directory = found[0]
             ens = Ensemble.open(directory)
         else:
             ens = run_ensemble(
@@ -249,6 +306,16 @@ def main(argv: list[str] | None = None) -> int:
             else (float("nan"),) * 3
         )
         out["peace_n"] = len(peace)
+        lengths = [x for r in rs for x in r["lengths"]]
+        out["length"] = (
+            tuple(float(x) for x in np.quantile(lengths, [0.5, 0.25, 0.75]))
+            if lengths
+            else (float("nan"),) * 3
+        )
+        drivers = [d for r in rs for d in r["drivers"]]
+        out["drivers_n"] = len(drivers)
+        for d in DRIVERS:
+            out[f"by_{d}"] = drivers.count(d) / len(drivers) if drivers else float("nan")
         for y in YEARS:
             out[f"sas_alive_{y:.0f}"] = float(np.mean([r["sas_alive"][y] for r in rs]))
             out[f"sas_iou_{y:.0f}"] = q([r["sas_iou"][y] for r in rs])
@@ -260,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     keys = (
         ("rp_wars", "R-P wars 300-630", 1),
         ("rp_war_years", "R-P war-years", 0),
+        ("length", "R-P war length (yr)", 1),
         ("peace", "R-P peace (yr)", 1),
         ("onsets_per_polity_century", "onsets/polity/century", 2),
         ("sas_onsets_per_century", "Sasanian onsets/century", 1),
@@ -271,19 +339,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{name}")
         for k, label, d in keys:
             print(f"  {label:26s} {fmt(s[k], d)}")
+        ends = ", ".join(f"{d} {s[f'by_{d}']:.2f}" for d in DRIVERS if s[f"by_{d}"] > 0)
+        print(f"  {'R-P peaces (n ' + str(s['drivers_n']) + ')':26s} {ends}")
         alive = ", ".join(f"{y:.0f}: {s[f'sas_alive_{y:.0f}']:.2f}" for y in YEARS)
         print(f"  {'Sasanians alive':26s} {alive}")
     base = table[SCENARIOS[0].__name__]
     print("\nthe ablation moving each check's median most (vs ModelledOnset)")
     for k, label, d in keys:
-        deltas = {n: s[k][0] - base[k][0] for n, s in table.items() if n != SCENARIOS[0].__name__}
+        deltas = {
+            n: s[k][0] - base[k][0] for n, s in table.items() if n.startswith("ModelledOnsetNo")
+        }
         finite = {n: v for n, v in deltas.items() if np.isfinite(v)}
         if finite:
             n = max(finite, key=lambda x: abs(finite[x]))
             print(f"  {label:26s} {n.removeprefix('ModelledOnset')}: {finite[n]:+.{d}f}")
     runs.mkdir(parents=True, exist_ok=True)
-    (runs / "summary.json").write_text(json.dumps(table, indent=1, default=str))
-    stamp(f"summary in {runs / 'summary.json'}")
+    name = "summary.json" if not args.analyse_only else "summary-reanalysis.json"
+    (runs / name).write_text(json.dumps(table, indent=1, default=str))
+    stamp(f"summary in {runs / name}")
     return 0
 
 
