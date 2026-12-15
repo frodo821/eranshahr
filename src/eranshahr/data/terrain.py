@@ -11,10 +11,12 @@ keeps the distribution of the terrain inside a node instead:
 
    - ``flat[s]``: the fraction of the block's area whose slope is below
      ``SLOPE_THRESHOLDS[s]`` (0.05 and 0.15 m/m);
-   - ``flat_land[s]``: the fraction whose slope is below it **and** whose elevation is at
-     least 0 m (ETOPO's land; depressions below sea level such as the Caspian lowland
-     count as sea here, so combine with the land layer where that matters);
-   - ``above_sea``: the fraction at or above 0 m;
+   - ``flat_land[s]``: the fraction whose slope is below it **and** which is land: at or
+     above 0 m, or (with ``land``, a Natural Earth land extract) below 0 m but inside the
+     land polygons, so depressions such as the Caspian lowland, the Dead Sea shore or the
+     Qattara count as land while the Caspian itself (water in Natural Earth) does not.
+     Without ``land`` the test is the elevation alone (the G2 behaviour and cache key);
+   - ``above_sea``: the land fraction by the same test;
    - ``elevation[q]``: the elevation quantiles ``QUANTILES`` of the block's cells
      (unweighted: the cells of a 10' block have the same area to 0.3 %).
 
@@ -46,10 +48,11 @@ from numpy.typing import NDArray
 
 from eranshahr.data.cache import Product
 from eranshahr.data.grid import GridProjector, GridSpec, cell_areas, check_bbox
+from eranshahr.data.landmask import rasterize_land
 from eranshahr.data.layers import HistoricalLayer
 from eranshahr.data.paths import DataPaths
 from eranshahr.data.sources import base
-from eranshahr.data.sources.base import ExtractResult
+from eranshahr.data.sources.base import ExtractResult, load_vector
 from eranshahr.data.sources.etopo import Etopo2022
 from eranshahr.space.sphere import R_Q
 
@@ -116,16 +119,25 @@ def subgrid_terrain(
     *,
     block: int = 10,
     source: Etopo2022 | None = None,
+    land: Product | None = None,
 ) -> Product:
     """The cached block statistics over ``bbox`` (module docstring), computed from the
-    60" ETOPO file (``FileNotFoundError`` naming it if absent and not cached)."""
+    60" ETOPO file (``FileNotFoundError`` naming it if absent and not cached). ``land``:
+    a Natural Earth ``land`` extract covering ``bbox``; cells below 0 m inside it count as
+    land (its key enters the cache key only when given)."""
     src = source or Etopo2022("60s")
     if not src.global_file:
         raise ValueError("subgrid_terrain reads the 60s ETOPO file (Etopo2022('60s'))")
     if block < 2:
         raise ValueError(f"block must be at least 2 cells, got {block}")
     bbox = check_bbox(bbox)
-    options = {"block": block, "slopes": list(SLOPE_THRESHOLDS), "quantiles": list(QUANTILES)}
+    options: dict[str, object] = {
+        "block": block,
+        "slopes": list(SLOPE_THRESHOLDS),
+        "quantiles": list(QUANTILES),
+    }
+    if land is not None:
+        options["land"] = land.key
     spec = src.spec("subgrid_terrain", bbox, None, options)
 
     def compute() -> ExtractResult:
@@ -135,7 +147,8 @@ def subgrid_terrain(
                 f"{src.id}: missing {path.name}; download it with "
                 f"get_source('etopo') as Etopo2022('60s').fetch(paths)"
             )
-        stats = _block_statistics(path, bbox, block)
+        geoms = None if land is None else list(load_vector(land).geometries)
+        stats = _block_statistics(path, bbox, block, geoms)
         g = stats.grid
         arrays: dict[str, NDArray[Any]] = {
             "flat": stats.flat,
@@ -161,6 +174,8 @@ def subgrid_terrain(
             f"block, area fractions with slope < {list(SLOPE_THRESHOLDS)} (all, and at or "
             f"above 0 m), fraction at or above 0 m, elevation quantiles {list(QUANTILES)}"
         )
+        if land is not None:
+            prov += f"; cells below 0 m inside the land of {land.provenance} count as land"
         return ExtractResult(arrays, prov, (path,), attrs)
 
     return src.cached(paths, spec, compute)
@@ -189,9 +204,12 @@ def load_subgrid_terrain(product: Product) -> SubgridTerrain:
     )
 
 
-def _block_statistics(path: Any, bbox: Sequence[float], block: int) -> SubgridTerrain:
+def _block_statistics(
+    path: Any, bbox: Sequence[float], block: int, land: Sequence[Any] | None = None
+) -> SubgridTerrain:
     """Read the file in strips of block rows (plus one halo row on each side, from the
-    grid) and reduce each strip to block statistics."""
+    grid) and reduce each strip to block statistics; ``land``: lon/lat polygons whose
+    cells below 0 m count as land."""
     with rasterio.open(path) as ds:
         grid, north_up = base._grid_of(ds)
         full, pieces = grid.windows(bbox, align=block)
@@ -215,7 +233,14 @@ def _block_statistics(path: Any, bbox: Sequence[float], block: int) -> SubgridTe
             slope = _slope(z, lat, full, periodic)
             z, slope = z[r0 - h0 : r1 - h0], slope[r0 - h0 : r1 - h0]
             area = cell_areas(grid.south + r0 * grid.dlat, grid.dlat, r1 - r0, grid.dlon)
-            out = _reduce(z, slope, area, block)
+            inland = (
+                None
+                if land is None
+                else rasterize_land(
+                    land, full.west, grid.south + r0 * grid.dlat, grid.dlon, full.nx, r1 - r0
+                )
+            )
+            out = _reduce(z, slope, area, block, inland)
             flat[:, b0:b1], flat_land[:, b0:b1], above[b0:b1], elev[:, b0:b1] = out
     blocks = GridSpec(full.west, full.south, full.dlon * block, full.dlat * block, nxb, nyb)
     return SubgridTerrain(blocks, SLOPE_THRESHOLDS, QUANTILES, flat, flat_land, above, elev)
@@ -237,7 +262,11 @@ def _slope(
 
 
 def _reduce(
-    z: NDArray[np.float64], slope: NDArray[np.float64], area: NDArray[np.float64], f: int
+    z: NDArray[np.float64],
+    slope: NDArray[np.float64],
+    area: NDArray[np.float64],
+    f: int,
+    inland: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
     rows, cols = z.shape[0] // f, z.shape[1] // f
     z = z[: rows * f, : cols * f]
@@ -252,6 +281,8 @@ def _reduce(
     wsum = total(np.ones_like(z))
     with np.errstate(invalid="ignore", divide="ignore"):
         land = valid & (z >= 0.0)
+        if inland is not None:
+            land |= valid & inland[: rows * f, : cols * f]
         flat = np.stack([total(valid & (slope < t)) / wsum for t in SLOPE_THRESHOLDS])
         flat_land = np.stack([total(land & (slope < t)) / wsum for t in SLOPE_THRESHOLDS])
         above = total(land) / wsum

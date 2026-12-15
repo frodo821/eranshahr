@@ -98,6 +98,7 @@ def test_global_products_build_from_the_cache_alone(tmp_path: Path) -> None:
         "coastline",
         "land",
         "lakes",
+        "land_fraction",
         "cities",
     }
     temp = load_raster(built.products["temperature"])

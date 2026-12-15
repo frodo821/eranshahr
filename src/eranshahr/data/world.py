@@ -7,7 +7,8 @@ global runs need, over the whole globe ``(-180, -90, 180, 90)``:
 name                                product
 ==================================  =========================================================
 ``elevation``                       ETOPO 2022 60" surface, block mean x5 (5' cells)
-``subgrid_terrain``                 :func:`~eranshahr.data.terrain.subgrid_terrain` (10')
+``subgrid_terrain``                 :func:`~eranshahr.data.terrain.subgrid_terrain` (10'; cells
+                                    below 0 m inside the Natural Earth land count as land, G3)
 ``temperature``                     CHELSA-TraCE21k bio01, block mean x10 (5'), the period
 ``precipitation``                   CHELSA-TraCE21k bio12, idem
 ``precipitation_warmest_quarter``   CHELSA-TraCE21k bio18, idem
@@ -19,6 +20,8 @@ name                                product
 ``irrigated_fraction``              HYDE 3.5 base total irrigated
 ``rivers``                          HydroRIVERS v1.0, the nine regions, upstream area >= 1000 km²
 ``coastline``, ``land``, ``lakes``  Natural Earth 10m (lakes without reservoirs)
+``land_fraction``                   :func:`~eranshahr.data.landmask.land_fraction_raster` of the
+                                    Natural Earth land (5' cells from a 1' mask, G3)
 ``cities``                          Reba et al. 2016 ``city_seeds`` for the period (Chandler
                                     and Modelski; NC-SA: local use only, never redistribute)
 ==================================  =========================================================
@@ -40,6 +43,7 @@ from types import MappingProxyType
 from typing import Final, Literal
 
 from eranshahr.data.cache import Product
+from eranshahr.data.landmask import land_fraction_raster
 from eranshahr.data.paths import DataPaths
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
 from eranshahr.data.sources.etopo import Etopo2022
@@ -173,10 +177,12 @@ def build_global_products(
         "elevation",
         partial(etopo.extract, paths, "elevation", world, aggregate=config.etopo_aggregate),
     )
-    get(
-        "subgrid_terrain",
-        partial(subgrid_terrain, paths, world, block=config.terrain_block, source=etopo),
-    )
+
+    def terrain() -> Product:
+        land = ne.extract(paths, "land", world)
+        return subgrid_terrain(paths, world, block=config.terrain_block, source=etopo, land=land)
+
+    get("subgrid_terrain", terrain)
     for name, var in config.chelsa_layers:
         get(
             name,
@@ -188,6 +194,7 @@ def build_global_products(
     get("rivers", partial(rivers.extract, paths, "reaches", world, min_upland_km2=minimum))
     for layer in config.vectors:
         get(layer, partial(ne.extract, paths, layer, world))
+    get("land_fraction", partial(land_fraction_raster, paths, world, source=ne))
     get(
         "cities",
         partial(

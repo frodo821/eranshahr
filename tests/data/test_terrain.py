@@ -129,3 +129,64 @@ def test_layers_on_a_sphere_mesh(tmp_path: Path) -> None:
     assert layers["elevation_quantile[0.5]"].unit == "m"
     assert layers[ABOVE_SEA].licences[0].spdx == "CC0-1.0"
     assert not math.isnan(q90.sum())
+
+
+def test_land_below_sea_level_counts_as_land(tmp_path: Path) -> None:
+    # G3: the south of the synthetic globe is below 0 m; inside the land polygons it is
+    # land (a depression such as the Caspian lowland), outside it stays sea
+    import shapely
+
+    from eranshahr.data.sources import NaturalEarth
+    from eranshahr.data.synthetic import write_naturalearth
+
+    paths = DataPaths.under(tmp_path)
+    _write(paths)
+    boxes = [shapely.box(-30, -40, 30, -10), shapely.box(170, -30, 180, -10)]
+    boxes.append(shapely.box(-180, -30, -170, -10))  # the same land across 180
+    write_naturalearth(paths, coastline=[], land=boxes)
+    land = NaturalEarth().extract(paths, "land", (-180.0, -90.0, 180.0, 90.0))
+    plain = subgrid_terrain(paths, block=4)
+    with_land = subgrid_terrain(paths, block=4, land=land)
+    assert with_land.key != plain.key
+    assert subgrid_terrain(paths, block=4).key == plain.key  # unchanged without land
+    t = load_subgrid_terrain(with_land)
+    lon = t.grid.west + t.grid.dlon * (np.arange(t.grid.nx) + 0.5)
+    lat = t.grid.south + t.grid.dlat * (np.arange(t.grid.ny) + 0.5)
+    glon, glat = np.meshgrid(lon, lat)
+    inside = (np.abs(glon) < 29) & (glat > -39) & (glat < -11)
+    outside = (np.abs(glon) > 31) & (np.abs(glon) < 169) & (glat < -2)
+    assert np.all(t.above_sea[inside] == 1.0)
+    assert np.all(t.flat_land[0][inside] == 1.0)  # gentle slope, now land
+    assert np.all(t.above_sea[outside] == 0.0)
+    np.testing.assert_array_equal(t.above_sea[glat > 2], 1.0)
+    across = load_subgrid_terrain(
+        subgrid_terrain(paths, (160.0, -40.0, 200.0, 0.0), block=4, land=land)
+    )
+    alon = across.grid.west + across.grid.dlon * (np.arange(across.grid.nx) + 0.5)
+    alat = across.grid.south + across.grid.dlat * (np.arange(across.grid.ny) + 0.5)
+    glon, glat = np.meshgrid(alon, alat)
+    in_box = (glon > 171) & (glon < 189) & (glat > -29) & (glat < -11)
+    assert np.all(across.above_sea[in_box] == 1.0)
+    assert np.all(across.above_sea[(glon < 169) & (glat < -2)] == 0.0)
+
+
+def test_land_fraction_raster(tmp_path: Path) -> None:
+    import shapely
+
+    from eranshahr.data.landmask import land_fraction_raster
+    from eranshahr.data.sources.base import load_raster
+    from eranshahr.data.synthetic import write_naturalearth
+
+    paths = DataPaths.under(tmp_path)
+    write_naturalearth(paths, coastline=[], land=[shapely.box(10.0, 0.0, 20.04, 10.0)])
+    product = land_fraction_raster(paths, res_arcmin=6.0, block=5)  # 0.5 deg cells
+    r = load_raster(product)
+    assert (r.grid.nx, r.grid.ny) == (720, 360)
+    lon = -180.0 + 0.5 * (np.arange(720) + 0.5)
+    lat = -90.0 + 0.5 * (np.arange(360) + 0.5)
+    row = r.values[0][np.searchsorted(lat, 5.0)]
+    assert row[np.searchsorted(lon, 15.0)] == 1.0
+    assert row[np.searchsorted(lon, 25.0)] == 0.0
+    assert row[np.searchsorted(lon, 20.25)] == 0.0  # 0.04 deg: no fine-cell centre
+    assert r.values[0].sum() * 0.25 == pytest.approx(10 * 10, rel=0.02)
+    assert land_fraction_raster(paths, res_arcmin=6.0, block=5).path == product.path
