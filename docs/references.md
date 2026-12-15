@@ -211,6 +211,9 @@
 - Bennett, D. S., & Stam, A. C., III (1996). The duration of interstate wars, 1816–1985. *American Political Science Review*,
   90(2), 239–257. https://doi.org/10.2307/2082882
   — 引用箇所: `docs/p6-borders.md` §13.1（:1020, 1062）, §13.8（:1477）; `src/eranshahr/systems/border_model.py:260`.
+- Bennett, D. S., & Stam, A. C. (1998). The declining advantages of democracy: a combined model of war outcomes and duration.
+  *Journal of Conflict Resolution*, 42(3), 344–366. https://doi.org/10.1177/0022002798042003007
+  — 引用箇所: `docs/war-weariness-survey.md`.
 - Blainey, G. (1973). *The Causes of War*. Macmillan. https://doi.org/10.1007/978-1-349-01690-7
   — リポジトリで要確認とされている（楽観の偏り）。 — 引用箇所: `docs/p6-borders.md:1491`; `border_model.py:341–342`.
 - Bodart, G. (1916). *Losses of Life in Modern Wars: Austria-Hungary; France*. Clarendon Press (Carnegie Endowment).
@@ -225,6 +228,8 @@
 - **要確認** Delbrück, H.（年・巻なし）. *Geschichte der Kriegskunst im Rahmen der politischen Geschichte*（英訳 *History of the Art of
   War within the Framework of Political History*, trans. W. J. Renfroe, Greenwood / University of Nebraska Press, 1975–1985）.
   https://openlibrary.org/works/OL1104599W — 敗走で散った兵の帰還。 — 引用箇所: `docs/p6-borders.md:1445`; `border_model.py:327`.
+- Davis, D. R., & Weinstein, D. E. (2002). Bones, bombs, and break points: the geography of economic activity. *American Economic
+  Review*, 92(5), 1269–1289. https://doi.org/10.1257/000282802762024502 — 引用箇所: `docs/war-weariness-survey.md`.
 - Engels, D. W. (1978). *Alexander the Great and the Logistics of the Macedonian Army*. University of California Press.
   https://doi.org/10.1525/9780520352162 — 引用箇所: `docs/p6-borders.md:1136, 1146`; `border_model.py:317`.
 - Fearon, J. D. (1994). Domestic political audiences and the escalation of international disputes. *American Political Science
@@ -234,8 +239,16 @@
   — 引用箇所: `docs/p6-borders.md` §13.2（:1076）, §13.12（:1341, 1380）, §13.13（:1397）; `border_model.py:192, 350, 1510`.
 - Filson, D., & Werner, S. (2002). A bargaining model of war and peace: anticipating the onset, duration, and outcome of war.
   *American Journal of Political Science*, 46(4), 819–837. https://doi.org/10.2307/3088436 — 引用箇所: `docs/p6-borders.md:1486`.
+- Fortna, V. P. (2003). Scraps of paper? Agreements and the durability of peace. *International Organization*, 57(2), 337–372.
+  https://doi.org/10.1017/S0020818303572046 — 引用箇所: `docs/war-weariness-survey.md`.
 - Fortna, V. P. (2004). *Peace Time: Cease-Fire Agreements and the Durability of Peace*. Princeton University Press.
   https://doi.org/10.1515/9780691187952 — 引用箇所: `docs/p6-borders.md:1480`; `border_model.py:374, 384, 387`.
+- Garnham, D. (1986). War-proneness, war-weariness, and regime type: 1816–1980. *Journal of Peace Research*, 23(3), 279–289.
+  https://doi.org/10.1177/002234338602300306 — 引用箇所: `docs/war-weariness-survey.md`.
+- Gartner, S. S., & Segura, G. M. (1998). War, casualties, and public opinion. *Journal of Conflict Resolution*, 42(3), 278–300.
+  https://doi.org/10.1177/0022002798042003004 — 引用箇所: `docs/war-weariness-survey.md`.
+- Goemans, H. E. (2000). Fighting for survival: the fate of leaders and the duration of war. *Journal of Conflict Resolution*,
+  44(5), 555–579. https://doi.org/10.1177/0022002700044005001 — 引用箇所: `docs/war-weariness-survey.md`.
 - Goemans, H. E. (2000). *War and Punishment: The Causes of War Termination and the First World War*. Princeton University
   Press. https://doi.org/10.1515/9781400823956
   — 引用箇所: `docs/p6-borders.md:1021, 1060, 1342–1344`; `border_model.py:196, 356–358`.
@@ -257,8 +270,16 @@
   Press. https://doi.org/10.1093/acprof:oso/9780199279579.001.0001
   — リポジトリで要確認とされている（ch. 13、損耗と攻囲の病の率）。
   — 引用箇所: `docs/p6-borders.md:1021, 1049, 1446`; `border_model.py:263, 336`.
+- Levy, J. S., & Morgan, T. C. (1986). The war-weariness hypothesis: an empirical test. *American Journal of Political Science*,
+  30(1), 26–49. https://doi.org/10.2307/2111293 — `docs/p6-borders.md` §13.17 は要確認とする。 — 引用箇所: `docs/war-weariness-survey.md`.
+- Mueller, J. E. (1971). Trends in popular support for the wars in Korea and Vietnam. *American Political Science Review*, 65(2),
+  358–375. https://doi.org/10.2307/1954454 — 引用箇所: `docs/war-weariness-survey.md`.
 - Mueller, J. E. (1973). *War, Presidents and Public Opinion*. Wiley. https://openlibrary.org/works/OL3455278W
   — 引用箇所: `docs/p6-borders.md:1019, 1059`; `border_model.py:265`.
+- Organski, A. F. K., & Kugler, J. (1977). The costs of major wars: the phoenix factor. *American Political Science Review*,
+  71(4), 1347–1366. https://doi.org/10.2307/1961484 — 引用箇所: `docs/war-weariness-survey.md`.
+- Pickering, J. (2002). War-weariness and cumulative effects: victors, vanquished, and subsequent interstate intervention.
+  *Journal of Peace Research*, 39(3), 313–337. https://doi.org/10.1177/0022343302039003004 — 引用箇所: `docs/war-weariness-survey.md`.
 - Powell, R. (2004). Bargaining and learning while fighting. *American Journal of Political Science*, 48(2), 344–361.
   https://doi.org/10.1111/j.0092-5853.2004.00074.x — 引用箇所: `docs/p6-borders.md:1341`; `border_model.py:192, 350–351`.
 - Powell, R. (2006). War as a commitment problem. *International Organization*, 60(1), 169–203.
@@ -284,6 +305,8 @@
   — 引用箇所: `docs/p6-borders.md:1104`.
 - van Creveld, M. (1977). *Supplying War: Logistics from Wallenstein to Patton*. Cambridge University Press.
   https://doi.org/10.1017/9780511816215 （DOI は 2004 年の第 2 版） — 引用箇所: `docs/p6-borders.md:1136`.
+- Vuchinich, S., & Teachman, J. (1993). Influences on the duration of wars, strikes, riots, and family arguments. *Journal of
+  Conflict Resolution*, 37(3), 544–568. https://doi.org/10.1177/0022002793037003007 — 引用箇所: `docs/war-weariness-survey.md`.
 - Wagner, R. H. (2000). Bargaining and war. *American Journal of Political Science*, 44(3), 469–484.
   https://doi.org/10.2307/2669259 — 引用箇所: `docs/p6-borders.md:1076, 1091, 1486`.
 - **要確認** Walter, B. F. (2006)。本文は *Reputation and Civil War* の題で引く（その本は 2009 年、次項）。主張（政府は他の
@@ -297,6 +320,8 @@
 - Weisiger, A., & Yarhi-Milo, K. (2015). Revisiting reputation: how past actions matter in international politics.
   *International Organization*, 69(2), 473–495. https://doi.org/10.1017/S0020818314000393
   — 引用箇所: `docs/p6-borders.md:1397`; `border_model.py:363, 1510`.
+- Weisiger, A. (2016). Learning from the battlefield: information, domestic politics, and interstate war duration.
+  *International Organization*, 70(2), 347–375. https://doi.org/10.1017/S0020818316000059 — 引用箇所: `docs/war-weariness-survey.md`.
 - Werner, S. (1999). The precarious nature of peace: resolving the issues, enforcing the settlement, and renegotiating the
   terms. *American Journal of Political Science*, 43(3), 912–934. https://doi.org/10.2307/2991840
   — 引用箇所: `docs/p6-borders.md:1480`; `border_model.py:378, 384`.
@@ -317,6 +342,8 @@
 - *Codex Iustinianus* 4.32.26（528 年。通常の法定利率 6 %）. Blume, F. H. (trans.), *Annotated Justinian Code* (ed. T. Kearley),
   University of Wyoming. https://www.uwyo.edu/lawlib/blume-justinian/
   — リポジトリはサーサーン朝への適用を要確認とする。 — 引用箇所: `src/eranshahr/systems/border_model.py:351–352`.
+- Joshua the Stylite. *Chronicle*. Wright, W. (trans.) (1882). *The Chronicle of Joshua the Stylite, Composed in Syriac A.D. 507*.
+  Cambridge University Press. https://archive.org/details/chronicleofjoshu00josh — 502–506 年の税の免除、冬営。 — 引用箇所: `docs/war-weariness-survey.md`.
 - Maurice. *Strategikon* VIII. Dennis, G. T. (trans.) (1984). *Maurice's Strategikon: Handbook of Byzantine Military Strategy*.
   University of Pennsylvania Press. https://doi.org/10.9783/9781512828375 （DOI は同出版社の再刊）
   — 引用箇所: `docs/p6-borders.md:1438`; `border_model.py:331`.
@@ -329,6 +356,9 @@
   Djarir at-Tabari*, Brill, 1879–1901（Prima series I 2431–2445, 2596–2632, 2872–2881）。英訳 *The History of al-Ṭabarī*
   (SUNY Press) vols. 12–15。版の安定な URL を未確定（archive.org に複数の巻のスキャンがある）。
   — 引用箇所: `scenarios/sasanian_borders.py:328, 342, 370, 855`; `docs/p4-engine.md:334`.
+- Procopius. *Wars* 1.7–1.9, 1.13, 1.18, 1.22, 2.5–2.10, 2.23, 2.28–2.29, 8.15; *Anecdota* 19.7–8. Dewing, H. B. (trans.), Loeb,
+  LacusCurtius: https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Procopius/home.html
+  — 引用箇所: `docs/p6-borders.md` §13.17（1.13、1.18）; `docs/war-weariness-survey.md`.
 - Theophylact Simocatta. *Historiae* 4.13–5.15. Whitby, M., & Whitby, M. (trans.) (1986). *The History of Theophylact
   Simocatta*. Clarendon Press. https://openlibrary.org/works/OL4896601W
   — 引用箇所: `scenarios/sasanian_borders.py:289`; `docs/p6-borders.md:767`.
