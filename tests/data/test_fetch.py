@@ -133,6 +133,8 @@ def test_builtin_sources_are_plugins() -> None:
         "hyde35",
         "hydrorivers",
         "naturalearth",
+        "pleiades",
+        "reba2016",
     }
     for name in available_sources():
         src = get_source(name)

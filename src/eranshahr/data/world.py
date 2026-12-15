@@ -19,6 +19,8 @@ name                                product
 ``irrigated_fraction``              HYDE 3.5 base total irrigated
 ``rivers``                          HydroRIVERS v1.0, the nine regions, upstream area >= 1000 km²
 ``coastline``, ``land``, ``lakes``  Natural Earth 10m (lakes without reservoirs)
+``cities``                          Reba et al. 2016 ``city_seeds`` for the period (Chandler
+                                    and Modelski; NC-SA: local use only, never redistribute)
 ==================================  =========================================================
 
 Once built, the products come from the cache alone: the raw files may be deleted (the
@@ -44,6 +46,7 @@ from eranshahr.data.sources.etopo import Etopo2022
 from eranshahr.data.sources.hyde import Hyde35
 from eranshahr.data.sources.hydrorivers import HYDRORIVERS_REGIONS, HydroRivers
 from eranshahr.data.sources.naturalearth import NaturalEarth
+from eranshahr.data.sources.reba import Reba2016
 from eranshahr.data.terrain import WORLD_BBOX, subgrid_terrain
 
 __all__ = [
@@ -91,6 +94,10 @@ class GlobalDataConfig:
     hyde_layers: tuple[tuple[str, str, str], ...] = HYDE_LAYERS
     vectors: tuple[str, ...] = ("coastline", "land", "lakes")
     """The Natural Earth layers."""
+    city_window: float = 100.0
+    """Years around the period in which a city's population counts (``city_seeds``)."""
+    city_merge_km: float = 10.0
+    """Same-named cities of Chandler and Modelski this close are one city."""
 
     def __post_init__(self) -> None:
         if not self.period[0] <= self.period[1]:
@@ -124,8 +131,9 @@ def build_global_products(
     """Extract (or load from the cache) every global product of ``config`` (module
     docstring). ``download``: fetch the scriptable raw files first (ETOPO 0.47 GB,
     CHELSA 1.3 GB per century for the four variables, HydroRIVERS 0.56 GB, Natural Earth
-    9 MB). ``missing="skip"``: a product whose raw files are absent (and not cached) is
-    left out and recorded in :attr:`GlobalProducts.missing` instead of raising."""
+    9 MB, Reba et al. 1.4 MB). ``missing="skip"``: a product whose raw files are absent
+    (and not cached) is left out and recorded in :attr:`GlobalProducts.missing` instead of
+    raising."""
     paths = paths or DataPaths.default()
     config = config or GlobalDataConfig()
     times = (float(config.period[0]), float(config.period[1]))
@@ -149,14 +157,16 @@ def build_global_products(
     chelsa = ChelsaTrace21k()
     rivers = HydroRivers(config.river_regions)
     ne = NaturalEarth()
+    reba = Reba2016()
     if download:
-        say("fetching ETOPO 60s, CHELSA, HydroRIVERS, Natural Earth")
+        say("fetching ETOPO 60s, CHELSA, HydroRIVERS, Natural Earth, Reba et al.")
         etopo.fetch(paths)
         for _name, var in config.chelsa_layers:
             chelsa.fetch(paths, var, times)
         rivers.fetch(paths)
         for layer in config.vectors:
             ne.fetch(paths, layer)
+        reba.fetch(paths, "city_seeds")
 
     world = WORLD_BBOX
     get(
@@ -178,4 +188,16 @@ def build_global_products(
     get("rivers", partial(rivers.extract, paths, "reaches", world, min_upland_km2=minimum))
     for layer in config.vectors:
         get(layer, partial(ne.extract, paths, layer, world))
+    get(
+        "cities",
+        partial(
+            reba.extract,
+            paths,
+            "city_seeds",
+            world,
+            times,
+            window=config.city_window,
+            merge_km=config.city_merge_km,
+        ),
+    )
     return GlobalProducts(config, MappingProxyType(out), MappingProxyType(skipped))

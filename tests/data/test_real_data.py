@@ -12,8 +12,16 @@ import pytest
 
 from eranshahr.data import DataPaths, ManualDownloadRequired, build_river_network
 from eranshahr.data.grid import cell_areas
-from eranshahr.data.sources import ChelsaTrace21k, Etopo2022, Hyde35, HydroRivers, NaturalEarth
+from eranshahr.data.sources import (
+    ChelsaTrace21k,
+    Etopo2022,
+    Hyde35,
+    HydroRivers,
+    NaturalEarth,
+    Reba2016,
+)
 from eranshahr.data.sources.base import load_raster, load_vector
+from eranshahr.data.sources.reba import city_meta
 from eranshahr.space.projection import SASANIAN_LONLAT_BOUNDS, sasanian_laea
 
 pytestmark = pytest.mark.data
@@ -252,3 +260,17 @@ def test_hyde_world_population_year_0_is_conserved_on_a_global_mesh(paths: DataP
     field = projector.project(values, density=True, fill=0.0)
     assert field.integrate() == pytest.approx(persons, rel=1e-3)
     assert 1e8 < persons < 4e8  # HYDE's world population at "0 AD"
+
+
+def test_reba_city_seeds_year_1(paths: DataPaths) -> None:
+    src = Reba2016()
+    _need(*src.required_files(paths, "city_seeds"))
+    product = src.extract(paths, "city_seeds", (-180.0, -90.0, 180.0, 90.0), (0.0, 200.0))
+    table = load_vector(product)
+    names = {m["name"] for m in city_meta(product)}
+    # measured: 49 seeds (21 Chandler, 28 Modelski; 13 same-name duplicates dropped), 8 east
+    # of 90 E; Seleucia and Ctesiphon (5 km apart) both kept
+    assert 40 <= len(table) <= 60
+    assert {"Rome", "Luoyang", "Alexandria", "Seleucia", "Ctesiphon"} <= names
+    assert sum(g.x > 90.0 for g in table.geometries) >= 5
+    assert table["population"].min() > 0

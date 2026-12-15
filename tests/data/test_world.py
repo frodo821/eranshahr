@@ -14,7 +14,9 @@ from eranshahr.data import DataPaths
 from eranshahr.data.source import ManualDownloadRequired
 from eranshahr.data.sources.base import load_raster, load_vector
 from eranshahr.data.sources.hydrorivers import HYDRORIVERS_REGIONS
+from eranshahr.data.sources.reba import city_meta
 from eranshahr.data.synthetic import (
+    SyntheticCity,
     SyntheticReach,
     write_chelsa,
     write_etopo_global,
@@ -22,6 +24,7 @@ from eranshahr.data.synthetic import (
     write_hydrorivers,
     write_naturalearth,
     write_naturalearth_lakes,
+    write_reba,
 )
 from eranshahr.data.world import HYDE_LAYERS, GlobalDataConfig, build_global_products
 
@@ -54,6 +57,8 @@ def _write_scriptable(paths: DataPaths) -> None:
         land=[shapely.box(0, 0, 10, 10), shapely.box(-180, -90, 180, -80)],
     )
     write_naturalearth_lakes(paths, [shapely.box(2, 2, 3, 3)], ["Lake"])
+    write_reba(paths, "chandler", [SyntheticCity("Luoyang", 112.45, 34.62, {"AD_100": 420000})])
+    write_reba(paths, "modelski_ancient", [SyntheticCity("Rome", 12.48, 41.89, {"AD_1": 450000})])
 
 
 def _write_hyde(paths: DataPaths) -> None:
@@ -93,6 +98,7 @@ def test_global_products_build_from_the_cache_alone(tmp_path: Path) -> None:
         "coastline",
         "land",
         "lakes",
+        "cities",
     }
     temp = load_raster(built.products["temperature"])
     assert temp.grid.bounds == pytest.approx((-180, -90, 180, 90))
@@ -103,6 +109,7 @@ def test_global_products_build_from_the_cache_alone(tmp_path: Path) -> None:
     assert len(load_vector(built.products["rivers"])) == 9
     elevation = load_raster(built.products["elevation"])
     assert elevation.grid.dlon == pytest.approx(1.25)
+    assert [m["name"] for m in city_meta(built.products["cities"])] == ["Luoyang", "Rome"]
     # the raw files go; everything comes back from the cache, with the same keys
     shutil.rmtree(paths.raw)
     again = build_global_products(paths, CONFIG)

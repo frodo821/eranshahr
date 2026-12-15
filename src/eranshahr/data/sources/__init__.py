@@ -14,6 +14,8 @@ name                  source
 ``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land,
                       lakes)
 ``pleiades``          :class:`~.pleiades.Pleiades` (Pleiades places dump, CC BY 3.0)
+``reba2016``          :class:`~.reba.Reba2016` (Reba et al. 2016 city populations; NC-SA:
+                      local use only, never redistribute)
 ====================  =====================================================================
 
 Every source reads a window across the antimeridian (a bbox with east up to 360, G2).
@@ -27,6 +29,7 @@ from eranshahr.data.sources.hyde import Hyde35
 from eranshahr.data.sources.hydrorivers import HydroRivers
 from eranshahr.data.sources.naturalearth import NaturalEarth
 from eranshahr.data.sources.pleiades import Pleiades
+from eranshahr.data.sources.reba import Reba2016
 
 __all__ = [
     "ChelsaTrace21k",
@@ -37,4 +40,5 @@ __all__ = [
     "HydroRivers",
     "NaturalEarth",
     "Pleiades",
+    "Reba2016",
 ]

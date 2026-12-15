@@ -30,8 +30,10 @@ from eranshahr.data.sources.chelsa import ChelsaTrace21k
 from eranshahr.data.sources.etopo import Etopo2022
 from eranshahr.data.sources.grwl import GRWL_COLUMNS, Grwl, tile_bounds, tiles_for
 from eranshahr.data.sources.hydrorivers import HydroRivers
+from eranshahr.data.sources.reba import REBA_FILES
 
 __all__ = [
+    "SyntheticCity",
     "SyntheticReach",
     "write_chelsa",
     "write_etopo_global",
@@ -42,6 +44,7 @@ __all__ = [
     "write_hydrorivers",
     "write_naturalearth",
     "write_naturalearth_lakes",
+    "write_reba",
 ]
 
 
@@ -314,3 +317,37 @@ def write_grwl(
         write_arrays(path, cols)
         out.append(path)
     return tuple(out)
+
+
+@dataclass(frozen=True)
+class SyntheticCity:
+    """One row of a synthetic Reba et al. file: populations by year column (``"BC_100"``,
+    ``"AD_1"``, ...)."""
+
+    name: str
+    lon: float
+    lat: float
+    populations: Mapping[str, float]
+    other_names: str = ""
+    country: str = "Nowhere"
+    certainty: int = 1
+
+
+def write_reba(paths: DataPaths, dataset: str, cities: Sequence[SyntheticCity]) -> Path:
+    """The Reba et al. CSV of ``dataset`` (``"chandler"``, ...) in the real files' form:
+    wide year columns in the order first seen, Windows-1252, CRLF line ends, a no-break
+    space after each latitude (as in some real rows)."""
+    columns: list[str] = []
+    for c in cities:
+        columns.extend(k for k in c.populations if k not in columns)
+    lines = [",".join(["City", "OtherName", "Country", "Latitude", "Longitude", "Certainty"])]
+    lines[0] += "".join(f",{k}" for k in columns)
+    for c in cities:
+        other = f'"{c.other_names}"' if "," in c.other_names else c.other_names
+        cells = [c.name, other, c.country, f"{c.lat}\xa0", f"{c.lon}", str(c.certainty)]
+        cells += [f"{c.populations[k]:g}" if k in c.populations else "" for k in columns]
+        lines.append(",".join(cells))
+    path = paths.raw_dir("reba2016", REBA_FILES[dataset].filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("cp1252"))
+    return path

@@ -21,7 +21,7 @@ Plugins come from three places, consulted in this order:
 3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``,
    ``rivers`` and ``irrigation`` effects, the ``partition``/``area``/``network``/``river``
    feature kinds, the ``chelsa``/``etopo``/``grwl``/``hyde35``/``hydrorivers``/
-   ``naturalearth``/``pleiades`` data sources and the ``production``/``demography``/
+   ``naturalearth``/``pleiades``/``reba2016`` data sources and the ``production``/``demography``/
    ``local_exchange``/``migration``/``diffusion``/``trade``/``polity``/``war`` systems).
 
 A name provided by more than one installed distribution, or by a distribution and the
@@ -77,6 +77,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "hydrorivers": "eranshahr.data.sources.hydrorivers:HydroRivers",
         "naturalearth": "eranshahr.data.sources.naturalearth:NaturalEarth",
         "pleiades": "eranshahr.data.sources.pleiades:Pleiades",
+        "reba2016": "eranshahr.data.sources.reba:Reba2016",
         "cliopatria": "eranshahr.data.sources.cliopatria:Cliopatria",
     },
     EFFECTS: {
