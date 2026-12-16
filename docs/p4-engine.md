@@ -116,6 +116,10 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 - 適用はログに `intervention` の事象として、**実際に適用した時刻**（介入の時刻以降で最初に実行が訪れる時刻）に残る。
   予定の時刻は原因 `scheduled_time` と要約（違うときは「scheduled for …」）に、`run.json` には `t` と `applied_at` の両方を
   書く（`Simulation.applied_at`）。
+- 開始時刻の介入（2026-12-17 の実装レビューで修正）：層と状態の介入は系の初期化の前に（初期化がそれを見る）、境界の
+  介入は初期化の後、最初の系の実行の前に渡す（以前は境界の系の初期化が受け取った変更と抑止を消していた）。同じ時刻の
+  介入は渡した順に適用し、境界の系では同じ時刻の予定の変更の後に介入の変更を渡した順に適用する。途中の年から始まる
+  `HistoricalBorders` では、開始前の変更の追いつきの後に介入が効く。
 
 ### 2.5 因果ログ（`engine.events`）
 

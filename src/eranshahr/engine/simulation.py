@@ -264,7 +264,10 @@ class Simulation:
             return
         self._started = True
         t = self.t0
-        self._apply_interventions(t)
+        # layer and state interventions at the start shape what the systems initialise
+        # from; border interventions go to the border system, which initialising resets,
+        # so they wait for the first step (the loop applies them before any system runs)
+        self._apply_interventions(t, systems_ready=False)
         for system in self.scheduler.systems:
             ctx = self._context(system, t)
             out = system.initialize(ctx)
@@ -337,9 +340,16 @@ class Simulation:
 
     # -- interventions and snapshots ---------------------------------------------------------
 
-    def _apply_interventions(self, t: float) -> None:
+    def _apply_interventions(self, t: float, *, systems_ready: bool = True) -> None:
+        """Apply the interventions due at ``t``, in time order (same time: the order they
+        were given). ``systems_ready=False`` (before the systems initialise): border
+        interventions stay pending, in their order, for the next call."""
+        waiting: list[Intervention] = []
         while self._pending and self._pending[0].t <= t + TIME_TOL:
             iv = self._pending.pop(0)
+            if not systems_ready and isinstance(iv, BorderIntervention):
+                waiting.append(iv)
+                continue
             self.applied.append(iv)
             if isinstance(iv, LayerIntervention):
                 self.world = replace(
@@ -370,6 +380,7 @@ class Simulation:
                     Cause("scheduled_time", float(iv.t), "yr", "the intervention's own time"),
                 ),
             )
+        self._pending[:0] = waiting
 
     def _apply_state_intervention(self, iv: StateIntervention, t: float) -> Any:
         old = self.state.get(iv.variable)
