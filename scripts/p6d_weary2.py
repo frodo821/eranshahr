@@ -11,7 +11,9 @@ same ``war_beliefs`` row, ``c = r ΔW Y / (fitness V)``: ``r Y / V = c fitness /
 halved fitness is not seen, so the rate is then twice too large). Each row's weariness is
 checked by rebuilding the recorded ``range`` with it.
 
-Usage: ``uv run python scripts/p6d_weary2.py [new_tag [old_tag]]``.
+Usage: ``uv run python scripts/p6d_weary2.py [figure tag[:stake] ...]`` (default
+``p6d_weary2_terms p6d_fix1_dist p6d_weary2_dist:stake``; ``:stake`` marks a run with
+``weariness_stake``).
 """
 
 from __future__ import annotations
@@ -95,10 +97,11 @@ def rows(members: Path, stake: bool) -> list[dict[str, Any]]:
 
 def main() -> None:
     runs = DataPaths.default().cache / "runs"
-    new = sys.argv[1] if len(sys.argv) > 1 else "p6d_weary2_dist"
-    old = sys.argv[2] if len(sys.argv) > 2 else "p6d_fix1_dist"
+    args = sys.argv[1:] or ["p6d_weary2_terms", "p6d_fix1_dist", "p6d_weary2_dist:stake"]
+    name, tags = args[0], [(a.split(":")[0], a.endswith(":stake")) for a in args[1:]]
+    colours = ("#257de0", "#f47230", "#00b894", "#f2a600")
     fig, ax = plt.subplots(figsize=(8.5, 4.8), layout="constrained")
-    for tag, stake, colour in ((old, False, "#257de0"), (new, True, "#f47230")):
+    for (tag, stake), colour in zip(tags, colours, strict=False):
         data = rows(next((runs / tag).glob("*/*/members")), stake)
         err = np.array([r["err"] for r in data])
         print(f"{tag}: {len(data)} R-P war years; rebuilt: {np.mean(err < 1e-6):.3f}")
@@ -122,11 +125,11 @@ def main() -> None:
         )
     ax.set_xlabel("war year (Rome-Persia wars still at war, end of the year)")
     ax.set_ylabel("more weary side's $X_w$ (median, IQR)")
-    ax.set_title("the weariness in the terms against the gap, before and after §13.23")
+    ax.set_title("the weariness in the terms against the gap")
     ax.legend(frameon=False, fontsize=8)
     ax.grid(alpha=0.25)
     figs = DataPaths.default().cache / "figures"
-    path = figs / "p6d_weary2_terms.png"
+    path = figs / f"{name}.png"
     fig.savefig(path, dpi=120)
     plt.close(fig)
     print("figure:", path)

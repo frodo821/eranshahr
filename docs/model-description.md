@@ -501,6 +501,11 @@ W ← W·e^{−dt/τ},  τ = recovery_years = 7（ModelledOnset。既定は 10�
   ラーシドゥーン）は、地域の中の割合 `f = S/(S + E)`（`S` は地域の中の兵）を持ち、占領の割合と余分の負担を `f` 倍に、費用と
   払った費用の換算の余り `Y` を `Y/f` にする（国の全体を、地域の中の兵と余りの比で見積もる；境界の入力）。死傷はもとから
   全兵力 `S + E` で割る。
+- 【§13.24】`fiscal_field=True`（`ModelledOnsetWearyFull` だけ、軍のモード）：財政の項を、平時からの負担の変化の累積の正の部分
+  ではなく、戦争の年ごとの野戦軍の追加の費用 `w_fis · field_cost · a · L` にする（`a`：その年の `army_share`、`L`：兵の給与 ÷
+  余り、`field_cost` 1【仮置】）。モデルの兵は戦争で変わらないので、前の項は収穫と失った余りの揺れだけを測っていた。
+- 【§13.24】`losing_weariness` `β`（`ModelledOnsetWearyFull` で 1【仮置】、既定 0）：戦争ごとの疲れのその年の増え（財政の分を
+  除く）を `1 + β max(0, −s)` 倍にする（`s`：その側の戦況、年の疲れの前に測る）。Weisiger 2016、調査 §5.3・§4.3。
 
 **パラメータ**：
 - `casualty_weariness` 1【文献：Mueller 1973】；
@@ -692,7 +697,8 @@ h = h0 · min(L/L0, 3)^α · e^{−β_P|2π−1|} · e^{β_R R + β_N N} · e^{�
 | `peace_hazard_form` | "information" |
 | `winner_score` | 【§13.21】False（product の形だけ。情報の形で True は誤り。`ModelledOnsetProduct` だけ True） |
 | `war_weariness_terms` | 【§13.21】False（所有者の決定。`ModelledOnsetWearyTerms`・`ModelledOnsetWearyStake` だけ True） |
-| `weariness_stake`、`whole_polity_shares` | 【§13.23】False（`ModelledOnsetWearyStake` だけ True、`sunk_commitment` 0 と組で） |
+| `weariness_stake`、`whole_polity_shares` | 【§13.23】False（`ModelledOnsetWearyStake`・`ModelledOnsetWearyFull` だけ True、`sunk_commitment` 0 と組で） |
+| `fiscal_field`、`losing_weariness` | 【§13.24】False、0（`ModelledOnsetWearyFull` だけ True、1） |
 | `civil_war_pressure` | 【§13.21】True |
 | `capital`、`capitals` | 【§13.21】True、`CAPITALS` |
 
@@ -959,6 +965,15 @@ flowchart TD
 - 入口の単位がサーサーン朝のものなら「両側が所有する」単位なので、軍の道が通り、取り返しを試みることができる。
 
 **危機・離反・疲れの回復**：危機も離反もない。疲れ（物の疲弊）は国内の政体と同じに増え、減る。
+【§13.23】`whole_polity_shares`（`ModelledOnsetWearyStake`・`ModelledOnsetWearyFull`）では、占領と財政の割合を外部の兵力から
+見積もった国の全体で測る（§10.5）。
+
+**既知の境界の入力の不確かさ**【§13.23、§13.24】：二者の結末（ローマが地図からほぼ消えるか、サーサーン朝が残部に縮むか）は、
+外部の兵力の事前 `E` ~ U(10k, 40k)（`EXTERNAL_PARAMS`、§15.1）に強く依る。ローマの疲れを国の全体で測ると（§13.23）、
+630 年にローマが 5 単位以下のメンバーは 0.44–0.58 から 0.25 に下がり、サーサーン朝が 15 単位以下のメンバーは 0.08–0.17 から
+0.42 に上がった：全体のローマの力は `E` の大きさで決まる。この事前そのものの根拠が弱い（台本の仮定）ので、結末の割合は
+境界の入力の不確かさとして読む。`E` を結末に合わせて動かすことはしない（合わせ込み）。感度の分析もしない（所有者の判断：
+与えた境界の入力の妥当性そのものが不確かなので、動かしても意味が薄い）。
 
 ### 15.4 年表データで確かめたこと（シミュレーションは回していない）
 
