@@ -17,6 +17,7 @@ from systems_support import make_world, run
 
 from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.data.cities import CityPosition, CitySpec, city_layer
+from eranshahr.engine import BorderIntervention
 from eranshahr.features.ids import feature_id, parse_id
 from eranshahr.features.partition import PartitionLayer
 from eranshahr.mesh.fields import MeshField
@@ -25,6 +26,7 @@ from eranshahr.space.routing import RoutingGraph
 from eranshahr.state.borders import (
     POLITY_STATE,
     BorderChange,
+    MergeUnits,
     Occupy,
     PolityRecord,
     PolityState,
@@ -1973,3 +1975,22 @@ def test_two_peaces_of_a_year_cede_a_unit_once_whatever_the_war_order(rule: str)
         assert seen[0] == ("r-e", str(R))
     with pytest.raises(ValueError, match="cession_priority"):
         BorderModelParams(cession_priority="last")
+
+
+def test_a_merge_moves_the_capital_to_the_merged_unit() -> None:
+    """Review 2026-12-17: merging the capital's unit left the capital at a unit that no
+    longer existed (``KeyError``); it moves to the unit holding the old one's place."""
+    west = feature_id("unit", "west")
+    src = Source(SourceKind.HISTORICAL, "test chronicle", "fol. 2")
+    merge = BorderChange(1.0, (MergeUnits(NW, SW, west),), src, "merge")
+    model = BorderModel(BorderModelParams(capital=True))
+    sim = go(
+        [model, PolitySystem()],
+        state(),
+        years=3.0,
+        interventions=[BorderIntervention(1.0, "combine", merge)],
+    )
+    o = owners(sim)
+    assert o[2.0][str(west)][0] == str(W)
+    assert str(NW) not in o[2.0]
+    assert model._seat[W] == west

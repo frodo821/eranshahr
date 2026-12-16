@@ -1068,6 +1068,9 @@ class BorderModel(HistoricalBorders):
         """The polities that lost their capital to another polity this year."""
         self._seat_was: dict[FeatureId, FeatureId] = {}
         """The lost capital of a polity that held no unit to move it to."""
+        self._seat_point: dict[FeatureId, tuple[float, float]] = {}
+        """A point inside each capital unit of ``_seat`` and ``_seat_was`` (by unit), to
+        find it again when a change merges, splits or renames units."""
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -1288,6 +1291,7 @@ class BorderModel(HistoricalBorders):
             return []
         work = state
         out: list[BorderChange] = []
+        self._repoint_seats(state)
         self._step_treaties = []
         self._crisis_now = t
         found = self._found(ctx, work)
@@ -1715,6 +1719,7 @@ class BorderModel(HistoricalBorders):
                 u = unit_of.get(city)
                 if u is not None and u in held:
                     self._seat[pol] = u
+                    self._mark_seat(state, u)
                     if u != old:
                         ctx.log.event(
                             "capital",
@@ -1749,6 +1754,7 @@ class BorderModel(HistoricalBorders):
                 people = self._unit_totals(ctx, state, POPULATION)
             new = max(held, key=lambda u: (people.get(u, 0.0), str(u)))
             self._seat[pol] = new
+            self._mark_seat(state, new)
             why = (
                 f"lost {old} (now held by {state.controller[old]})"
                 if old is not None
@@ -1767,6 +1773,34 @@ class BorderModel(HistoricalBorders):
                     ),
                 ),
             )
+
+    def _mark_seat(self, state: PolityState, u: FeatureId) -> None:
+        pt = state.units.geometry(u).representative_point()
+        self._seat_point[u] = (float(pt.x), float(pt.y))
+
+    def _repoint_seats(self, state: PolityState) -> None:
+        """Capitals whose unit a border change removed (merged, split, replaced) move to
+        the unit that now holds the old unit's point (review 2026-12-17; none there: the
+        polity has no capital and takes one in ``_update_capitals``)."""
+        ids = set(state.units.ids)
+        gone = {u for u in (*self._seat.values(), *self._seat_was.values()) if u not in ids}
+        if not gone:
+            return
+        order = sorted(gone, key=str)
+        found = state.units.locate([self._seat_point[u] for u in order])
+        to = {
+            u: (state.units.ids[int(k)] if k >= 0 else None)
+            for u, k in zip(order, found, strict=True)
+        }
+        for seats in (self._seat, self._seat_was):
+            for pol, u in list(seats.items()):
+                if u in gone:
+                    new = to[u]
+                    if new is None:
+                        del seats[pol]
+                    else:
+                        seats[pol] = new
+                        self._seat_point[new] = self._seat_point[u]
 
     def _capital_cost(
         self, ctx: SystemContext, state: PolityState, polity: FeatureId
