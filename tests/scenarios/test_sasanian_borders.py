@@ -204,3 +204,18 @@ def test_the_model_takes_over_at_the_branch_point(setup: dict[str, Any]) -> None
         and {str(state.controller[u]), str(state.owner[u])} == rome_persia
         for u in state.units.ids
     )  # every occupation of the war settled (a civil war may be going on)
+
+
+def test_modelled_onset_uses_the_instance_s_branch_year(setup: dict[str, Any]) -> None:
+    """Review 2026-12-17: Rome's entry units and its gateway year came from the class's
+    branch (300) even when the instance branched elsewhere."""
+    from scenarios.sasanian_borders import ModelledOnset, units_at
+
+    for branch in (None, 600.0):
+        sc = ModelledOnset(
+            setup["area"], places=setup["places"], paths=setup["paths"], branch=branch
+        )
+        p = sc.border_params({})
+        year = ModelledOnset.branch if branch is None else branch
+        assert dict(p.gateways)[ROME] == year
+        assert dict(p.entries)[ROME] == units_at(sc.history().timeline, ROME, year)

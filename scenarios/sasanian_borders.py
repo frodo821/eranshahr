@@ -1039,13 +1039,15 @@ class ModelledOnset(Modelled):
     def border_params(self, p: Params) -> BorderModelParams:
         base = super().border_params(p)
         history = self.history()
-        rome = units_at(history.timeline, ROME, type(self).branch)
+        # the instance's branch (``branch=`` overrides the class's; review 2026-12-17)
+        branch = self.until if self.until is not None else type(self).branch
+        rome = units_at(history.timeline, ROME, branch)
         return replace(
             base,
             wars=(ARAB_CONQUEST,),
             external=(*base.external, records(p)[ROME]),
             entries=(*base.entries, (ROME, rome)),
-            gateways=((ROME, type(self).branch), (RASHIDUN, ARAB_CONQUEST.start)),
+            gateways=((ROME, branch), (RASHIDUN, ARAB_CONQUEST.start)),
         )
 
 
