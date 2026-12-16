@@ -17,7 +17,8 @@
 - **§13.21 の修正（ブランチ `p6-fixes`、`p6-borders.md` §13.21）**：文書の四つの穴（§17 の 2・4・5・6・9）を直した。
   変わった所は【§13.21】の印をつけて書き直した。行番号は 989c18e のままで、新しいコードの行は関数名で示す。
   旧いモード（Historical、Modelled、ModelledInformation、P4）は変わらない。変わるのは onset の系（`ModelledOnset` と
-  一つずつ外す版）だけ。
+  一つずつ外す版）だけ。所有者の決定（2026-12-16、検証の後）：(2) の条件の項 `war_weariness_terms` は**既定で切**
+  （`ModelledOnsetWearyTerms` が入れる）。(4)・(5)・(6) は入。重み `θ` は足さない（合わせ込みになる）。
 - 実行の結果（どれだけ戦争が起きたか等）は書かない。それはコードの性質ではないからである。例外は §15.4 の一つの確認で、
   史実の年表のデータから入口の単位を調べた（シミュレーションは回していない）。
 
@@ -493,8 +494,9 @@ W ← W·e^{−dt/τ},  τ = recovery_years = 7（ModelledOnset。既定は 10�
 - 同じ費用に `w_dur` を足したもの。`w_dur` は ModelledOnset で 0。
 - **ModelledOnset では講和の判定に使われない**。`war_exhaustion` を読むのは `_early_peace` の `u_a, u_b` だけで（`:1498-1500`）、
   情報の形の危険率は `u` を読まない（`:199-208`）。表にも記されない。
-- 【§13.21】`war_weariness_terms=True`（onset の系）：情報の形で、各側の要求をこの戦争の疲れ `X_w` の分だけ縮める（§10.6）。
-  情報の形で `war_weariness` をこれなしに置くと誤り（効かない設定）。
+- 【§13.21】`war_weariness_terms=True`：情報の形で、各側の要求をこの戦争の疲れ `X_w` の分だけ縮める（§10.6）。
+  情報の形で `war_weariness` をこれなしに置くと誤り（効かない設定）。**ModelledOnset では両方とも切**（所有者の決定）：
+  戦争ごとの疲れは計算しない。入れるのは `ModelledOnsetWearyTerms`、`war_weariness` だけなら `ModelledOnsetProduct`。
 
 **パラメータ**：
 - `casualty_weariness` 1【文献：Mueller 1973】；
@@ -529,7 +531,7 @@ h = h_peace（= 1）  if  E_a − c_a + d_a ≤ E_b + c_b − d_b,  そうでな
 ```
 - `dt = 1` なので、**範囲が開けば確率 1 でその年に講和する**（引き `draw < h·dt = 1` はいつも真、`:1528-1531`）。
 - これに先立って**崩壊**がある（`:1480-1496`）：`X ≥ 0.9` で戦況が負（`collapse_when_losing=True`）の側があれば、その年に講和する。
-- 【§13.21】`war_weariness_terms=True`（onset の系）：各側の自分の要求 `q`（a は `lo = E_a − c_a + d_a`、b は `1 − hi`）を、
+- 【§13.21】`war_weariness_terms=True`（既定は切、`ModelledOnsetWearyTerms` だけ）：各側の自分の要求 `q`（a は `lo = E_a − c_a + d_a`、b は `1 − hi`）を、
   正のとき `(1 − X_w) q` に縮める（`weary_limits`）。`X_w` はこの戦争の政治の疲れ（死傷・占領・余分の支出、§10.5）。
   範囲の開きと中点（合意）の両方が動く（Filson & Werner 2002、Slantchev 2003、Weisiger 2016、Mueller 1971；
   `war-weariness-survey.md` §5.3）。講和の詳細に `weary X_a, X_b` を記す。
@@ -676,17 +678,17 @@ h = h0 · min(L/L0, 3)^α · e^{−β_P|2π−1|} · e^{β_R R + β_N N} · e^{�
 | `onset_history` | 300 年以前の 5 戦争 |
 | `field_share` | 0.2【文献：Agathias、Procopius から 0.13–0.2】 |
 | `winter_quarters` | True |
-| `war_weariness` | True |
+| `war_weariness` | 【§13.21】False（情報の形では条件の項なしに効かない。`ModelledOnsetProduct`・`ModelledOnsetWearyTerms` だけ True） |
 | `material_exhaustion` | True |
 | `war_year_weariness` | 0 |
 | `recovery_years` | 7 |
 | `peace_hazard_form` | "information" |
 | `winner_score` | 【§13.21】False（product の形だけ。情報の形で True は誤り。`ModelledOnsetProduct` だけ True） |
-| `war_weariness_terms` | 【§13.21】True |
+| `war_weariness_terms` | 【§13.21】False（所有者の決定。`ModelledOnsetWearyTerms` だけ True） |
 | `civil_war_pressure` | 【§13.21】True |
 | `capital`、`capitals` | 【§13.21】True、`CAPITALS` |
 
-【§13.21】一つずつ外す版に `ModelledOnsetNoWearyTerms`（`war_weariness`・`war_weariness_terms` を切、ほかの修正は入）を足した。
+【§13.21】`ModelledOnsetWearyTerms`（`war_weariness`・`war_weariness_terms` を入）を足した（決定の前の既定）。
 `material_exhaustion` が `war_weariness` を要るのは product の形だけ。
 | `collapse_when_losing` | True |
 
@@ -835,7 +837,8 @@ flowchart TD
 | 交易路 | 都市間の重力の流れ（`trade.py`）、ホラーサーン街道の費用（`sasanian.py:366-381`）、川の舟 | 交易の税は兵を買わない。交易が戦争の目的になることはない。【§13.21】onset の系では境と戦争が交易の量を減らすが、量はどこにも帰らない。絹の道の遠い端はない |
 | 都市 | 手で選んだ都市の人口と年代（`sasanian_cities.py`）、配給、交易の質量、攻撃の起点（`border_model.py:849-901`） | 内生の都市化、都市の成長・建設（年代は台本）。首都の役割（`capital` は空、§17。【§13.21】onset の系では §10.8 の首都） |
 | 情報 | 戦争ごとの信念と、会戦・攻囲の信号（§10.6） | 平時の情報、偵察、相手の意図の見積もり。開戦（onset）は信念を使わない |
-| 地図の外の勢力 | ローマとラーシドゥーンの `external_strength`（§15）、入口と gateway | ほかの前線（ドナウ、バルカン）、ゴート・アヴァール、中央アジアの勢力。ローマの `field_share` に暗に吸収 |
+| 地図の外の勢力 | ローマとラーシドゥーンの `external_strength`（§15）、入口と gateway | ほかの前線（ドナウ、バルカン）、ゴート・アヴァール、中央アジアの勢力。ローマの `field_share` に暗に吸収。【§13.21】ローマの軍は首都（エデッサ）でなく地図の外の入口から来る：境界の入力として変えない |
+| 交易の帰り | 【§13.21】onset の系で、境と戦争が交易の量と収入を減らす | 交易の収入と量はどこにも帰らない：軍の費用を払わず、穀物を動かさない。後回し、予定なし |
 
 ---
 
@@ -1064,7 +1067,7 @@ flowchart TD
    `border_cost` も既定 0 で、シナリオは変えない。**交易は戦争にも境界にも反応しない**。【§13.21】onset の系で入れた（§6）。
 5. 【§13.21 で解消：情報の形での `winner_score` は誤りにし、`ONSET_PARAMS` から外した】**`winner_score=True`**（`ONSET_PARAMS`）は product の形でしか読まれない。情報の形の ModelledOnset では効かない
    （docstring は「product の形のため」と断っている）。
-6. 【§13.21 で解消：`war_weariness_terms`】**戦争ごとの疲れ**（`war_weariness=True`、`p6-borders.md` §13.17「講和の意思はこの戦争の疲弊だけで数える」）は、
+6. 【§13.21 で解消：`war_weariness_terms` を足し、決定で既定は切。ModelledOnset では `war_weariness` も切で、効かない計算はない】**戦争ごとの疲れ**（`war_weariness=True`、`p6-borders.md` §13.17「講和の意思はこの戦争の疲弊だけで数える」）は、
    ModelledOnset では講和に効かない。読むのは product の形の `u` だけ（`border_model.py:1498-1506`）。
    情報の形の費用 `c`・`d` は、国の（物の）疲れ `_gain`・`_weariness` を使う（`:2096-2104`）。
 7. 【§13.21 で docstring を直した】**モジュールの docstring**（`border_model.py:84-90`）は、情報の形について「払った費用は数えない（sunk costs do not count）」と書く。
@@ -1097,7 +1100,8 @@ flowchart TD
 5. **割譲はつながっていなくてもよい**：境の長さが膨らむ。`onset_length_cap` 3 で抑えている（文書が「一時しのぎ」と明記）。
 6. **`_war_costs` の `v ≤ 0` の代替**：（1,1,0,0）では範囲がほぼ必ず開く。前線に余りのない戦争（砂漠の単位どうし）は、
    最初の年に講和になる。
-7. **戦争ごとの疲れ**は計算するが、ModelledOnset ではどこにも出ない（表もない）。死んだ計算に見える。【§13.21 で解消】
+7. **戦争ごとの疲れ**は計算するが、ModelledOnset ではどこにも出ない（表もない）。死んだ計算に見える。【§13.21 で解消：ModelledOnset では
+   `war_weariness` を切り、計算しない。`ModelledOnsetWearyTerms` では条件に効く。なぜ速く積もるかは `p6-borders.md` §13.22】
 8. **`_onset_shares` の牧畜のノード**は、最初の年の降水で一度だけ決まり、気候の変化を追わない（`:1783-1797`）。
 9. **ストレスの `loss`** は所有する単位の人口の減りで、割譲による減りも含む。割譲した側は割譲の翌年にストレスが跳ねる。
    移住で人が出ても同じである。

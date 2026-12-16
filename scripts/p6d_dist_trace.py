@@ -23,9 +23,9 @@ from eranshahr.state.borders import PolityState
 from eranshahr.state.polity import War
 from eranshahr.systems.border_model import BorderModel
 from eranshahr.systems.common import POPULATION
-from scenarios.sasanian_borders import ModelledOnset, ModelledOnsetNoWearyTerms
+from scenarios.sasanian_borders import ModelledOnset, ModelledOnsetWearyTerms
 
-__all__ = ["ModelledOnsetNoWearyTermsTraced", "ModelledOnsetTraced", "TracedBorderModel"]
+__all__ = ["ModelledOnsetTraced", "ModelledOnsetWearyTermsTraced", "TracedBorderModel"]
 
 
 class TracedBorderModel(BorderModel):
@@ -78,7 +78,7 @@ class ModelledOnsetTraced(ModelledOnset):
         return out
 
 
-class ModelledOnsetNoWearyTermsTraced(ModelledOnsetTraced):
-    """:class:`~scenarios.sasanian_borders.ModelledOnsetNoWearyTerms` traced (§13.21)."""
+class ModelledOnsetWearyTermsTraced(ModelledOnsetTraced):
+    """:class:`~scenarios.sasanian_borders.ModelledOnsetWearyTerms` traced (§13.21)."""
 
-    model_params = ModelledOnsetNoWearyTerms.model_params
+    model_params = ModelledOnsetWearyTerms.model_params

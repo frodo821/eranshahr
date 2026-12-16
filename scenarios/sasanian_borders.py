@@ -121,8 +121,8 @@ __all__ = [
     "ModelledOnsetNoShift",
     "ModelledOnsetNoSteppe",
     "ModelledOnsetNoWeakness",
-    "ModelledOnsetNoWearyTerms",
     "ModelledOnsetProduct",
+    "ModelledOnsetWearyTerms",
     "ModelledOutcomes",
     "entry_units",
     "history_data",
@@ -985,26 +985,27 @@ ONSET_PARAMS: Final[Mapping[str, Any]] = {
     "onset_history": ROME_PERSIA_BEFORE,
     "field_share": PRE_MODERN_FIELD_SHARE,
     "winter_quarters": True,
-    "war_weariness": True,
+    "war_weariness": False,
     "material_exhaustion": True,
     "war_year_weariness": 0.0,
     "recovery_years": MATERIAL_RECOVERY_YEARS,
     "peace_hazard_form": "information",
     "collapse_when_losing": True,
-    "war_weariness_terms": True,
+    "war_weariness_terms": False,
     "civil_war_pressure": True,
     "capital": True,
     "capitals": CAPITALS,
 }
 """The border model's parameters of :class:`ModelledOnset`: onset with the wars before the
 branch, pre-modern projection (seasonal campaigns, a fifth of the soldiers in the field),
-the weariness of each war for the will to make peace (§13.17), and exhaustion split into
-the material (no war-year term, recovering in 7 years) and the political (this war's, no
-war-year term: war termination is not duration dependent, Bennett & Stam 1996; §13.19);
-the information peace hazard and collapse only of a losing side (§13.20); the weariness of
-each war shrinking each side's demand in the bargaining, civil wars with war pressure and
-capitals (:data:`CAPITALS`) (§13.21). ``winner_score`` acts only in the product hazard
-(:class:`ModelledOnsetProduct`): set here it would be an error."""
+exhaustion only material (no war-year term, recovering in 7 years; §13.19), the
+information peace hazard and collapse only of a losing side (§13.20); civil wars with war
+pressure and capitals (:data:`CAPITALS`) (§13.21). The weariness of each war
+(``war_weariness``) acts in the information hazard only through the bargaining terms
+(``war_weariness_terms``, §13.21); both are off, by the owner's decision of §13.21 (with
+them on, the wars end in 2-3 years: :class:`ModelledOnsetWearyTerms`). ``winner_score``
+acts only in the product hazard (:class:`ModelledOnsetProduct`): set here it would be an
+error."""
 
 
 class ModelledOnset(Modelled):
@@ -1055,19 +1056,18 @@ class ModelledOnsetProduct(ModelledOnset):
             **ONSET_PARAMS,
             "peace_hazard_form": "product",
             "winner_score": True,
-            "war_weariness_terms": False,
+            "war_weariness": True,
         }
     )
 
 
-class ModelledOnsetNoWearyTerms(ModelledOnset):
-    """:class:`ModelledOnset` without the weariness of the war in the bargaining terms
-    (§13.21's ablation: ``war_weariness`` and ``war_weariness_terms`` off, the other fixes
-    on): the peace of 989c18e's ``ModelledOnset``, with civil-war pressure, capitals and
-    trade frictions."""
+class ModelledOnsetWearyTerms(ModelledOnset):
+    """:class:`ModelledOnset` with the weariness of each war in the bargaining terms
+    (§13.21's switch: ``war_weariness`` and ``war_weariness_terms`` on; off by default, the
+    wars ending in 2-3 years with it: §13.21, §13.22)."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        **{**ONSET_PARAMS, "war_weariness": False, "war_weariness_terms": False}
+        **{**ONSET_PARAMS, "war_weariness": True, "war_weariness_terms": True}
     )
 
 
