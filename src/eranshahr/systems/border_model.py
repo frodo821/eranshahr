@@ -566,6 +566,24 @@ class BorderModelParams(BorderParams):
     ``docs/war-weariness-survey.md`` §5.3: the political weariness sets the peace). Both
     the opening of the range and its middle (the settlement) move. Off: the information
     form ignores the weariness of the war (the P6d.2 model)."""
+    weariness_stake: bool = False
+    """The weariness of the war acts on the terms in units of the stake (§13.23; needs
+    ``war_weariness_terms``): ``X_w = 1 - exp(-σ_w)``, ``σ_w = r W_w Y / V`` with the
+    conversion of the paid costs (``r``: ``discount_rate``, ``Y`` the side's surplus,
+    ``V`` its yearly stake: :meth:`BorderModel._war_costs`), not ``1 - exp(-W_w)`` of the
+    weariness in years of the side's surplus. The paid costs then count once: as the
+    weariness of the war, not also as the sunk commitment (``sunk_commitment`` must be 0;
+    Weisiger 2016, Mueller 1971; ``docs/war-weariness-survey.md`` §5.3). Off: the §13.21
+    form."""
+    whole_polity_shares: bool = False
+    """The occupied and fiscal shares of the weariness are of the whole polity (§13.23;
+    needs ``exhaustion``): a polity with soldiers outside the area (``external_strength``,
+    a boundary input: Rome's, the Rashidun's) has the share ``f = S / (S + E)`` of itself
+    in the area (``S`` its soldiers in the area), its occupied share and its extra burden
+    count ``f`` times, and its surplus in the conversions to the stake (the cost of war,
+    the paid costs) is ``Y / f``, the whole polity's at the area's ratio of soldiers to
+    surplus. Off: the shares of the part in the area (the casualties are of all its
+    soldiers either way)."""
     civil_war_pressure: bool = False
     """Civil wars bring war pressure (§13.21): the civil wars of secessions are written to
     the state ``model_wars`` with the renewed and onset wars, so the war system turns their
@@ -627,6 +645,11 @@ class BorderModelParams(BorderParams):
             "entries",
             tuple((parse_id(p), tuple(parse_id(u) for u in us)) for p, us in self.entries),
         )
+        if self.weariness_stake and self.sunk_commitment != 0:
+            raise ValueError(
+                "weariness_stake counts the paid costs as the weariness of the war: "
+                "sunk_commitment must be 0 (the paid costs count once, §13.23)"
+            )
         inert = self.inert()
         if inert:
             raise ValueError(
@@ -662,6 +685,11 @@ class BorderModelParams(BorderParams):
                 ("war_weariness",),
             ),
             (not self.war_weariness, "needs war_weariness", ("war_weariness_terms",)),
+            (
+                not self.war_weariness_terms,
+                "needs war_weariness_terms",
+                ("weariness_stake",),
+            ),
             (
                 not self.onset,
                 "needs onset",
@@ -717,6 +745,7 @@ class BorderModelParams(BorderParams):
                     "recovery_years",
                     "collapse_exhaustion",
                     "war_weariness",
+                    "whole_polity_shares",
                 ),
             ),
             (not self.bargaining, "needs bargaining", ("value_weights",)),
@@ -943,6 +972,10 @@ class BorderModel(HistoricalBorders):
         self._battle_loss: dict[FeatureId, float] = {}
         self._war_loss: dict[tuple[FeatureId, str], float] = {}
         self._war_weariness: dict[tuple[FeatureId, str], float] = {}
+        self._in_area: dict[FeatureId, float] = {}
+        """Each polity's share ``S / (S + E)`` of itself in the area (``whole_polity_shares``)."""
+        self._stake_rate: dict[tuple[str, int], float] = {}
+        """Each war side's ``r Y / V`` of the last :meth:`_war_costs` (``weariness_stake``)."""
         self._army_share: dict[FeatureId, float] = {}
         self._field: dict[FeatureId, float] = {}
         self._unit_costs: tuple[Any, Any, NDArray[np.float64]] | None = None
@@ -1259,10 +1292,12 @@ class BorderModel(HistoricalBorders):
         shares: Mapping[str, list[float]],
         people: Mapping[FeatureId, float],
         fiscal: float,
+        in_area: float = 1.0,
     ) -> None:
         """Add the year's weariness of each war ``pol`` fights to that war's (§13.17):
         its war year, its casualties (attrition and battle and siege losses in it), the
-        people its enemies occupy, and an equal share of the polity's extra spending."""
+        people its enemies occupy (times ``in_area``, its share in the area, with
+        ``whole_polity_shares``), and an equal share of the polity's extra spending."""
         p = self.params
         dt = ctx.dt
         wars = [w for w in self._active_wars(ctx.t) if pol in w.sides]
@@ -1280,6 +1315,8 @@ class BorderModel(HistoricalBorders):
                 if total > 0
                 else 0.0
             )
+            if p.whole_polity_shares:
+                occ *= in_area
             gain = (
                 param(p.war_year_weariness)
                 + param(p.casualty_weariness) * cas
@@ -1319,6 +1356,11 @@ class BorderModel(HistoricalBorders):
             measured = pol in strength and surplus.get(pol, 0.0) > 0
             level = own / surplus[pol] if measured else 0.0
             casualties = burden = occupied = 0.0
+            in_area = 1.0
+            if p.whole_polity_shares:  # the share of the polity in the area (§13.23)
+                inside = strength.get(pol, 0.0)
+                in_area = inside / (inside + external) if inside + external > 0 else 1.0
+                self._in_area[pol] = in_area
             if pol in fighting:
                 # per war, the mean over its fronts (each side attacks and defends: two
                 # contests of the same armies), summed over the wars the polity fights
@@ -1329,6 +1371,8 @@ class BorderModel(HistoricalBorders):
                 # polity was never at peace in the run)
                 if measured:
                     burden = level - self._peace_burden.setdefault(pol, level)
+                    if p.whole_polity_shares:
+                        burden *= in_area
                 # the extra spending accumulates over the war and counts when positive
                 # (clipping the sum, not each year: a noisy surplus is not weariness)
                 f0 = self._fiscal.get(pol, 0.0)
@@ -1341,6 +1385,8 @@ class BorderModel(HistoricalBorders):
                         sum(people.get(u, 0.0) for u in owned if state.controller[u] != pol)
                         / total_people
                     )
+                    if p.whole_polity_shares:
+                        occupied *= in_area
                 gain = (
                     (0.0 if p.material_exhaustion else param(p.war_year_weariness))
                     + param(p.casualty_weariness) * (casualties / soldiers if soldiers > 0 else 0.0)
@@ -1349,7 +1395,7 @@ class BorderModel(HistoricalBorders):
                 fiscal = param(p.fiscal_weariness) * (max(0.0, f1) - max(0.0, f0))
                 w1 = w0 + dt * gain + fiscal
                 if p.war_weariness:
-                    self._war_gain(ctx, state, pol, shares.get(pol, {}), people, fiscal)
+                    self._war_gain(ctx, state, pol, shares.get(pol, {}), people, fiscal, in_area)
             else:
                 if measured:
                     self._peace_burden[pol] = level
@@ -1789,8 +1835,8 @@ class BorderModel(HistoricalBorders):
             score += (
                 f"; beliefs {ea:.2f}, {eb:.2f}; costs {ca:.2f}, {cb:.2f}; paid {da:.2f}, {db:.2f}"
             )
-            if p.war_weariness_terms:  # xa, xb: this war's weariness (war_weariness)
-                wa, wb = xa, xb
+            if p.war_weariness_terms:  # this war's weariness (war_weariness)
+                wa, wb = self._terms_weariness(w, 0), self._terms_weariness(w, 1)
                 score += f"; weary {wa:.2f}, {wb:.2f}"
         terms = PeaceTerms(
             xa, xb, ua, ub, sc, t - w.start, param(p.peace_hazard), ea, eb, ca, cb, da, db, wa, wb
@@ -2365,11 +2411,16 @@ class BorderModel(HistoricalBorders):
             big_v = stakes[k]
             first = 0.0 if p.material_exhaustion else param(p.war_year_weariness)
             gain = self._gain.get(s_, first)
-            y = sum(surplus.get(m, 0.0) for m in members)
+            if p.whole_polity_shares:  # the whole polity's surplus (§13.23)
+                y = sum(surplus.get(m, 0.0) / (self._in_area.get(m, 1.0) or 1.0) for m in members)
+            else:
+                y = sum(surplus.get(m, 0.0) for m in members)
             if not y > 0:
                 y = big_v
             fit = max(self.fitness(s_), 1e-9)
             costs.append(r * gain * y / (fit * big_v))
+            if p.weariness_stake:
+                self._stake_rate[(w.name, k)] = r * y / big_v
             paid = self._weariness.get(s_, 0.0) - (beliefs.paid_from[k] if beliefs else 0.0)
             raises.append(kappa * (1.0 - math.exp(-r * max(0.0, paid) * y / big_v)))
         return costs[0], costs[1], raises[0], raises[1]
@@ -2459,8 +2510,8 @@ class BorderModel(HistoricalBorders):
         weary: tuple[Cause, ...] = ()
         if self.params.war_weariness_terms:
             weary = tuple(
-                Cause(f"weariness of the war {s_}", self.war_exhaustion(s_, w.name))
-                for s_ in w.sides
+                Cause(f"weariness of the war {s_}", self._terms_weariness(w, k))
+                for k, s_ in enumerate(w.sides)
             )
         causes = (
             Cause("settlement", x, detail="side a's share: the middle of the bargaining range"),
@@ -2475,6 +2526,18 @@ class BorderModel(HistoricalBorders):
         )
         return 2.0 * x - 1.0, causes
 
+    def _terms_weariness(self, w: War, k: int) -> float:
+        """Side ``k``'s weariness of the war ``w`` in the terms (``war_weariness_terms``):
+        ``1 - exp(-W_w)``, or with ``weariness_stake`` ``1 - exp(-r W_w Y / V)`` (the rate
+        of the last :meth:`_war_costs`, §13.23)."""
+        side = w.sides[k]
+        if not self.params.weariness_stake:
+            return self.war_exhaustion(side, w.name)
+        sigma = self._stake_rate.get((w.name, k), 0.0) * self._war_weariness.get(
+            (side, w.name), 0.0
+        )
+        return 1.0 - math.exp(-sigma)
+
     def _limits(
         self, w: War, ea: float, eb: float, ca: float, cb: float, da: float, db: float
     ) -> tuple[float, float]:
@@ -2482,12 +2545,7 @@ class BorderModel(HistoricalBorders):
         after each side's weariness of the war with ``war_weariness_terms`` (§13.21)."""
         lo, hi = ea - ca + da, eb + cb - db
         if self.params.war_weariness_terms:
-            lo, hi = weary_limits(
-                lo,
-                hi,
-                self.war_exhaustion(w.sides[0], w.name),
-                self.war_exhaustion(w.sides[1], w.name),
-            )
+            lo, hi = weary_limits(lo, hi, self._terms_weariness(w, 0), self._terms_weariness(w, 1))
         return lo, hi
 
     def _record_beliefs(self, ctx: SystemContext, state: PolityState) -> None:

@@ -1811,6 +1811,37 @@ def test_settings_without_effect_are_errors() -> None:
         BorderModelParams(max_occupations=1)  # field armies take no per-unit count
 
 
+def test_the_weariness_in_stake_units_counts_the_paid_costs_once() -> None:
+    terms: dict[str, Any] = {
+        "peace_hazard_form": "information",
+        "war_weariness": True,
+        "war_weariness_terms": True,
+    }
+    with pytest.raises(ValueError, match="sunk_commitment must be 0"):
+        BorderModelParams(**terms, weariness_stake=True)  # the paid costs counted twice
+    BorderModelParams(**terms, weariness_stake=True, sunk_commitment=0.0)
+    with pytest.raises(ValueError, match="weariness_stake"):
+        BorderModelParams(peace_hazard_form="information", weariness_stake=True)
+    with pytest.raises(ValueError, match="whole_polity_shares"):
+        BorderModelParams(exhaustion=False, whole_polity_shares=True)
+
+
+def test_the_occupied_share_of_a_polity_partly_outside_is_of_the_whole() -> None:
+    war = War("w-e", 1.0, 8.0, (W, E))
+
+    def occupied(whole: bool) -> float:
+        p = NoArmies(
+            wars=(war,), peace_hazard=0.0, collapse_exhaustion=2.0, whole_polity_shares=whole
+        )
+        sim = go([BorderModel(p), PolitySystem()], state(west=50.0, east=1e4), years=4.0)
+        rows = exhaustion_rows(sim)
+        return float(sum(rows[(t, str(W))]["occupied_share"] for t in (1.0, 2.0, 3.0)))
+
+    part, whole = occupied(False), occupied(True)
+    assert part > 0  # the west is overrun
+    assert 0 < whole < part  # its soldiers outside the area are a part of it not occupied
+
+
 def test_civil_wars_bring_war_pressure() -> None:
     from eranshahr.systems import WarParams, WarSystem
 

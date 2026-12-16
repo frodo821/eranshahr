@@ -122,6 +122,7 @@ __all__ = [
     "ModelledOnsetNoSteppe",
     "ModelledOnsetNoWeakness",
     "ModelledOnsetProduct",
+    "ModelledOnsetWearyStake",
     "ModelledOnsetWearyTerms",
     "ModelledOutcomes",
     "entry_units",
@@ -1068,6 +1069,26 @@ class ModelledOnsetWearyTerms(ModelledOnset):
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
         **{**ONSET_PARAMS, "war_weariness": True, "war_weariness_terms": True}
+    )
+
+
+class ModelledOnsetWearyStake(ModelledOnset):
+    """:class:`ModelledOnsetWearyTerms` with §13.22's structural fixes (§13.23): the
+    weariness of the war acts on the terms in units of the stake (``weariness_stake``, the
+    conversion of the paid costs), the paid costs count once (as weariness:
+    ``sunk_commitment`` 0), and the occupied and fiscal shares are of the whole polity
+    (``whole_polity_shares``: Rome's and the Rashidun's soldiers outside the area,
+    ``external_strength``, a boundary input)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        **{
+            **ONSET_PARAMS,
+            "war_weariness": True,
+            "war_weariness_terms": True,
+            "weariness_stake": True,
+            "sunk_commitment": 0.0,
+            "whole_polity_shares": True,
+        }
     )
 
 
