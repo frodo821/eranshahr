@@ -93,6 +93,7 @@ from scenarios.sasanian_cities import CITIES
 
 __all__ = [
     "ARAB_CONQUEST",
+    "CAPITALS",
     "CLIENTS",
     "CROSSWALK",
     "CURATED",
@@ -104,6 +105,8 @@ __all__ = [
     "ONSET_PARAMS",
     "PRE_MODERN_FIELD_SHARE",
     "ROME_PERSIA_BEFORE",
+    "TRADE_BORDER_COST",
+    "TRADE_WAR_CLOSURE",
     "WAR_OUTCOMES",
     "Historical",
     "HistoryData",
@@ -119,6 +122,7 @@ __all__ = [
     "ModelledOnsetNoSteppe",
     "ModelledOnsetNoWeakness",
     "ModelledOnsetProduct",
+    "ModelledOnsetWearyTerms",
     "ModelledOutcomes",
     "entry_units",
     "history_data",
@@ -181,7 +185,9 @@ polities bring from outside the study area. Rome: the eastern field army of the 
 militum per Orientem, c. 20,000 around 400 (Treadgold 1995, *Byzantium and Its Army*,
 要確認) with reinforcements in the great wars; the Rashidun: the Arab armies at
 al-Qadisiyya and Nahavand, estimates 6,000-30,000 (要確認). Uniform over a wide range
-because the figures are uncertain; recorded in the ``polity`` table, not yet used (P6d)."""
+because the figures are uncertain; recorded in the ``polity`` table and used by the border
+model (P6d: the control potential from the domain boundary, the contest balance of the
+onset and the beliefs, the casualty denominator; ``docs/model-description.md`` §15)."""
 
 _HIST = SourceKind.HISTORICAL
 
@@ -927,26 +933,79 @@ MATERIAL_RECOVERY_YEARS: Final = 7.0
 pre-war path in 15-20 years (Organski & Kugler 1977, the phoenix factor; Davis &
 Weinstein 2002, Japan's cities within 15 years), read as an exponential recovery."""
 
+CAPITALS: Final[tuple[tuple[FeatureId, FeatureId, float], ...]] = (
+    (SASANIANS, feature_id("city", "ctesiphon"), ce(226)),
+    (ROME, feature_id("city", "edessa"), ce(200)),
+    (ARMENIA, feature_id("city", "artaxata"), ce(200)),
+    (LAKHMIDS, feature_id("city", "hira"), ce(270)),
+    (ADIABENE, feature_id("city", "arbela"), ce(200)),
+)
+"""The capitals at the branch (``BorderModelParams.capitals``, §13.21; scenario data, not
+fitted), each from its date. Later moves are the model's (a lost capital moves to the
+polity's most populous unit); the historical moves that followed the wars (Rome's bases
+after Nisibis in 363) are not scripted.
+
+- Sasanians: Ctesiphon (al-Madain), the royal seat from Ardashir I (226) to 637.
+- Rome: its capitals, Constantinople and the eastern command's seat Antioch (36.2 E), lie
+  outside the study area (38-62 E); its on-map seat is Edessa (38.8 E), the metropolis of
+  Osrhoene with an imperial arms factory (*Notitia Dignitatum* Or. XI.20-23) and the
+  army's base of supply in the war of 502-506 (Joshua the Stylite 54, 70, 77; 要確認).
+  Rome is external: its army still forms at its entry (the main body from outside); the
+  capital is the unit its army does not abandon.
+- Armenia: Artaxata (Dvin from the 330s, some 30 km north, is not among the cities;
+  要確認).
+- Lakhmids: al-Hira (the first Cliopatria row, 270, as :data:`CLIENTS`).
+- Adiabene: Arbela.
+The Rashidun (external, no unit at entry) and rebels take their most populous unit when
+they first hold one."""
+
+TRADE_BORDER_COST: Final = 2.4e5
+"""``TradeParams.border_cost`` of the onset scenarios (route cost, m-equivalent, per
+border crossed; §13.21), derived: a frontier duty ``τ`` lowers a gravity flow by
+``(1 + τ)^ε`` (``ε`` the trade elasticity: -5.03, Head & Mayer 2014, *Handbook of
+International Economics* 4, ch. 3, the median of the structural tariff-based estimates),
+and the model's flow falls as ``exp(-c/λ)`` (``λ`` = 400 km), so the toll is ``λ |ε|
+ln(1 + τ)``; with the late Roman frontier duty, the *octava* of 12.5 % (De Laet 1949,
+*Portorium*; 要確認; the Sasanian side's duty is not known and taken equal), ``400 km x
+5.03 x ln 1.125 = 237 km``. A placeholder for the order of magnitude: a modern trade
+elasticity applied to late antiquity (要確認). Rome and Persia also confined their trade
+to a few posts (Nisibis, Callinicum, Artaxata: *Codex Justinianus* 4.63.4, 408/409;
+要確認), a detour the toll does not model."""
+
+TRADE_WAR_CLOSURE: Final = 0.8
+"""``TradeParams.war_closure`` of the onset scenarios (§13.21): the share of the trade
+between two polities at war that stops. Glick & Taylor 2010 (*Review of Economics and
+Statistics* 92(1)), gravity estimates over 1870-1997: war cuts the trade between
+belligerents by over 80 % (coefficient -1.78, ``1 - e^{-1.78} = 0.83``; "about 80 to 90
+percent"). A modern estimate applied to late antiquity (要確認; the pre-modern trade went
+on at some posts in war)."""
+
 ONSET_PARAMS: Final[Mapping[str, Any]] = {
     "onset": True,
     "onset_history": ROME_PERSIA_BEFORE,
     "field_share": PRE_MODERN_FIELD_SHARE,
     "winter_quarters": True,
-    "war_weariness": True,
+    "war_weariness": False,
     "material_exhaustion": True,
     "war_year_weariness": 0.0,
     "recovery_years": MATERIAL_RECOVERY_YEARS,
     "peace_hazard_form": "information",
-    "winner_score": True,
     "collapse_when_losing": True,
+    "war_weariness_terms": False,
+    "civil_war_pressure": True,
+    "capital": True,
+    "capitals": CAPITALS,
 }
 """The border model's parameters of :class:`ModelledOnset`: onset with the wars before the
 branch, pre-modern projection (seasonal campaigns, a fifth of the soldiers in the field),
-the weariness of each war for the will to make peace (§13.17), and exhaustion split into
-the material (no war-year term, recovering in 7 years) and the political (this war's, no
-war-year term: war termination is not duration dependent, Bennett & Stam 1996; §13.19);
-the information peace hazard, the winner's willingness raised by the war score (for the
-product hazard) and collapse only of a losing side (§13.20)."""
+exhaustion only material (no war-year term, recovering in 7 years; §13.19), the
+information peace hazard and collapse only of a losing side (§13.20); civil wars with war
+pressure and capitals (:data:`CAPITALS`) (§13.21). The weariness of each war
+(``war_weariness``) acts in the information hazard only through the bargaining terms
+(``war_weariness_terms``, §13.21); both are off, by the owner's decision of §13.21 (with
+them on, the wars end in 2-3 years: :class:`ModelledOnsetWearyTerms`). ``winner_score``
+acts only in the product hazard (:class:`ModelledOnsetProduct`): set here it would be an
+error."""
 
 
 class ModelledOnset(Modelled):
@@ -959,9 +1018,20 @@ class ModelledOnset(Modelled):
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(**ONSET_PARAMS)
 
+    trade_frictions: ClassVar[bool] = True
+    """Trade reacts to borders and wars (§13.21): :data:`TRADE_BORDER_COST`,
+    :data:`TRADE_WAR_CLOSURE`."""
+
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = dict(super().system_params(p))
-        sp["war"] = replace(sp["war"], wars=(ARAB_CONQUEST,))
+        sp["war"] = replace(sp["war"], wars=(ARAB_CONQUEST,), loss_table=True)
+        if type(self).trade_frictions:
+            sp["trade"] = replace(
+                sp["trade"],
+                border_cost=TRADE_BORDER_COST,
+                war_closure=TRADE_WAR_CLOSURE,
+                wars=(ARAB_CONQUEST,),
+            )
         return sp
 
     def border_params(self, p: Params) -> BorderModelParams:
@@ -982,7 +1052,22 @@ class ModelledOnsetProduct(ModelledOnset):
     willing, the war score raising the loser's and the winner's willingness."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        **{**ONSET_PARAMS, "peace_hazard_form": "product"}
+        **{
+            **ONSET_PARAMS,
+            "peace_hazard_form": "product",
+            "winner_score": True,
+            "war_weariness": True,
+        }
+    )
+
+
+class ModelledOnsetWearyTerms(ModelledOnset):
+    """:class:`ModelledOnset` with the weariness of each war in the bargaining terms
+    (§13.21's switch: ``war_weariness`` and ``war_weariness_terms`` on; off by default, the
+    wars ending in 2-3 years with it: §13.21, §13.22)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        **{**ONSET_PARAMS, "war_weariness": True, "war_weariness_terms": True}
     )
 
 

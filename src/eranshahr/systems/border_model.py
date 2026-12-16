@@ -85,9 +85,10 @@ early-peace hazard is one of :data:`PEACE_HAZARDS` (``peace_hazard_form``). With
 ``"information"`` (§13.8) each side starts a war with a belief about side a's chance in a
 contest (the strength ratio, shifted toward itself and with an error: keyed draws);
 battles and the falls of fortresses are signals both sides see (Beta updates), peace
-comes when a bargaining range opens (``E_a - c_a <= E_b + c_b``, ``c`` the expected cost
-of another year of war over the stake's value: sunk costs do not count) and the middle of
-the range sets the war score of the cessions.
+comes when a bargaining range opens (``E_a - c_a + d_a <= E_b + c_b - d_b``, ``c`` the
+expected cost of another year of war over the stake's value, ``d`` how far the costs
+already paid raise the demand, §13.12) and the middle of the range sets the war score of
+the cessions.
 With ``renewal`` (§13.15) a peace between polities leaves a truce, which fails with a
 hazard that rises with the change in the balance of strength since the peace and with
 the share of the stake left unsettled and falls with time: a failed truce is a war of
@@ -163,6 +164,7 @@ __all__ = [
     "information_hazard",
     "product_hazard",
     "supply_costs",
+    "weary_limits",
 ]
 
 
@@ -189,6 +191,22 @@ class PeaceTerms:
     cost_b: float = 0.0
     sunk_a: float = 0.0
     sunk_b: float = 0.0
+    weary_a: float = 0.0
+    weary_b: float = 0.0
+    """Each side's political weariness of this war (§13.21, ``war_weariness_terms``): the
+    share of its demand it no longer fights for (0: none)."""
+
+
+def weary_limits(lo: float, hi: float, weary_a: float, weary_b: float) -> tuple[float, float]:
+    """The bargaining limits ``(lo, hi)`` of side a's share after each side's political
+    weariness of the war (§13.21): a side's own demand ``q`` (side a's ``lo``, side b's
+    ``1 - hi``) shrinks to ``(1 - X) q`` where positive; a side that already asks nothing
+    is unchanged. ``X = 0`` leaves the limits as they are (exactly)."""
+    if weary_a > 0 and lo > 0:
+        lo = (1.0 - weary_a) * lo
+    if weary_b > 0 and hi < 1:
+        hi = 1.0 - (1.0 - weary_b) * (1.0 - hi)
+    return lo, hi
 
 
 def product_hazard(terms: PeaceTerms) -> float:
@@ -202,9 +220,12 @@ def information_hazard(terms: PeaceTerms) -> float:
     ``expect_a - cost_a + sunk_a``, side b gives up to ``expect_b + cost_b - sunk_b``; a
     range exists when the first is no more than the second. Battles and sieges bring the
     beliefs together, the expected cost of fighting on widens the range, the costs already
-    paid narrow it (Goemans 2000)."""
+    paid narrow it (Goemans 2000). With each side's political weariness of the war
+    (``weary_*``, §13.21) the demands shrink (:func:`weary_limits`)."""
     lo = terms.expect_a - terms.cost_a + terms.sunk_a
     hi = terms.expect_b + terms.cost_b - terms.sunk_b
+    if terms.weary_a > 0 or terms.weary_b > 0:
+        lo, hi = weary_limits(lo, hi, terms.weary_a, terms.weary_b)
     return terms.h_peace if lo <= hi else 0.0
 
 
@@ -535,6 +556,38 @@ class BorderModelParams(BorderParams):
     """External polities that enter the area at a time without a war (their rise is
     outside the model), with the onset's pairs through the exposed edges of their entry
     units while they hold none."""
+    war_weariness_terms: bool = False
+    """The political weariness of a war sets the terms (§13.21; ``"information"`` hazard,
+    needs ``war_weariness``): each side's demand in the bargaining (side a's least share
+    ``E_a - c_a + d_a``, side b's ``1 - (E_b + c_b - d_b)``) shrinks to ``(1 - X_w)`` of
+    itself, ``X_w`` the side's weariness of this war (its casualties, occupied people and
+    extra spending in it; concave in them, Mueller 1971, 1973): a war-weary court, nobility
+    and army accept worse terms (Filson & Werner 2002; Slantchev 2003; Weisiger 2016;
+    ``docs/war-weariness-survey.md`` §5.3: the political weariness sets the peace). Both
+    the opening of the range and its middle (the settlement) move. Off: the information
+    form ignores the weariness of the war (the P6d.2 model)."""
+    civil_war_pressure: bool = False
+    """Civil wars bring war pressure (§13.21): the civil wars of secessions are written to
+    the state ``model_wars`` with the renewed and onset wars, so the war system turns their
+    frontier into deaths and flight like any other war's. Off: a civil war moves units but
+    kills no one (the P6d.2 model)."""
+    capital: bool = False
+    """Capitals (§13.21): every polity keeps a capital unit. A polity takes the city
+    ``capitals`` gives it (from its date, if it holds the city's unit then), else, as a new
+    polity (a rebel's, or one gaining its first unit), its most populous unit; a polity
+    that no longer holds its capital (occupied, ceded, seceded) moves it to its most
+    populous unit it still owns and holds (a ``capital`` event). The capital is the
+    origin of the secession cost and of a civil war's reputation stakes, the army of a
+    polity not ``external`` forms there, and an army does not abandon it (§13.4). An
+    external polity's army still forms at its entry (its main body lies outside the area).
+    Off: no capital (the record's ``capital``, unset in the scenarios)."""
+    capitals: tuple[tuple[FeatureId, FeatureId, float], ...] = ()
+    """``(polity, city, since)``: the capitals of the scenario (needs ``capital``); a later
+    entry of a polity replaces the earlier one at its date."""
+    capital_loss_stress: Param = 0.0
+    """Stress a polity takes in the year it loses its capital to another polity (§13.21;
+    needs ``capital`` and ``cohesion``; 0: none). No literature value for a pre-modern
+    state: off."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -547,7 +600,11 @@ class BorderModelParams(BorderParams):
             raise ValueError("drift_min_step must be > 0")
         if (self.collapse_when_losing or self.winner_score) and not self.bargaining:
             raise ValueError("collapse_when_losing and winner_score need bargaining")
-        if self.material_exhaustion and not self.war_weariness:
+        if (
+            self.material_exhaustion
+            and not self.war_weariness
+            and self.peace_hazard_form == "product"
+        ):  # the information hazard reads the war's weariness only with war_weariness_terms
             raise ValueError("material_exhaustion needs war_weariness (the political weariness)")
         names = [w.name for w in self.wars]
         if len(set(names)) != len(names):
@@ -562,9 +619,116 @@ class BorderModelParams(BorderParams):
         object.__setattr__(self, "fortresses", tuple(parse_id(f) for f in self.fortresses))
         object.__setattr__(
             self,
+            "capitals",
+            tuple((parse_id(p), parse_id(c), float(t)) for p, c, t in self.capitals),
+        )
+        object.__setattr__(
+            self,
             "entries",
             tuple((parse_id(p), tuple(parse_id(u) for u in us)) for p, us in self.entries),
         )
+        inert = self.inert()
+        if inert:
+            raise ValueError(
+                "parameters set that have no effect here: "
+                + "; ".join(f"{', '.join(names)} ({why})" for why, names in inert)
+            )
+
+    def inert(self) -> list[tuple[str, list[str]]]:
+        """The parameters set away from their default that have no effect under the
+        active configuration, grouped by the reason (§13.21: such a setting is an error,
+        not silently ignored)."""
+        defaults = {f.name: f.default for f in fields(BorderModelParams)}
+        info = self.peace_hazard_form == "information"
+        groups: tuple[tuple[bool, str, tuple[str, ...]], ...] = (
+            (
+                not info,
+                'only with peace_hazard_form="information"',
+                (
+                    "belief_bias",
+                    "belief_noise",
+                    "belief_weight",
+                    "discount_rate",
+                    "sunk_commitment",
+                    "reputation_weight",
+                    "siege_signal",
+                    "war_weariness_terms",
+                ),
+            ),
+            (info, 'only with peace_hazard_form="product"', ("winner_score",)),
+            (
+                info and not self.war_weariness_terms,
+                "the information hazard reads the war's weariness only with war_weariness_terms",
+                ("war_weariness",),
+            ),
+            (not self.war_weariness, "needs war_weariness", ("war_weariness_terms",)),
+            (
+                not self.onset,
+                "needs onset",
+                tuple(n for n in defaults if n.startswith("onset_")),
+            ),
+            (
+                not self.renewal,
+                "needs renewal",
+                tuple(n for n in defaults if n.startswith("renewal_")),
+            ),
+            (
+                not self.armies,
+                "needs armies",
+                (
+                    "winter_quarters",
+                    "army_table",
+                    "march_range",
+                    "battle_loss_loser",
+                    "battle_loss_winner",
+                    "battle_dispersal",
+                    "seek_battle",
+                    "siege_loss",
+                    "army_recovery_years",
+                ),
+            ),
+            (self.armies, "only without armies", ("max_occupations",)),
+            (
+                not self.cohesion,
+                "needs cohesion",
+                (
+                    "loss_stress",
+                    "exhaustion_stress",
+                    "cohesion_years",
+                    "crisis_rate",
+                    "crisis_sensitivity",
+                    "crisis_years",
+                    "crisis_penalty",
+                    "secession_rate",
+                    "one_revolt_per_crisis",
+                    "civil_war_pressure",
+                    "capital_loss_stress",
+                ),
+            ),
+            (
+                not self.exhaustion,
+                "needs exhaustion",
+                (
+                    "war_year_weariness",
+                    "campaign_attrition",
+                    "casualty_weariness",
+                    "fiscal_weariness",
+                    "occupation_weariness",
+                    "recovery_years",
+                    "collapse_exhaustion",
+                    "war_weariness",
+                ),
+            ),
+            (not self.bargaining, "needs bargaining", ("value_weights",)),
+            (not self.capital, "needs capital", ("capitals", "capital_loss_stress")),
+        )
+        out = []
+        for idle, why, names in groups:
+            if idle:
+                changed = [n for n in names if getattr(self, n) != defaults[n]]
+                if changed:
+                    out.append((why, changed))
+        return out
 
 
 def capture_probability(
@@ -763,9 +927,7 @@ class BorderModel(HistoricalBorders):
         self._pretenders: dict[int, FeatureId] = {}
         """The rebels of each crisis (by its event id), ``one_revolt_per_crisis``."""
         self._drift: dict[int, NDArray[np.float64]] = {}
-        self._costs: dict[
-            tuple[int, int, FeatureId, str], tuple[Any, PolityState, NDArray[np.float64]]
-        ] = {}
+        self._costs: dict[tuple[Any, ...], tuple[Any, PolityState, NDArray[np.float64]]] = {}
         self._treaty_events: list[int] = []
         self._step_treaties: list[int] = []
         self._weariness: dict[FeatureId, float] = {}
@@ -804,6 +966,14 @@ class BorderModel(HistoricalBorders):
             math.nan,
             {},
         )
+        self._seat: dict[FeatureId, FeatureId] = {}
+        """The capital unit of each polity (``capital``, §13.21)."""
+        self._seat_given: set[int] = set()
+        """The indices of ``capitals`` already taken up (or passed over)."""
+        self._seat_lost: set[FeatureId] = set()
+        """The polities that lost their capital to another polity this year."""
+        self._seat_was: dict[FeatureId, FeatureId] = {}
+        """The lost capital of a polity that held no unit to move it to."""
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -833,16 +1003,21 @@ class BorderModel(HistoricalBorders):
         return {**out, WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
-        before, started = len(self._ended_early), len(self._renewed) + len(self._onsets)
+        before, started = len(self._ended_early), len(self._model_wars())
         out = super().run(ctx)
         extra: dict[str, Any] = {}
         if len(self._ended_early) != before:
             extra[WARS_ENDED] = MappingProxyType(dict(self._ended_early))
-        if len(self._renewed) + len(self._onsets) != started:
-            extra[MODEL_WARS] = MappingProxyType(
-                {w.name: w for w in (*self._renewed, *self._onsets)}
-            )
+        if len(self._model_wars()) != started:
+            extra[MODEL_WARS] = MappingProxyType({w.name: w for w in self._model_wars()})
         return {**out, **extra} if extra else out
+
+    def _model_wars(self) -> tuple[War, ...]:
+        """The wars of the model's own the war system turns into pressure (state
+        ``model_wars``): the renewed truces and the onsets, and with
+        ``civil_war_pressure`` the civil wars of secessions (§13.21)."""
+        civil = tuple(self._civil) if self.params.civil_war_pressure else ()
+        return (*self._renewed, *self._onsets, *civil)
 
     # -- places and potentials -------------------------------------------------------
 
@@ -911,7 +1086,9 @@ class BorderModel(HistoricalBorders):
     ) -> NDArray[np.float64]:
         """Route costs from ``polity``'s cities (``kind="internal"``) or from where its
         external army enters (``"external"``), per graph node; cached per state."""
-        key = (id(ctx.graph), id(state), polity, kind)
+        key: tuple[Any, ...] = (id(ctx.graph), id(state), polity, kind)
+        if self.params.capital:  # the capital may move without a new state
+            key = (*key, self._seat.get(polity))
         hit = self._costs.get(key)
         if hit is not None and hit[0] is ctx.graph and hit[1] is state:
             return hit[2]
@@ -921,11 +1098,12 @@ class BorderModel(HistoricalBorders):
         offsets: list[float] = []
         if kind == "internal":
             capital = state.polities[polity].capital
+            seat = self._seat.get(polity) if self.params.capital else None
             g = param(self.params.garrison_cost)
             for u in held:
                 for c, node in places.cities[u]:
                     sources.append(node)
-                    offsets.append(0.0 if c == capital else g)
+                    offsets.append(0.0 if c == capital or u == seat else g)
             if not sources:
                 sources = [places.node[u] for u in held]
                 offsets = [0.0] * len(sources)
@@ -1033,6 +1211,8 @@ class BorderModel(HistoricalBorders):
         if ended is not None:
             work = apply_change(work, ended, mesh=ctx.mesh)
             out.append(ended)
+        self._seat_lost.clear()
+        self._update_capitals(ctx, work)
         if self.params.renewal and self._renewals(ctx, work) and informed:
             self._init_beliefs(ctx, work)
         if self.params.onset and self._onset(ctx, work) and informed:
@@ -1043,6 +1223,7 @@ class BorderModel(HistoricalBorders):
         if campaign is not None:
             work = apply_change(work, campaign, mesh=ctx.mesh)
             out.append(campaign)
+            self._update_capitals(ctx, work)
         if self.params.exhaustion:
             self._update_weariness(ctx, work)
         else:  # nothing accumulates for a mechanism that is off
@@ -1054,6 +1235,7 @@ class BorderModel(HistoricalBorders):
             if secession is not None:
                 work = apply_change(work, secession, mesh=ctx.mesh)
                 out.append(secession)
+                self._update_capitals(ctx, work)
         if informed and self.params.table:
             self._record_beliefs(ctx, work)
         if param(self.params.drift_speed) > 0:
@@ -1211,6 +1393,8 @@ class BorderModel(HistoricalBorders):
                 + param(p.loss_stress) * loss
                 + param(p.exhaustion_stress) * self.exhaustion(pol) * dt
             )
+            if pol in self._seat_lost:  # the capital fell this year (§13.21; 0 by default)
+                s1 += param(p.capital_loss_stress)
             self._stress[pol] = s1
             k = math.exp(-s1)
             started = False
@@ -1383,11 +1567,93 @@ class BorderModel(HistoricalBorders):
             ),
         )
 
+    def _update_capitals(self, ctx: SystemContext, state: PolityState) -> None:
+        """Each polity's capital after a change of ``state`` (``capital``, §13.21): the
+        scenario's capitals from their dates (if the polity holds the city's unit then);
+        a polity without one takes its most populous unit it owns and holds; a polity that
+        no longer holds its capital moves it there (``capital`` events)."""
+        if not self.params.capital:
+            return
+        t = ctx.t
+        places = self._places(ctx, state)
+        unit_of = {c: u for u, cs in places.cities.items() for c, _ in cs}
+        due: dict[FeatureId, tuple[int, FeatureId]] = {}
+        for k, (pol, city, since) in enumerate(self.params.capitals):
+            if since <= t + 1e-9 and k not in self._seat_given:
+                self._seat_given.add(k)  # an earlier entry of the polity is passed over
+                due[pol] = (k, city)
+        people: dict[FeatureId, float] | None = None
+        for pol in state.active:
+            held = [
+                u for u in state.units.ids if state.owner[u] == pol and state.controller[u] == pol
+            ]
+            old = self._seat.get(pol)
+            if pol in due:
+                _, city = due[pol]
+                u = unit_of.get(city)
+                if u is not None and u in held:
+                    self._seat[pol] = u
+                    if u != old:
+                        ctx.log.event(
+                            "capital",
+                            f"{pol} has its capital at {city} ({u})",
+                            region=str(pol),
+                            causes=(
+                                Cause(
+                                    "capital",
+                                    None,
+                                    detail=f"{city} from {t:g}: a scenario assumption",
+                                ),
+                            ),
+                        )
+                    continue
+                ctx.log.event(
+                    "capital_skipped",
+                    f"{pol} does not hold {city}: its capital of {t:g} is not taken up",
+                    region=str(pol),
+                    causes=(Cause("capital", None, detail="a scenario assumption"),),
+                )
+            if old is not None and old in held:
+                continue
+            if old is not None:
+                del self._seat[pol]
+                self._seat_was[pol] = old
+                if state.controller[old] != pol:
+                    self._seat_lost.add(pol)
+            if not held:
+                continue
+            old = self._seat_was.pop(pol, None)
+            if people is None:
+                people = self._unit_totals(ctx, state, POPULATION)
+            new = max(held, key=lambda u: (people.get(u, 0.0), str(u)))
+            self._seat[pol] = new
+            why = (
+                f"lost {old} (now held by {state.controller[old]})"
+                if old is not None
+                else "a polity without a capital: its most populous unit"
+            )
+            ctx.log.event(
+                "capital",
+                f"{pol} has its capital at {new} ({why})",
+                region=str(pol),
+                causes=(
+                    Cause(
+                        "population of the unit",
+                        people.get(new, 0.0),
+                        "persons",
+                        detail=why,
+                    ),
+                ),
+            )
+
     def _capital_cost(
         self, ctx: SystemContext, state: PolityState, polity: FeatureId
     ) -> NDArray[np.float64]:
         """Route cost from the polity's capital (else its most populous unit) per node."""
         places = self._places(ctx, state)
+        seat = self._seat.get(polity) if self.params.capital else None
+        if seat is not None:
+            return supply_costs(ctx.graph, [places.node[seat]], [0.0])
         capital = state.polities[polity].capital
         source: int | None = None
         for u in state.units.ids:
@@ -1515,6 +1781,7 @@ class BorderModel(HistoricalBorders):
                 score += f"; crisis in {w.sides[1]}"
         ea = eb = 0.5
         ca = cb = da = db = 0.0
+        wa = wb = 0.0
         beliefs = self._beliefs.get(w.name)
         if beliefs is not None:
             ea, eb = beliefs.expect(0), beliefs.expect(1)
@@ -1522,8 +1789,11 @@ class BorderModel(HistoricalBorders):
             score += (
                 f"; beliefs {ea:.2f}, {eb:.2f}; costs {ca:.2f}, {cb:.2f}; paid {da:.2f}, {db:.2f}"
             )
+            if p.war_weariness_terms:  # xa, xb: this war's weariness (war_weariness)
+                wa, wb = xa, xb
+                score += f"; weary {wa:.2f}, {wb:.2f}"
         terms = PeaceTerms(
-            xa, xb, ua, ub, sc, t - w.start, param(p.peace_hazard), ea, eb, ca, cb, da, db
+            xa, xb, ua, ub, sc, t - w.start, param(p.peace_hazard), ea, eb, ca, cb, da, db, wa, wb
         )
         h = float(PEACE_HAZARDS[p.peace_hazard_form](terms)) * ctx.dt
         if not h > 0:
@@ -2141,6 +2411,8 @@ class BorderModel(HistoricalBorders):
             if self._far[0] != ctx.t:  # once a year per parent and units layer
                 self._far = (ctx.t, {})
             key = (a, id(state.units))
+            if self.params.capital:  # the capital may move within the year
+                key = (a, hash((id(state.units), self._seat.get(a))))
             if key not in self._far[1]:
                 self._far[1][key] = self._capital_cost(ctx, state, a)
             far = self._far[1][key]
@@ -2182,7 +2454,14 @@ class BorderModel(HistoricalBorders):
             return None
         ea, eb = beliefs.expect(0), beliefs.expect(1)
         ca, cb, da, db = self._war_costs(ctx, state, w)
-        x = min(1.0, max(0.0, 0.5 * ((ea - ca + da) + (eb + cb - db))))
+        lo, hi = self._limits(w, ea, eb, ca, cb, da, db)
+        x = min(1.0, max(0.0, 0.5 * (lo + hi)))
+        weary: tuple[Cause, ...] = ()
+        if self.params.war_weariness_terms:
+            weary = tuple(
+                Cause(f"weariness of the war {s_}", self.war_exhaustion(s_, w.name))
+                for s_ in w.sides
+            )
         causes = (
             Cause("settlement", x, detail="side a's share: the middle of the bargaining range"),
             Cause(f"belief {w.sides[0]}", ea, detail="its expected chance of side a"),
@@ -2192,8 +2471,24 @@ class BorderModel(HistoricalBorders):
             Cause(f"costs paid {w.sides[0]}", da, detail="the raise of its demand"),
             Cause(f"costs paid {w.sides[1]}", db, detail="the raise of its demand"),
             Cause("signals", beliefs.won_a + beliefs.won_b, detail="battles and sieges"),
+            *weary,
         )
         return 2.0 * x - 1.0, causes
+
+    def _limits(
+        self, w: War, ea: float, eb: float, ca: float, cb: float, da: float, db: float
+    ) -> tuple[float, float]:
+        """The limits ``(lo, hi)`` of side a's share in the bargaining (§13.8, §13.11),
+        after each side's weariness of the war with ``war_weariness_terms`` (§13.21)."""
+        lo, hi = ea - ca + da, eb + cb - db
+        if self.params.war_weariness_terms:
+            lo, hi = weary_limits(
+                lo,
+                hi,
+                self.war_exhaustion(w.sides[0], w.name),
+                self.war_exhaustion(w.sides[1], w.name),
+            )
+        return lo, hi
 
     def _record_beliefs(self, ctx: SystemContext, state: PolityState) -> None:
         """The ``war_beliefs`` rows of the wars at war this year."""
@@ -2203,6 +2498,7 @@ class BorderModel(HistoricalBorders):
                 continue
             ea, eb = beliefs.expect(0), beliefs.expect(1)
             ca, cb, da, db = self._war_costs(ctx, state, w)
+            lo, hi = self._limits(w, ea, eb, ca, cb, da, db)
             ctx.record(
                 "war_beliefs",
                 war=w.name,
@@ -2214,7 +2510,7 @@ class BorderModel(HistoricalBorders):
                 paid_b=db,
                 won_a=beliefs.won_a,
                 won_b=beliefs.won_b,
-                range=(eb + cb - db) - (ea - ca + da),
+                range=hi - lo,
             )
 
     def _pool(
@@ -2760,7 +3056,22 @@ class BorderModel(HistoricalBorders):
 
     def _home(self, ctx: SystemContext, state: PolityState, polity: FeatureId) -> FeatureId:
         """Where a side's army forms: its capital's unit, else its entry, else its most
-        populous unit."""
+        populous unit. With ``capital`` (§13.21): the capital unit if the polity holds it
+        and is not external; an external polity's army forms at its entry (its main body
+        comes from outside the area), else at its capital."""
+        if self.params.capital:
+            seat = self._seat.get(polity)
+            held_seat = seat is not None and state.controller.get(seat) == polity
+            if held_seat and not state.polities[polity].external:
+                assert seat is not None
+                return seat
+            known = set(state.units.ids)
+            entry = [u for u in self._entries(polity) if u in known]
+            if entry:
+                return entry[0]
+            if held_seat:
+                assert seat is not None
+                return seat
         places = self._places(ctx, state)
         capital = state.polities[polity].capital
         held = [u for u in state.units.ids if state.controller[u] == polity]
@@ -3109,6 +3420,8 @@ class BorderModel(HistoricalBorders):
         home = self._home(ctx, state, y)
         if u == home:
             return None
+        if self.params.capital and u == self._seat.get(y):
+            return None  # nor its capital, wherever its army formed (§13.21)
         side = set(self._members(state, y, ctx.t))
         if self._places(ctx, state).fortified[u] and held_by(u, side):
             return u

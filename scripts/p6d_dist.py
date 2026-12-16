@@ -24,9 +24,9 @@ for extra in (ROOT, ROOT / "scripts"):  # the `scenarios` package and the siblin
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
+import p6d_dist_trace  # noqa: E402
 from eranshahr.analysis import Ensemble, ensemble_directory, run_ensemble  # noqa: E402
 from eranshahr.data import DataPaths  # noqa: E402
-from p6d_dist_trace import ModelledOnsetTraced  # noqa: E402
 from scenarios.sasanian import Members  # noqa: E402
 
 T0, T1 = 200.0, 700.0
@@ -42,10 +42,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--analyse", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--check-tag", default="p6d_onset7")
+    parser.add_argument("--fig-prefix", default="p6d_dist", help="figure file name prefix")
+    parser.add_argument(
+        "--scenario", default="ModelledOnsetTraced", help="a class of p6d_dist_trace (§13.21)"
+    )
     args = parser.parse_args(argv)
     paths = DataPaths.under(args.data_dir) if args.data_dir else DataPaths.default()
     runs = paths.cache_dir("runs", args.tag)
-    factory = Members(ModelledOnsetTraced, t0=T0, t1=T1)
+    factory = Members(getattr(p6d_dist_trace, args.scenario), t0=T0, t1=T1)
     start = time.perf_counter()
 
     def stamp(text: str) -> None:
@@ -72,9 +76,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         stamp(f"{args.n} members in {directory}")
     if args.analyse:
-        from p6d_dist_analysis import analyse
+        import p6d_dist_analysis
 
-        analyse(paths, runs)
+        p6d_dist_analysis.FIG_PREFIX = args.fig_prefix
+        p6d_dist_analysis.analyse(paths, runs)
         stamp("analysed")
     return 0
 

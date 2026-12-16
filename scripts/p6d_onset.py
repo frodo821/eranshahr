@@ -118,6 +118,7 @@ def crises(evs: Sequence[Any]) -> dict[str, list[tuple[float, float]]]:
 
 
 CRISIS_PENALTY = 0.5  # BorderModelParams.crisis_penalty (the default of every scenario here)
+WAR_MORTALITY = 0.01  # DemographyParams.war_mortality (the default of every scenario here)
 PRODUCT = re.compile(r"X=([\d.]+), ([\d.]+); war score ([+-][\d.]+)")
 INFORMATION = re.compile(
     r"beliefs ([\d.]+), ([\d.]+); costs ([\d.e+-]+), ([\d.e+-]+); paid ([\d.]+), ([\d.]+)"
@@ -130,8 +131,9 @@ def driver(ev: Any) -> str:
     end (``end``), or for an early peace the largest term of the willingness ``u`` summed
     over both sides as ``-ln(1 - .)`` (``weariness``: this war's ``X``; ``score``: the
     loser's ``|s|``; ``crisis``), or with beliefs whether they agree without the costs
-    (``information``: ``E_a - E_b + d_a + d_b <= 0``) or the costs open the range
-    (``costs``)."""
+    (``information``: ``E_a - E_b + d_a + d_b <= 0``), the costs open the range
+    (``costs``) or only the weariness of the war shrinking the demands does
+    (``weariness``, §13.21; the detail's two-decimal rounding counts as costs)."""
     summary = str(ev.summary)
     if "collapse before" in summary:
         return "collapse"
@@ -141,8 +143,12 @@ def driver(ev: Any) -> str:
     detail = str(cause.detail)
     m = INFORMATION.search(detail)
     if m:
-        ea, eb, _, _, da, db = (float(v) for v in m.groups())
-        return "information" if ea - eb + da + db <= 0 else "costs"
+        ea, eb, ca, cb, da, db = (float(v) for v in m.groups())
+        if ea - eb + da + db <= 0:
+            return "information"
+        # the costs open the range by themselves, else the weariness of the war (§13.21)
+        opened = ea - ca + da <= eb + cb - db + 0.005
+        return "costs" if opened or "weary" not in detail else "weariness"
     m = PRODUCT.search(detail)
     if not m:
         return "end"
@@ -207,7 +213,20 @@ def member(
     for y, u, o in zip(b["t"], b["unit"], b["owner"], strict=True):
         if float(y) in YEARS:
             owners.setdefault(float(y), {})[u] = o
+    losses = ens.table(seed, "war_losses")
+    civil_deaths = 0.0
+    if losses.num_rows:  # §13.21: demography's war deaths ~ war_mortality x exposure
+        lr = losses.select(["civil", "exposure"]).to_pydict()
+        civil_deaths = WAR_MORTALITY * sum(
+            x for c, x in zip(lr["civil"], lr["exposure"], strict=True) if c
+        )
+    dem = ens.table(seed, "demography").select(["war_deaths"]).to_pydict()
+    war_deaths = float(sum(dem["war_deaths"]))
+    civil_wars = sum(1 for ev in evs if ev.kind == "secession" and "secede as" in str(ev.summary))
     return {
+        "civil_deaths": civil_deaths,
+        "war_deaths": war_deaths,
+        "civil_wars": civil_wars,
         "rp_wars": len(rp_in),
         "rp_war_years": len(years),
         "rp_onsets": sum(1 for w in rp_in if w[4]),
@@ -298,6 +317,9 @@ def main(argv: list[str] | None = None) -> int:
                 "rome_onsets_per_century",
                 "crisis_share",
                 "crisis_chance",
+                "civil_deaths",
+                "war_deaths",
+                "civil_wars",
             )
         }
         out["peace"] = (
@@ -334,6 +356,9 @@ def main(argv: list[str] | None = None) -> int:
         ("crisis_share", "onsets in target crisis", 2),
         ("crisis_chance", "  chance", 2),
         *((f"sas_iou_{y:.0f}", f"Sasanian IoU {y:.0f}", 2) for y in YEARS),
+        ("civil_wars", "civil wars (secessions)", 0),
+        ("civil_deaths", "civil-war deaths", 0),
+        ("war_deaths", "all war deaths", 0),
     )
     for name, s in table.items():
         print(f"\n{name}")
