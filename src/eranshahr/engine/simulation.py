@@ -74,7 +74,11 @@ from eranshahr.engine.system import (
     load_systems,
     realize_params,
 )
-from eranshahr.features.base import EffectContext, apply_effects, apply_routing_effects
+from eranshahr.features.base import (
+    EffectContext,
+    apply_effects_and_inputs,
+    apply_routing_effects,
+)
 from eranshahr.layers.base import Sample
 from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import MOVEMENT_COST
@@ -220,7 +224,8 @@ class Simulation:
         self._graph_t = math.nan
         self._graph_inputs: dict[str, Any] = {}
         self._graph_why = "start"
-        self._inputs_key: tuple[Any, tuple[str, ...]] | None = None
+        self._routing_seen: dict[str, Any] = {}
+        """The routing effects' inputs as their hooks see them (``apply_effects_and_inputs``)."""
         self._effect_ctx: EffectContext | None = None
         self._env_polities: Any = None
         self._reads_key: Any = None
@@ -455,7 +460,10 @@ class Simulation:
             rng=self.streams,
             polity_state=polities,
         )
-        self._layers = apply_effects(world.effects, ctx) if world.effects else world.layers
+        if world.effects:
+            self._layers, self._routing_seen = apply_effects_and_inputs(world.effects, ctx)
+        else:
+            self._layers, self._routing_seen = world.layers, {}
         self._effect_ctx = ctx
         if (
             self._env_world is None
@@ -527,31 +535,15 @@ class Simulation:
             return world.cost.field(mesh, layers, t)
         return MeshField(mesh, np.ones(mesh.n_nodes))
 
-    def _routing_inputs(self) -> tuple[str, ...]:
-        """The layers the routing effects read (``Effect.routing_inputs``) that exist."""
-        from eranshahr.features.base import load_effects
-
-        key = (self.world.effects, self.world.layers)
-        hit = self._inputs_key
-        if hit is not None and hit[0][0] is key[0] and hit[0][1] is key[1]:
-            return hit[1]
-        names: dict[str, None] = {}
-        for effect in load_effects(self.world.effects) if self.world.effects else ():
-            for name in getattr(effect, "routing_inputs", ()):
-                if name in self.world.layers:
-                    names.setdefault(name, None)
-        out = tuple(names)
-        self._inputs_key = (key, out)
-        return out
-
     def _graph_input_values(self, t: float, cost: MeshField | None = None) -> dict[str, Any]:
         """Log values of the graph's inputs at ``t`` at the mesh nodes: the cost field
-        (``"movement_cost"``) and the routing effects' input layers."""
+        (``"movement_cost"``) and the routing effects' input layers, each as the effect's
+        routing hook sees it (with the overrides of the effects before it)."""
         mesh = self.world.mesh
         c = self._cost_field(t) if cost is None else cost
         out = {MOVEMENT_COST.name: np.log(np.maximum(np.asarray(c.values, float), 1e-300))}
-        for name in self._routing_inputs():
-            v = np.asarray(self.world.layers[name].values(t, mesh.sample_points), dtype=np.float64)
+        for name, layer in self._routing_seen.items():
+            v = np.asarray(layer.values(t, mesh.sample_points), dtype=np.float64)
             out[name] = np.log(np.maximum(v, 1e-6))
         return out
 
@@ -592,7 +584,8 @@ class Simulation:
                 behind = [n for n in _TERRAIN_INPUTS if n in layers]
             prov: dict[Provenance, None] = {}
             for n in behind:
-                for p in layers[n].sample(t, probe).provenances:
+                seen = self._routing_seen[n] if n in self._routing_seen else layers[n]
+                for p in seen.sample(t, probe).provenances:
                     prov.setdefault(p, None)
             causes.append(
                 Cause(

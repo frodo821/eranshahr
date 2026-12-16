@@ -710,15 +710,38 @@ def apply_effects(effects: Iterable[Effect | str], ctx: EffectContext) -> LayerS
     The result describes the world at ``ctx.t`` (overrides may capture the feature
     geometry of that time): re-apply when the time or the features change.
     """
+    return apply_effects_and_inputs(effects, ctx)[0]
+
+
+def apply_effects_and_inputs(
+    effects: Iterable[Effect | str], ctx: EffectContext
+) -> tuple[LayerSet, dict[str, Any]]:
+    """:func:`apply_effects`, and the layers the routing hooks read
+    (``Effect.routing_inputs`` present in ``ctx.layers``), each as that effect's
+    ``routing`` hook sees it in :func:`apply_routing_effects`: ``ctx.layers`` plus the
+    overrides of its ancestors. Keyed by the layer's name; when routing effects see
+    different versions of one layer, the later ones (in application order) are keyed
+    ``"<layer> (<effect>)"``. The simulation watches these to rebuild the routing graph,
+    so an upstream effect's change of a routing input counts (review 2026-12-17)."""
     ordered, graph = _resolve(effects)
     produced: dict[str, list[tuple[str, tuple[Override, ...]]]] = {}
+    inputs: dict[str, Any] = {}
     for effect in ordered:
         view = _view(ctx, graph.ancestors(effect.name), produced)
         produced[effect.name] = _stamped(effect, effect.overrides(view), ctx.layers)
+        for name in getattr(effect, "routing_inputs", ()):
+            if name not in ctx.layers:
+                continue
+            seen = view.layers[name]
+            if name not in inputs:
+                inputs[name] = seen
+            elif inputs[name] is not seen:
+                inputs[f"{name} ({effect.name})"] = seen
     layers = ctx.layers
     for effect in ordered:
         layers = _stack(layers, produced[effect.name])
-    return LayerSet({name: layers[name] for name in layers})  # new even with no effects
+    # new even with no effects
+    return LayerSet({name: layers[name] for name in layers}), inputs
 
 
 def apply_routing_effects(

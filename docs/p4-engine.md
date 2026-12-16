@@ -78,7 +78,7 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 
 **時間とともに変わる移動のコスト**（P4.4、所有者の指示）：グラフの入力は (a) 地形のコストの場（`movement_cost` 層、なければ
 `TerrainCost` の入力：降水量（乾燥の項）、陸の割合と水深（水位から。§3.11）、標高）と (b) 経路の作用が宣言する層
-（`Effect.routing_inputs`：河川の作用は川の流量 `irrigation_supply`、§3.10）。これらは時間だけでも変わる（CHELSA の世紀ごとの
+（`Effect.routing_inputs`：河川の作用は川の流量 `irrigation_supply`、§3.10。見張るのは、その作用の経路のフックが実際に読む層、すなわち順序で先立つ作用の上書きを積んだ層（`features.base.apply_effects_and_inputs`。2026-12-17 の実装レビューで修正：以前は世界の層そのものを見ていて、先立つ作用が変えた流量では作り直さなかった））。これらは時間だけでも変わる（CHELSA の世紀ごとの
 値の補間、カスピ海の水位、`when` つきの干ばつ）。各時刻、グラフを作った時の値と比べ、入力ごとの変化の指標を
 **ノードの `graph_quantile`（0.99）分位の `|log(x / x_作った時)|`** とし、どれかが `log(1 + graph_change)`（既定 0.2：ノードの 1%
 でコストが 2 割変わる）に達したらその時刻の値で作り直す。指標は 1 年あたり約 4 ms（コストの場と入力の層をノードで読むだけ）。
