@@ -58,6 +58,7 @@ import numpy as np
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.core.rng import RngStreams
 from eranshahr.engine.events import Cause, EventLog, EventRecorder
+from eranshahr.engine.identity import input_identity
 from eranshahr.engine.interventions import (
     BorderIntervention,
     Intervention,
@@ -74,7 +75,11 @@ from eranshahr.engine.system import (
     load_systems,
     realize_params,
 )
-from eranshahr.features.base import EffectContext, apply_effects, apply_routing_effects
+from eranshahr.features.base import (
+    EffectContext,
+    apply_effects_and_inputs,
+    apply_routing_effects,
+)
 from eranshahr.layers.base import Sample
 from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import MOVEMENT_COST
@@ -144,6 +149,35 @@ def _realize_systems(
     return tuple(out), drawn
 
 
+def _qualname(obj: Any) -> str:
+    cls = obj if isinstance(obj, type) else type(obj)
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+_RUN_FILES: Final = ("run.json", "events.parquet", "events.json", "snapshots.npz")
+
+
+def _clear_run_outputs(out: Path, *, refuse: bool) -> None:
+    """Make ``out`` free of an earlier run's outputs (:meth:`Simulation.write`)."""
+    run_json = out / "run.json"
+    legacy = [out / n for n in _RUN_FILES[1:]] + sorted(out.glob("*.parquet"))
+    if not run_json.exists():
+        found = [p.name for p in legacy if p.exists()]
+        if found:
+            raise FileExistsError(
+                f"{out} holds run outputs without a run.json ({', '.join(found[:5])}); "
+                "write to a new directory"
+            )
+        return
+    if refuse:
+        raise FileExistsError(f"{out} already holds a run's outputs (existing='refuse')")
+    listed = json.loads(run_json.read_text(encoding="utf-8")).get("files")
+    old = [out / str(n) for n in listed] if listed is not None else [*legacy, run_json]
+    for p in old:
+        if p.parent == out and p.is_file():
+            p.unlink()
+
+
 class Simulation:
     """One run (see the module docstring).
 
@@ -175,6 +209,9 @@ class Simulation:
         if not (math.isfinite(t0) and math.isfinite(t1) and t0 < t1):
             raise ValueError(f"need finite t0 < t1, got {t0}, {t1}")
         self.world = world
+        self._input_world = world
+        """The world the run starts from (``run.json``'s ``inputs``; interventions are listed
+        apart)."""
         self.t0, self.t1 = float(t0), float(t1)
         self.seed = int(seed)
         self.streams = RngStreams(self.seed)
@@ -229,7 +266,8 @@ class Simulation:
         self._graph_t = math.nan
         self._graph_inputs: dict[str, Any] = {}
         self._graph_why = "start"
-        self._inputs_key: tuple[Any, tuple[str, ...]] | None = None
+        self._routing_seen: dict[str, Any] = {}
+        """The routing effects' inputs as their hooks see them (``apply_effects_and_inputs``)."""
         self._effect_ctx: EffectContext | None = None
         self._env_polities: Any = None
         self._reads_key: Any = None
@@ -273,7 +311,10 @@ class Simulation:
             return
         self._started = True
         t = self.t0
-        self._apply_interventions(t)
+        # layer and state interventions at the start shape what the systems initialise
+        # from; border interventions go to the border system, which initialising resets,
+        # so they wait for the first step (the loop applies them before any system runs)
+        self._apply_interventions(t, systems_ready=False)
         for system in self.scheduler.systems:
             ctx = self._context(system, t)
             out = system.initialize(ctx)
@@ -346,9 +387,16 @@ class Simulation:
 
     # -- interventions and snapshots ---------------------------------------------------------
 
-    def _apply_interventions(self, t: float) -> None:
+    def _apply_interventions(self, t: float, *, systems_ready: bool = True) -> None:
+        """Apply the interventions due at ``t``, in time order (same time: the order they
+        were given). ``systems_ready=False`` (before the systems initialise): border
+        interventions stay pending, in their order, for the next call."""
+        waiting: list[Intervention] = []
         while self._pending and self._pending[0].t <= t + TIME_TOL:
             iv = self._pending.pop(0)
+            if not systems_ready and isinstance(iv, BorderIntervention):
+                waiting.append(iv)
+                continue
             self.applied.append(iv)
             if isinstance(iv, LayerIntervention):
                 self.world = replace(
@@ -379,6 +427,7 @@ class Simulation:
                     Cause("scheduled_time", float(iv.t), "yr", "the intervention's own time"),
                 ),
             )
+        self._pending[:0] = waiting
 
     def _apply_state_intervention(self, iv: StateIntervention, t: float) -> Any:
         old = self.state.get(iv.variable)
@@ -453,7 +502,10 @@ class Simulation:
             rng=self.streams,
             polity_state=polities,
         )
-        self._layers = apply_effects(world.effects, ctx) if world.effects else world.layers
+        if world.effects:
+            self._layers, self._routing_seen = apply_effects_and_inputs(world.effects, ctx)
+        else:
+            self._layers, self._routing_seen = world.layers, {}
         self._effect_ctx = ctx
         if (
             self._env_world is None
@@ -525,31 +577,15 @@ class Simulation:
             return world.cost.field(mesh, layers, t)
         return MeshField(mesh, np.ones(mesh.n_nodes))
 
-    def _routing_inputs(self) -> tuple[str, ...]:
-        """The layers the routing effects read (``Effect.routing_inputs``) that exist."""
-        from eranshahr.features.base import load_effects
-
-        key = (self.world.effects, self.world.layers)
-        hit = self._inputs_key
-        if hit is not None and hit[0][0] is key[0] and hit[0][1] is key[1]:
-            return hit[1]
-        names: dict[str, None] = {}
-        for effect in load_effects(self.world.effects) if self.world.effects else ():
-            for name in getattr(effect, "routing_inputs", ()):
-                if name in self.world.layers:
-                    names.setdefault(name, None)
-        out = tuple(names)
-        self._inputs_key = (key, out)
-        return out
-
     def _graph_input_values(self, t: float, cost: MeshField | None = None) -> dict[str, Any]:
         """Log values of the graph's inputs at ``t`` at the mesh nodes: the cost field
-        (``"movement_cost"``) and the routing effects' input layers."""
+        (``"movement_cost"``) and the routing effects' input layers, each as the effect's
+        routing hook sees it (with the overrides of the effects before it)."""
         mesh = self.world.mesh
         c = self._cost_field(t) if cost is None else cost
         out = {MOVEMENT_COST.name: np.log(np.maximum(np.asarray(c.values, float), 1e-300))}
-        for name in self._routing_inputs():
-            v = np.asarray(self.world.layers[name].values(t, mesh.sample_points), dtype=np.float64)
+        for name, layer in self._routing_seen.items():
+            v = np.asarray(layer.values(t, mesh.sample_points), dtype=np.float64)
             out[name] = np.log(np.maximum(v, 1e-6))
         return out
 
@@ -590,7 +626,8 @@ class Simulation:
                 behind = [n for n in _TERRAIN_INPUTS if n in layers]
             prov: dict[Provenance, None] = {}
             for n in behind:
-                for p in layers[n].sample(t, probe).provenances:
+                seen = self._routing_seen[n] if n in self._routing_seen else layers[n]
+                for p in seen.sample(t, probe).provenances:
                     prov.setdefault(p, None)
             causes.append(
                 Cause(
@@ -662,16 +699,26 @@ class Simulation:
         """Wall time spent per system and on the environment (effects, routing graph)."""
         return ", ".join(f"{k} {v:.1f} s" for k, v in sorted(self.timings.items()))
 
-    def write(self, directory: str | Path) -> dict[str, Path]:
+    def write(self, directory: str | Path, *, existing: str = "replace") -> dict[str, Path]:
         """Write the outputs under ``directory``: ``<table>.parquet`` per table,
         ``events.parquet`` (flat), ``events.json`` (structured: ``EventLog.to_records``),
-        ``snapshots.npz`` and ``run.json`` (the run's identity,
-        systems, order, interventions and timings)."""
+        ``snapshots.npz`` and ``run.json`` (the run's identity, systems, order,
+        interventions, timings and the files written).
+
+        A directory holds one run's outputs. ``existing``: what to do when it already
+        holds a run's (review 2026-12-17: an earlier run's files mixed in): ``"replace"``
+        (default) removes the earlier run's files first (those its ``run.json`` lists;
+        written before the list: ``run.json``, ``events.*``, ``snapshots.npz`` and the
+        ``*.parquet`` files); ``"refuse"`` raises ``FileExistsError``. Output-like files
+        without a ``run.json`` are never removed (``FileExistsError``)."""
         import pyarrow as pa
         import pyarrow.parquet as pq
 
+        if existing not in ("replace", "refuse"):
+            raise ValueError(f"existing must be 'replace' or 'refuse', got {existing!r}")
         out = Path(directory)
         out.mkdir(parents=True, exist_ok=True)
+        _clear_run_outputs(out, refuse=existing == "refuse")
         paths = dict(self.recorder.write_parquet(out))
         rows = self.log.rows()
         events = out / "events.parquet"
@@ -704,10 +751,31 @@ class Simulation:
                 {"t": iv.t, "applied_at": at, "name": iv.name, "describe": iv.describe()}
                 for iv, at in zip(self.applied, self.applied_at, strict=True)
             ],
-            "mesh": {"nodes": self.world.mesh.n_nodes, "triangles": self.world.mesh.n_triangles},
+            "mesh": {
+                "nodes": self.world.mesh.n_nodes,
+                "triangles": self.world.mesh.n_triangles,
+                "crs": self.world.mesh.crs,
+                "fingerprint": self.world.mesh.fingerprint,
+            },
             "timings_s": {k: round(v, 3) for k, v in sorted(self.timings.items())},
         }
+        from eranshahr.analysis.ensemble import code_version  # analysis imports the engine
+
+        # what the run read and how it was set up (F5; review 2026-12-17)
+        meta["inputs"] = input_identity(self._input_world, self.t0, self.t1)
+        meta["code"] = code_version()
+        meta["settings"] = {
+            "effects": [
+                {"name": getattr(e, "name", str(e)), "type": _qualname(e)}
+                for e in self._input_world.effects
+            ],
+            "effects_every_step": self.effects_every_step,
+            "graph_quantile": self.graph_quantile,
+            "snapshot_times": list(self._snapshot_times),
+            "snapshot_variables": list(self.snapshot_variables),
+        }
         run_json = out / "run.json"
+        meta["files"] = sorted({p.name for p in paths.values()} | {run_json.name})
         run_json.write_text(json.dumps(meta, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         paths["run"] = run_json
         return paths

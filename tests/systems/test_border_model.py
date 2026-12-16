@@ -17,6 +17,7 @@ from systems_support import make_world, run
 
 from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.data.cities import CityPosition, CitySpec, city_layer
+from eranshahr.engine import BorderIntervention
 from eranshahr.features.ids import feature_id, parse_id
 from eranshahr.features.partition import PartitionLayer
 from eranshahr.mesh.fields import MeshField
@@ -25,6 +26,7 @@ from eranshahr.space.routing import RoutingGraph
 from eranshahr.state.borders import (
     POLITY_STATE,
     BorderChange,
+    MergeUnits,
     Occupy,
     PolityRecord,
     PolityState,
@@ -1931,3 +1933,93 @@ def test_trade_frictions_need_a_border_state() -> None:
     trade = TradeSystem(TradeParams(hinterland=20_000.0, war_closure=0.5), step=1.0)
     with pytest.raises(ValueError, match="border state"):
         run(world, [trade], start, years=1.0)
+
+
+def three_polities() -> PolityState:
+    """E holds one unit and fights W and R (both external, far stronger) at once."""
+    own = {NW: W, SW: W, NE: E, SE: R}
+    recs = {
+        p: PolityRecord(p, {**PROPS, "external_strength": 1000.0}, external=True) for p in (W, R)
+    }
+    return PolityState(layer(), own, own, {**recs, E: PolityRecord(E, PROPS)})
+
+
+@pytest.mark.parametrize("rule", ["possession", "older_war"])
+def test_two_peaces_of_a_year_cede_a_unit_once_whatever_the_war_order(rule: str) -> None:
+    """Review 2026-12-17: both peaces ended in the same year and each ceded E's unit, the
+    later overwriting the earlier; the owner depended on the order of the wars (§13.25)."""
+    wars = (War("w-e", 0.0, 1.0, (W, E)), War("r-e", 0.0, 1.0, (R, E)))
+    seen = []
+    for order in (wars, wars[::-1]):
+        p = BorderModelParams(
+            wars=order,
+            cohesion=False,
+            peace_hazard=0.0,
+            march_range=1.0,
+            peace_hazard_form="information",
+            cession_priority=rule,
+        )
+        sim = go([BorderModel(p)], three_polities(), years=2.0)
+        rows = sim.recorder.rows("cessions")
+        assert len(rows) == 1  # one transfer of NE, by one peace
+        (row,) = rows
+        assert (row["unit"], row["owner_before"]) == (str(NE), str(E))
+        assert owners(sim)[1.0][str(NE)][0] == row["owner_after"]
+        treaties = events(sim, "treaty")
+        assert sum(e.magnitude for e in treaties) == 1.0
+        (lost,) = [e for e in treaties if e.magnitude == 0.0]
+        assert causes_of(lost)["ceded in another peace"] == 1.0
+        seen.append((row["war"], row["owner_after"]))
+    assert seen[0] == seen[1]
+    if rule == "older_war":  # same start: the war's name decides
+        assert seen[0] == ("r-e", str(R))
+    with pytest.raises(ValueError, match="cession_priority"):
+        BorderModelParams(cession_priority="last")
+
+
+def test_a_merge_moves_the_capital_to_the_merged_unit() -> None:
+    """Review 2026-12-17: merging the capital's unit left the capital at a unit that no
+    longer existed (``KeyError``); it moves to the unit holding the old one's place."""
+    west = feature_id("unit", "west")
+    src = Source(SourceKind.HISTORICAL, "test chronicle", "fol. 2")
+    merge = BorderChange(1.0, (MergeUnits(NW, SW, west),), src, "merge")
+    model = BorderModel(BorderModelParams(capital=True))
+    sim = go(
+        [model, PolitySystem()],
+        state(),
+        years=3.0,
+        interventions=[BorderIntervention(1.0, "combine", merge)],
+    )
+    o = owners(sim)
+    assert o[2.0][str(west)][0] == str(W)
+    assert str(NW) not in o[2.0]
+    assert model._seat[W] == west
+
+
+@pytest.mark.parametrize("field_share", [0.2, 1.0])
+def test_the_field_army_cost_is_proportional_to_the_whole_committed_force(
+    field_share: float,
+) -> None:
+    """Owner decision 2026-12-17 (§13.25): each war costs its own army once; a polity's
+    burden is the sum over its wars (two fronts at 0.2 cost twice one front; with
+    ``field_share`` 1 two fronts split the army, so the cost stays)."""
+    wars = (War("w-e", 1.0, 5.0, (W, E)), War("w-r", 1.0, 5.0, (W, R)))
+    own = {NW: W, SW: W, NE: E, SE: R}
+    start = PolityState(layer(), own, own, {p: PolityRecord(p, PROPS) for p in (W, R, E)})
+    rows = []
+    for k in (1, 2):
+        p = BorderModelParams(
+            wars=wars[:k],
+            bargaining=False,
+            cohesion=False,
+            peace_hazard=0.0,
+            fiscal_field=True,
+            field_share=field_share,
+        )
+        model = BorderModel(p)
+        sim = go([model, PolitySystem()], start, years=2.0)
+        share = model._army_share[W]
+        rows.append((k * share, exhaustion_rows(sim)[1.0, str(W)]["burden"]))
+    (one, b1), (two, b2) = rows
+    assert b1 > 0
+    assert b2 / two == pytest.approx(b1 / one)

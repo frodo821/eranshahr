@@ -223,3 +223,41 @@ def test_an_intervention_replans_from_its_time() -> None:
         go_plan(HistoricalBorders(plan=plan), plan, interventions=[bad])
     with pytest.raises(ValueError, match="no border change named"):
         go(HistoricalBorders(CHANGES), interventions=[bad])
+
+
+def test_a_border_intervention_at_the_start_is_kept() -> None:
+    # an intervention at the run's first instant counts as one a year later would
+    # (border interventions reach the system after it initialises; review 2026-12-17)
+    def at(t: float, t0: float = 0.0) -> dict[str, str]:
+        iv = BorderIntervention(t, "switch", CHANGES[1], suppress=("ne falls",))
+        sim = go(HistoricalBorders(CHANGES[:1]), years=4.0, t0=t0, interventions=[iv])
+        assert sim.applied_at == [t]
+        return owners(sim)[t0 + 3.0]
+
+    first = at(0.0)
+    assert first == at(1.0)
+    assert (first[str(NE)], first[str(SE)]) == (str(E), str(W))
+    # a run starting inside the timeline: the catch-up first, then the intervention
+    late = go(
+        HistoricalBorders(CHANGES),
+        years=3.0,
+        t0=5.0,
+        interventions=[BorderIntervention(5.0, "no peace", suppress=("peace",))],
+    )
+    assert owners(late)[7.0][str(SE)] == str(W)
+    # with a plan, an intervention at the start replans from the start
+    plan = quadrant_plan()
+    n = feature_id("polity", "n")
+    iv = BorderIntervention(0.0, "no new polity", suppress=(suppress_actor(n),))
+    o = owners(go_plan(HistoricalBorders(plan=plan), plan, interventions=[iv]))
+    assert o[8.0][str(SE)] == str(E)
+
+
+def test_border_interventions_at_one_time_apply_in_the_order_given() -> None:
+    to_w = BorderChange(0.0, (Transfer((SE,), W, "conquest"),), SRC, "war")
+    to_e = BorderChange(0.0, (Transfer((SE,), E, "cession"),), SRC, "treaty")
+    for t in (0.0, 2.0):
+        ivs = [BorderIntervention(t, "to w", to_w), BorderIntervention(t, "to e", to_e)]
+        a = owners(go(HistoricalBorders(()), years=3.0, interventions=ivs))
+        b = owners(go(HistoricalBorders(()), years=3.0, interventions=ivs[::-1]))
+        assert (a[2.0][str(SE)], b[2.0][str(SE)]) == (str(E), str(W))

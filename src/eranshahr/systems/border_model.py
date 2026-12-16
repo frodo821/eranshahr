@@ -240,6 +240,13 @@ renewal) are listed in ``docs/p6-borders.md`` §13.8."""
 
 _SOURCE = "borders.model"
 
+CESSION_PRIORITIES: tuple[str, ...] = ("possession", "older_war")
+"""Which peace takes a unit that two peaces of the same year cede
+(``BorderModelParams.cession_priority``, ``docs/p6-borders.md`` §13.25): ``"possession"``
+the receiver that controls the unit at the peace, then as ``"older_war"``: the war that
+started first, then the war's name, then the receiver's id. Either way a unit is ceded
+at most once a year and the result does not depend on the order of the wars."""
+
 ONSET_TERMS: frozenset[str] = frozenset(
     {"length", "parity", "shift", "rivalry", "claims", "weakness", "food", "steppe", "fitness"}
 )
@@ -342,6 +349,9 @@ class BorderModelParams(BorderParams):
     winner ``exp(-c_winner(x_u)/λ)``."""
     peace_hazard_form: str = "product"
     """The early-peace hazard: a name of :data:`PEACE_HAZARDS`."""
+    cession_priority: str = "possession"
+    """The rule for a unit two peaces of the same year cede: a name of
+    :data:`CESSION_PRIORITIES`."""
     cohesion: bool = True
     """Cohesion and succession crises (§13.3)."""
     loss_stress: Param = 5.0
@@ -631,6 +641,10 @@ class BorderModelParams(BorderParams):
         if self.peace_hazard_form not in PEACE_HAZARDS:
             raise ValueError(
                 f"unknown peace_hazard_form {self.peace_hazard_form!r}: {sorted(PEACE_HAZARDS)}"
+            )
+        if self.cession_priority not in CESSION_PRIORITIES:
+            raise ValueError(
+                f"unknown cession_priority {self.cession_priority!r}: {list(CESSION_PRIORITIES)}"
             )
         if not self.drift_min_step > 0:
             raise ValueError("drift_min_step must be > 0")
@@ -928,6 +942,25 @@ class _Occupation:
     event: int
 
 
+@dataclass
+class _Peace:
+    """A peace of the year before the events and changes (``BorderModel._treaties``):
+    the units it cedes by receiver and gives back, and ``lost``, the units it would cede
+    that another peace of the year takes (``cession_priority``)."""
+
+    war: War
+    rule: str
+    ceded: dict[FeatureId, list[FeatureId]]
+    back: list[FeatureId]
+    parents: list[int]
+    bargained: tuple[Cause, ...]
+    reunion: tuple[Cause, ...]
+    deal: str
+    early: Cause | None
+    hold: float
+    lost: list[FeatureId] = field(default_factory=list)
+
+
 class BorderModel(HistoricalBorders):
     """The border system with the border model (see the module docstring). Arguments as
     :class:`HistoricalBorders` (``changes`` or ``plan`` replayed before ``until``) and
@@ -943,6 +976,7 @@ class BorderModel(HistoricalBorders):
             "war_beliefs": TableSpec(("t", "war")),
             "armies": TableSpec(("t", "war", "side")),
             "war_onset": TableSpec(("t", "a", "b")),
+            "cessions": TableSpec(("t", "war", "unit"), values=()),
         }
     )
 
@@ -1034,6 +1068,9 @@ class BorderModel(HistoricalBorders):
         """The polities that lost their capital to another polity this year."""
         self._seat_was: dict[FeatureId, FeatureId] = {}
         """The lost capital of a polity that held no unit to move it to."""
+        self._seat_point: dict[FeatureId, tuple[float, float]] = {}
+        """A point inside each capital unit of ``_seat`` and ``_seat_was`` (by unit), to
+        find it again when a change merges, splits or renames units."""
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -1254,6 +1291,7 @@ class BorderModel(HistoricalBorders):
             return []
         work = state
         out: list[BorderChange] = []
+        self._repoint_seats(state)
         self._step_treaties = []
         self._crisis_now = t
         found = self._found(ctx, work)
@@ -1320,11 +1358,14 @@ class BorderModel(HistoricalBorders):
         people: Mapping[FeatureId, float],
         fiscal: float,
         in_area: float = 1.0,
+        war_fiscal: float | None = None,
     ) -> None:
         """Add the year's weariness of each war ``pol`` fights to that war's (§13.17):
         its war year, its casualties (attrition and battle and siege losses in it), the
         people its enemies occupy (times ``in_area``, its share in the area, with
-        ``whole_polity_shares``), and an equal share of the polity's extra spending."""
+        ``whole_polity_shares``), and an equal share of the polity's extra spending
+        ``fiscal`` (``war_fiscal`` given, ``fiscal_field``: each war's own field-army
+        cost instead, once, to each war whose sides are all active; §13.25)."""
         p = self.params
         dt = ctx.dt
         wars = [w for w in self._active_wars(ctx.t) if pol in w.sides]
@@ -1355,9 +1396,11 @@ class BorderModel(HistoricalBorders):
                 losing = max(0.0, -sc) if pol == w.sides[0] else max(0.0, sc)
                 gain *= 1.0 + beta * losing
             key = (pol, w.name)
-            self._war_weariness[key] = (
-                self._war_weariness.get(key, 0.0) + dt * gain + fiscal / len(wars)
-            )
+            if war_fiscal is None:
+                spent = fiscal / len(wars)
+            else:
+                spent = war_fiscal if set(w.sides) <= set(state.active) else 0.0
+            self._war_weariness[key] = self._war_weariness.get(key, 0.0) + dt * gain + spent
 
     def war_exhaustion(self, polity: FeatureId, war: str) -> float:
         """``X`` of ``polity`` in the war ``war`` (``war_weariness``): ``1 - exp(-W)`` of
@@ -1394,6 +1437,7 @@ class BorderModel(HistoricalBorders):
             measured = pol in strength and surplus.get(pol, 0.0) > 0
             level = own / surplus[pol] if measured else 0.0
             casualties = burden = occupied = 0.0
+            war_cost: float | None = None
             in_area = 1.0
             if p.whole_polity_shares:  # the share of the polity in the area (§13.23)
                 inside = strength.get(pol, 0.0)
@@ -1408,7 +1452,14 @@ class BorderModel(HistoricalBorders):
                 # the extra burden over the last peace year's (the first war year's if the
                 # polity was never at peace in the run)
                 if p.fiscal_field:  # the field army's extra cost this year (§13.24)
-                    burden = param(p.field_cost) * self._army_share.get(pol, 0.0) * level
+                    # each war's from its own army (its share of the soldiers), the
+                    # polity's the sum over its wars (2026-12-17 owner decision, §13.25)
+                    war_cost = param(p.field_cost) * self._army_share.get(pol, 0.0) * level
+                    burden = war_cost * sum(
+                        1
+                        for w in self._active_wars(t)
+                        if pol in w.sides and set(w.sides) <= set(state.active)
+                    )
                 elif measured:
                     burden = level - self._peace_burden.setdefault(pol, level)
                     if p.whole_polity_shares:
@@ -1437,7 +1488,12 @@ class BorderModel(HistoricalBorders):
                     fiscal = param(p.fiscal_weariness) * dt * burden
                 w1 = w0 + dt * gain + fiscal
                 if p.war_weariness:
-                    self._war_gain(ctx, state, pol, shares.get(pol, {}), people, fiscal, in_area)
+                    war_fiscal = (
+                        None if war_cost is None else param(p.fiscal_weariness) * dt * war_cost
+                    )
+                    self._war_gain(
+                        ctx, state, pol, shares.get(pol, {}), people, fiscal, in_area, war_fiscal
+                    )
             else:
                 if measured:
                     self._peace_burden[pol] = level
@@ -1681,6 +1737,7 @@ class BorderModel(HistoricalBorders):
                 u = unit_of.get(city)
                 if u is not None and u in held:
                     self._seat[pol] = u
+                    self._mark_seat(state, u)
                     if u != old:
                         ctx.log.event(
                             "capital",
@@ -1715,6 +1772,7 @@ class BorderModel(HistoricalBorders):
                 people = self._unit_totals(ctx, state, POPULATION)
             new = max(held, key=lambda u: (people.get(u, 0.0), str(u)))
             self._seat[pol] = new
+            self._mark_seat(state, new)
             why = (
                 f"lost {old} (now held by {state.controller[old]})"
                 if old is not None
@@ -1733,6 +1791,34 @@ class BorderModel(HistoricalBorders):
                     ),
                 ),
             )
+
+    def _mark_seat(self, state: PolityState, u: FeatureId) -> None:
+        pt = state.units.geometry(u).representative_point()
+        self._seat_point[u] = (float(pt.x), float(pt.y))
+
+    def _repoint_seats(self, state: PolityState) -> None:
+        """Capitals whose unit a border change removed (merged, split, replaced) move to
+        the unit that now holds the old unit's point (review 2026-12-17; none there: the
+        polity has no capital and takes one in ``_update_capitals``)."""
+        ids = set(state.units.ids)
+        gone = {u for u in (*self._seat.values(), *self._seat_was.values()) if u not in ids}
+        if not gone:
+            return
+        order = sorted(gone, key=str)
+        found = state.units.locate([self._seat_point[u] for u in order])
+        to = {
+            u: (state.units.ids[int(k)] if k >= 0 else None)
+            for u, k in zip(order, found, strict=True)
+        }
+        for seats in (self._seat, self._seat_was):
+            for pol, u in list(seats.items()):
+                if u in gone:
+                    new = to[u]
+                    if new is None:
+                        del seats[pol]
+                    else:
+                        seats[pol] = new
+                        self._seat_point[new] = self._seat_point[u]
 
     def _capital_cost(
         self, ctx: SystemContext, state: PolityState, polity: FeatureId
@@ -2731,7 +2817,7 @@ class BorderModel(HistoricalBorders):
                 or all(state.controller[u] in sides[win] for u in units)
             )
             for u in sorted(units, key=lambda u: (-vals[u], str(u))):
-                if u in self._occupations:  # held in another war: not this peace's
+                if self._held_elsewhere(u, w):  # not this peace's
                     continue
                 c = state.controller[u]
                 held = c in sides[win]
@@ -2749,7 +2835,7 @@ class BorderModel(HistoricalBorders):
         sa, sb = sides[a], sides[b]
         for u in state.units.ids:
             c, o = state.controller[u], state.owner[u]
-            if c == o or u in given or u in self._occupations:
+            if c == o or u in given or self._held_elsewhere(u, w):
                 continue
             if (c in sa and o in sb) or (c in sb and o in sa):
                 back.append(u)
@@ -2766,6 +2852,13 @@ class BorderModel(HistoricalBorders):
             Cause("value ceded", got),
         )
         return ceded, back, causes, f"bargaining, war score {score:+.2f}"
+
+    def _held_elsewhere(self, u: FeatureId, w: War) -> bool:
+        """Whether ``u`` is occupied in a war other than ``w`` (that war's peace or
+        campaigns decide it). The year's peaces all see the occupations as they were
+        before any of them, so no peace depends on which war is settled first."""
+        o = self._occupations.get(u)
+        return o is not None and o.war != w.name
 
     def _reunited(self, state: PolityState, w: War, win: FeatureId | None) -> list[FeatureId]:
         """The units that go back to the parent at the peace of a civil war (§13.3): a
@@ -2807,8 +2900,14 @@ class BorderModel(HistoricalBorders):
         )
 
     def _treaties(self, ctx: SystemContext, state: PolityState) -> list[BorderChange]:
+        """The peaces of the year, all from ``state`` (the occupations as they were before
+        any of them): each war's terms, then the units two peaces cede resolved by
+        ``cession_priority`` (a unit is ceded at most once), then the events, claims,
+        the ``cessions`` table and the changes from the cessions that remain."""
         t = ctx.t
         out = []
+        peaces: list[_Peace] = []
+        ended_occupations: list[FeatureId] = []
         for w in self._wars():
             if w.name in self._settled:
                 continue
@@ -2834,8 +2933,9 @@ class BorderModel(HistoricalBorders):
             bargained: tuple[Cause, ...] = ()
             reunion: tuple[Cause, ...] = ()
             deal = ""
+            ended_occupations += held
             if self.params.bargaining and rule != "status_quo":
-                records = {u: self._occupations.pop(u) for u in held}
+                records = {u: self._occupations[u] for u in held}
                 parents = [o.event for o in records.values()]
                 ceded, back, bargained, deal = self._bargain(ctx, state, w, sides, winner)
                 # every occupation of this war not ceded ends, whichever side its owner is
@@ -2848,7 +2948,7 @@ class BorderModel(HistoricalBorders):
                 ]
                 held = []
             for u in held:
-                o = self._occupations.pop(u)
+                o = self._occupations[u]
                 parents.append(o.event)
                 if state.controller.get(u) != o.by or o.by not in state.active:
                     continue
@@ -2888,6 +2988,15 @@ class BorderModel(HistoricalBorders):
             # an ended polity receives nothing: a unit held for it goes back to its owner
             for to in [to for to in ceded if to not in state.active]:
                 back += [u for u in ceded.pop(to) if state.controller[u] != state.owner[u]]
+            peaces.append(
+                _Peace(w, rule, ceded, back, parents, bargained, reunion, deal, early, hold)
+            )
+        for u in ended_occupations:  # this year's peaces end their wars' occupations
+            self._occupations.pop(u, None)
+        self._resolve_cessions(state, peaces)
+        for peace in peaces:
+            w, rule, ceded, back = peace.war, peace.rule, peace.ceded, peace.back
+            bargained, early, hold = peace.bargained, peace.early, peace.hold
             ops: list[Any] = [
                 Transfer(tuple(us), to, kind="cession")
                 for to, us in sorted(ceded.items(), key=lambda kv: str(kv[0]))
@@ -2897,7 +3006,7 @@ class BorderModel(HistoricalBorders):
             n_ceded = sum(len(v) for v in ceded.values())
             how = "hold rule" if rule == "hold" else f"historical outcome {rule!r}"
             if bargained:
-                how = deal if rule == "hold" else f"{how}, {deal}"
+                how = peace.deal if rule == "hold" else f"{how}, {peace.deal}"
             if early is not None:
                 how = f"{early.name} before {w.end:g}, {how}"
             renewed = any(w is r for r in (*self._renewed, *self._onsets))
@@ -2915,7 +3024,17 @@ class BorderModel(HistoricalBorders):
             )
             if rule == "hold" and not bargained:
                 causes = (*causes, Cause("hold_years", hold, "years"))
-            causes = (*causes, *bargained, *reunion)
+            causes = (*causes, *bargained, *peace.reunion)
+            if peace.lost:
+                causes = (
+                    *causes,
+                    Cause(
+                        "ceded in another peace",
+                        float(len(peace.lost)),
+                        "units",
+                        detail=f"cession_priority {self.params.cession_priority!r}",
+                    ),
+                )
             if early is not None:
                 xs = (Cause(f"exhaustion {s}", self.exhaustion(s)) for s in w.sides)
                 causes = (*causes, early, *xs)
@@ -2926,18 +3045,28 @@ class BorderModel(HistoricalBorders):
                 unit="units",
                 region="|".join(str(s) for s in w.sides),
                 causes=causes,
-                caused_by=parents,
+                caused_by=peace.parents,
             )
             self._treaty_events.append(ev.id)
             self._step_treaties.append(ev.id)
             if self.params.renewal and not self._is_civil(w):
                 self._truce(ctx, state, w, bargained, ev.id)
-            if self.params.onset:  # the claims (§13.16)
-                for to, us in ceded.items():
-                    for u in us:
-                        frm = state.owner[u]
-                        if frm != to:
-                            self._claims.setdefault((frm, to), []).append((u, t))
+            for to, us in sorted(ceded.items(), key=lambda kv: str(kv[0])):
+                for u in us:
+                    frm = state.owner[u]
+                    if frm == to:
+                        continue
+                    if self.params.onset:  # the claims (§13.16)
+                        self._claims.setdefault((frm, to), []).append((u, t))
+                    if self.params.table:
+                        ctx.record(
+                            "cessions",
+                            war=w.name,
+                            unit=str(u),
+                            owner_before=str(frm),
+                            owner_after=str(to),
+                            event=ev.id,
+                        )
             self._losers |= {state.owner[u] for us in ceded.values() for u in us}
             if ops:
                 out.append(
@@ -2951,6 +3080,38 @@ class BorderModel(HistoricalBorders):
                     )
                 )
         return out
+
+    def _resolve_cessions(self, state: PolityState, peaces: Sequence[_Peace]) -> None:
+        """Cede each unit at most once in the year (§13.25): a unit two peaces (or two
+        receivers) cede goes to the first by ``cession_priority``; the others drop it
+        (``_Peace.lost``). A unit ceded is no longer given back by another peace."""
+        rule = self.params.cession_priority
+        claims: dict[FeatureId, list[tuple[int, FeatureId]]] = {}
+        for k, peace in enumerate(peaces):
+            for to, us in peace.ceded.items():
+                for u in us:
+                    claims.setdefault(u, []).append((k, to))
+
+        def rank(u: FeatureId, claim: tuple[int, FeatureId]) -> tuple[Any, ...]:
+            w, to = peaces[claim[0]].war, claim[1]
+            first = (w.start, w.name, str(to))
+            if rule == "possession":
+                return (state.controller[u] != to, *first)
+            return first
+
+        for u, cs in claims.items():
+            if len(cs) < 2:
+                continue
+            keep = min(cs, key=lambda c: rank(u, c))
+            for c in cs:
+                if c != keep:
+                    peace = peaces[c[0]]
+                    peace.ceded[c[1]].remove(u)
+                    if u not in peace.lost:
+                        peace.lost.append(u)
+        for peace in peaces:
+            peace.ceded = {to: us for to, us in peace.ceded.items() if us}
+            peace.back = [u for u in peace.back if u not in claims]
 
     def _ended(
         self, ctx: SystemContext, state: PolityState, changes: Sequence[BorderChange]

@@ -3,7 +3,8 @@ flow) change by more than ``graph_change`` at the ``graph_quantile`` of the node
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -12,6 +13,7 @@ import pytest
 from eranshahr.core.time import Interval
 from eranshahr.engine import LayerIntervention, Simulation
 from eranshahr.engine.system import System, SystemContext
+from eranshahr.features.base import Effect, EffectContext
 from eranshahr.features.ids import feature_id
 from eranshahr.features.river import HYDRAULICS, Boats, RiverEffect, RiverLayer
 from eranshahr.layers import ConstantLayer, FunctionLayer, LayerSet, Override
@@ -158,3 +160,28 @@ def test_rebuilds_are_deterministic_and_interventions_still_rebuild_at_once() ->
     blockade = LayerIntervention(2.0, "precipitation", Override.scale("salt", 1.01))
     sim = simulate(river_world(False), interventions=[blockade])
     assert sim.graph_builds == [(0.0, "start"), (2.0, "world")]
+
+
+class Dry(Effect):
+    """An upstream effect: the river flow x0.7 in years [3, 6), before the rivers."""
+
+    name = "dry"
+    before = ("rivers",)
+
+    def overrides(self, ctx: EffectContext) -> Mapping[str, Sequence[Override]]:
+        return {"irrigation_supply": [Override.scale("dry", 0.7, when=Interval(3.0, 6.0))]}
+
+
+def test_the_watch_sees_the_routing_input_after_upstream_effects() -> None:
+    """Review 2026-12-17: the watch read the world's layer, not the one the river's
+    routing hook reads (with the overrides of the effects before it), so a drought made
+    by an upstream effect never rebuilt the graph."""
+    world = river_world(False)
+    world = replace(world, effects=(Dry(), *world.effects))
+    every = simulate(world, effects_every_step=True)
+    watched = simulate(world)
+    assert rows(watched, "boats") == rows(every, "boats")
+    assert rows(watched, "boats")[3:6] == [0.0] * 3
+    assert [t for t, _ in watched.graph_builds] == [0.0, 3.0, 6.0]
+    (first, _) = watched.log.query(kind="routing_graph")
+    assert any("dry" in str(p) for c in first.causes for p in c.provenance)

@@ -203,6 +203,30 @@ def test_outputs_are_written(tmp_path: Path) -> None:
     assert (tmp_path / "events.parquet").is_file()
 
 
+def test_a_second_run_in_the_same_directory_leaves_none_of_the_first(tmp_path: Path) -> None:
+    """Review 2026-12-17: a later run without snapshots left the earlier run's
+    ``snapshots.npz`` (times 0 and 2) beside its own outputs."""
+    first = Simulation(
+        rain_world(), [Rain()], t0=0, t1=3, snapshot_times=[0, 2], snapshot_variables=["rain"]
+    )
+    first.run().write(tmp_path)
+    assert (tmp_path / "snapshots.npz").is_file()
+    (tmp_path / "notes.txt").write_text("mine")
+    second = Simulation(rain_world(), [Rain()], t0=0, t1=2).run()
+    with pytest.raises(FileExistsError, match="refuse"):
+        second.write(tmp_path, existing="refuse")
+    second.write(tmp_path)
+    assert not (tmp_path / "snapshots.npz").exists()
+    assert (tmp_path / "notes.txt").read_text() == "mine"  # not a run's file
+    meta = json.loads((tmp_path / "run.json").read_text())
+    assert meta["t1"] == 2
+    assert set(meta["files"]) == {p.name for p in tmp_path.iterdir()} - {"notes.txt"}
+    # a run's files without a run.json are not removed
+    (tmp_path / "run.json").unlink()
+    with pytest.raises(FileExistsError, match="without a run"):
+        second.write(tmp_path)
+
+
 def test_snapshot_keys_are_exact(tmp_path: Path) -> None:
     """Regression: keys used ``{t:g}`` (6 significant digits), so 1000.25 and 1000.3
     or 1234567 and 1234570 collided."""
@@ -215,3 +239,41 @@ def test_snapshot_keys_are_exact(tmp_path: Path) -> None:
     assert set(back) == set(snaps)
     for key, values in snaps.items():
         np.testing.assert_array_equal(back[key], values)
+
+
+def test_run_json_records_the_data_and_settings_of_a_single_run(tmp_path: Path) -> None:
+    """Review 2026-12-17 (F5): a single run with another data version and values wrote
+    the same ``run.json`` apart from the timings."""
+    from ensemble_support import MESH, Toy
+
+    from eranshahr.data.layers import HistoricalLayer
+    from eranshahr.data.licence import Licence, Redistribution
+    from eranshahr.engine.build import simulation
+    from eranshahr.layers import LayerSet
+
+    lic = Licence("CC0-1.0", "toy", "toy", Redistribution.FREE)
+
+    def run(version: str, rainfall: float) -> dict[str, Any]:
+        rain = HistoricalLayer(
+            "rain",
+            MESH,
+            [0.0],
+            np.full((1, MESH.n_nodes), rainfall),
+            source="toy",
+            detail=version,
+            licences=(lic,),
+        )
+        sim = simulation(Toy(), mesh=MESH, layers=LayerSet.of(rain), seed=0, t0=0, t1=1).run()
+        meta: dict[str, Any] = json.loads(sim.write(tmp_path / version)["run"].read_text())
+        meta.pop("timings_s")
+        return meta
+
+    a, b, c = run("v1", 500.0), run("v2", 500.0), run("v1b", 300.0)
+    rain = [m["inputs"]["layers"]["rain"] for m in (a, b, c)]
+    assert any("v1" in p for p in rain[0]["provenance"])
+    assert rain[0]["provenance"] != rain[1]["provenance"]  # the version
+    assert rain[0]["values"] == rain[1]["values"]
+    assert rain[0]["values"] != rain[2]["values"]  # the values
+    assert a["fingerprint"] == b["fingerprint"]  # the same scenario
+    assert {"source", "version"} <= set(a["code"])
+    assert a["settings"]["snapshot_variables"] == []

@@ -400,7 +400,9 @@ class HistoricalBorders(BorderSystem):
     def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
         """As :class:`BorderSystem`, but a run starting inside the timeline catches up:
         the (kept) changes before its start are applied to the initial state (the
-        timeline's start) at once, and the history starts from the result."""
+        timeline's start) at once, and the history starts from the result. Border
+        interventions due at the start come after this (the engine hands them in at the
+        first step, not before initialising, which resets them)."""
         t0 = ctx.t
         tol = TIME_TOL * max(1.0, abs(t0))
         early = [c for c in self.params.changes if c.t < t0 - tol]

@@ -78,7 +78,7 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 
 **時間とともに変わる移動のコスト**（P4.4、所有者の指示）：グラフの入力は (a) 地形のコストの場（`movement_cost` 層、なければ
 `TerrainCost` の入力：降水量（乾燥の項）、陸の割合と水深（水位から。§3.11）、標高）と (b) 経路の作用が宣言する層
-（`Effect.routing_inputs`：河川の作用は川の流量 `irrigation_supply`、§3.10）。これらは時間だけでも変わる（CHELSA の世紀ごとの
+（`Effect.routing_inputs`：河川の作用は川の流量 `irrigation_supply`、§3.10。見張るのは、その作用の経路のフックが実際に読む層、すなわち順序で先立つ作用の上書きを積んだ層（`features.base.apply_effects_and_inputs`。2026-12-17 の実装レビューで修正：以前は世界の層そのものを見ていて、先立つ作用が変えた流量では作り直さなかった））。これらは時間だけでも変わる（CHELSA の世紀ごとの
 値の補間、カスピ海の水位、`when` つきの干ばつ）。各時刻、グラフを作った時の値と比べ、入力ごとの変化の指標を
 **ノードの `graph_quantile`（0.99）分位の `|log(x / x_作った時)|`** とし、どれかが `log(1 + graph_change)`（既定 0.2：ノードの 1%
 でコストが 2 割変わる）に達したらその時刻の値で作り直す。指標は 1 年あたり約 4 ms（コストの場と入力の層をノードで読むだけ）。
@@ -96,7 +96,15 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 変わる（舟の弧が出入りする）ので、交易の表 `routes` には弧の両端の座標と長さも記録する。`effects_every_step=True` なら毎時刻
 作り直す。
 `write(dir)` は表ごとの `<表>.parquet`、`events.parquet`、`snapshots.npz`、`run.json`（シナリオ名・指紋・シード・
-パラメータ・系と順序・介入・時間）を書く。
+パラメータ・系と順序・介入・時間・書いたファイル `files`）を書く。`run.json` には F5 のとおり入力のデータと設定も記す
+（2026-12-17 の実装レビューで追加：以前はデータの版や値を変えても実行時間のほかは同じだった）：`inputs`（`engine.identity`：
+入力の世界の層ごとに、`t0` と `t1` に節点で読んだ値の digest と出所（版を含む）、地物の層ごとの digest、`World.data` のキー）、
+`code`（`analysis.ensemble.code_version`：版、ソースの hash、git）、`settings`（作用、`effects_every_step`、`graph_quantile`、
+スナップショットの時刻と変数）。アンサンブルのマニフェストには別の照合（`inputs()`）がある。一つのディレクトリには一つの実行の出力だけを置く
+（2026-12-17 の実装レビューで修正：以前は同じディレクトリに別の実行を書くと、前の実行のスナップショットなどが残って混ざった）。
+`write(dir, existing="replace")`（既定）は前の実行のファイル（その `run.json` の `files`、それより前の実行は `run.json`・
+`events.*`・`snapshots.npz`・`*.parquet`）を消してから書く。`existing="refuse"` は `FileExistsError`。`run.json` のない
+出力らしいファイルは消さず `FileExistsError`。
 
 状態（`state.variables`）：`StateVar(name, value, t, writer, provenance)`。ノードごとの値には `NodalProvenance`
 （ノード → 出所の索引と、出所の表。最初の軸がノードの配列、例えば `(N, K)` の `labour_shares` にも付く：P4.5）。系が書くと出所に `model:<系>` が足され、生産は入力の層の**仮定**（`override`・
@@ -116,6 +124,10 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 - 適用はログに `intervention` の事象として、**実際に適用した時刻**（介入の時刻以降で最初に実行が訪れる時刻）に残る。
   予定の時刻は原因 `scheduled_time` と要約（違うときは「scheduled for …」）に、`run.json` には `t` と `applied_at` の両方を
   書く（`Simulation.applied_at`）。
+- 開始時刻の介入（2026-12-17 の実装レビューで修正）：層と状態の介入は系の初期化の前に（初期化がそれを見る）、境界の
+  介入は初期化の後、最初の系の実行の前に渡す（以前は境界の系の初期化が受け取った変更と抑止を消していた）。同じ時刻の
+  介入は渡した順に適用し、境界の系では同じ時刻の予定の変更の後に介入の変更を渡した順に適用する。途中の年から始まる
+  `HistoricalBorders` では、開始前の変更の追いつきの後に介入が効く。
 
 ### 2.5 因果ログ（`engine.events`）
 

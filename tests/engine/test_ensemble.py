@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -24,6 +25,10 @@ from eranshahr.analysis import (
 from eranshahr.core.provenance import Source, SourceKind
 from eranshahr.data.cache import read_arrays
 from eranshahr.engine.output import TABLE_METADATA, TableSpec, read_snapshots, read_table_spec
+from eranshahr.engine.simulation import Simulation
+from eranshahr.layers import LayerSet
+from eranshahr.mesh.spec import Mesh, rectangle_mesh
+from eranshahr.state.world import World
 
 
 def contents(ens: Ensemble) -> dict[str, object]:
@@ -399,3 +404,40 @@ def test_runs_store_their_table_specs(tmp_path: Path) -> None:
         TableSpec(("region",))
     with pytest.raises(ValueError, match="must be values"):
         TableSpec(("t",), values=("a",), zero=("b",))
+
+
+class FieldRuns:
+    """One snapshot of ``x`` = each node's x coordinate on a given mesh."""
+
+    def __init__(self, mesh: Mesh) -> None:
+        self.mesh = mesh
+
+    def describe(self) -> dict[str, Any]:
+        return {"scenario": "x"}
+
+    def __call__(self, seed: int) -> Simulation:
+        return Simulation(
+            World(self.mesh, LayerSet.of()),
+            [],
+            seed=seed,
+            t0=0,
+            t1=1,
+            initial={"x": self.mesh.nodes[:, 0].copy()},
+            snapshot_times=(0,),
+            snapshot_variables=("x",),
+        )
+
+
+def test_meshes_with_the_same_nodes_in_another_order_are_not_compared(tmp_path: Path) -> None:
+    """Review 2026-12-17: only the node count was checked, so a mesh with its nodes in
+    another order was compared node by node (differences up to the domain's width)."""
+    a = rectangle_mesh((0.0, 0.0, 100.0, 100.0), 2, 2)
+    b = Mesh(a.nodes[::-1], a.n_nodes - 1 - a.triangles)
+    assert (a.n_nodes, a.n_triangles) == (b.n_nodes, b.n_triangles)
+    assert a.fingerprint != b.fingerprint
+    ens = [run_ensemble(FieldRuns(m), [0, 1], tmp_path / str(k)) for k, m in enumerate((a, b))]
+    assert ens[0].run_info(0)["mesh"]["fingerprint"] == a.fingerprint
+    with pytest.raises(ValueError, match="different meshes"):
+        compare(*ens)
+    same = run_ensemble(FieldRuns(a), [0, 1], tmp_path / "same")
+    assert np.all(compare(ens[0], same).field("x", 0)["mean"] == 0)
