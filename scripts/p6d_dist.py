@@ -44,6 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check-tag", default="p6d_onset7")
     parser.add_argument("--fig-prefix", default="p6d_dist", help="figure file name prefix")
     parser.add_argument(
+        "--numbers", default="dist.json", help="the numbers' file name under the runs' tag"
+    )
+    parser.add_argument(
         "--scenario", default="ModelledOnsetTraced", help="a class of p6d_dist_trace (§13.21)"
     )
     args = parser.parse_args(argv)
@@ -79,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         import p6d_dist_analysis
 
         p6d_dist_analysis.FIG_PREFIX = args.fig_prefix
-        p6d_dist_analysis.analyse(paths, runs)
+        p6d_dist_analysis.analyse(paths, runs, args.numbers)
         stamp("analysed")
     return 0
 

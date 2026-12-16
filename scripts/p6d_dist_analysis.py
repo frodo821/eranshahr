@@ -96,6 +96,14 @@ class MemberData:
     codes: list[str]
     polities: dict[float, set[str]]
     first_last: dict[str, tuple[float, float]]
+    cessions: str = "table"
+    """Where the treaties' transfers come from: ``"table"`` (the ``cessions`` table, every
+    transfer made) or ``"reconstructed"`` (:func:`reconstruct_cessions`, runs before it)."""
+    ambiguous: int = 0
+    """Units whose owner changed in a treaty year that the reconstruction could not
+    attribute to one change for certain (``"reconstructed"`` only)."""
+    ambiguous_wars: Counter[str] = field(default_factory=Counter)
+    """Per treaty (war name), the ambiguous units it was a candidate for."""
 
 
 def end_type(ev: Any) -> str:
@@ -103,12 +111,87 @@ def end_type(ev: Any) -> str:
     return {"end": "cap"}.get(d, d)
 
 
+def reconstruct_cessions(
+    evs: Sequence[Any],
+    owner: np.ndarray,
+    units: Sequence[str],
+    codes: Mapping[str, int],
+    involved: Counter[str] | None = None,
+) -> tuple[dict[tuple[float, str], list[tuple[str, str]]], int]:
+    """The treaties' transfers of a run written before the ``cessions`` table
+    (2026-12-17): ``{(t, war): [(unit, new owner)]}`` and the number of ambiguous units.
+
+    The units whose owner changed in a year (yearly ``owner``) are shared among the
+    year's owner-changing changes, the treaties and the secessions (in a year the model
+    applies its treaties, then a secession). A change's candidates for a unit: the
+    changes whose ``border_change`` event lists it, and those whose list is truncated
+    (the region keeps the first 20 ids, polities first; shorter than the magnitude).
+    One candidate takes it. Of several, the ones that can receive the new owner: a
+    secession its rebel or joined polities, a treaty its two sides (a client receiving
+    for its patron is matched by elimination: the only treaty left). Otherwise the unit
+    is ambiguous: it goes to the last treaty that lists it (its transfer stood; before
+    the fix a later peace could cede a unit again), else the first candidate treaty, and
+    is counted (``involved``: per candidate treaty, its ambiguous units)."""
+    name_of = {c: p for p, c in codes.items()}
+    sides: dict[str, set[str]] = {}
+    for ev in evs:
+        if ev.kind == "treaty":
+            war = str(ev.summary).split("peace ending ", 1)[1].split(": ", 1)[0]
+            sides[war] = set(str(ev.region).split("|"))
+    # (war or "" for a secession, units listed, complete, polities it gives units to)
+    by_year: dict[float, list[tuple[str, set[str], bool, set[str]]]] = defaultdict(list)
+    for ev in evs:
+        s = str(ev.summary)
+        if ev.kind != "border_change":
+            continue
+        if s.startswith("treaty: treaty ending "):
+            what = s.removeprefix("treaty: treaty ending ").rsplit(" (", 1)[0]
+            receive = sides.get(what, set())
+        elif s.startswith("secession: "):
+            what = ""
+            detail = s.removeprefix("secession: ").rsplit(" (", 1)[0]
+            receive = {x.removesuffix(" (joined)").strip() for x in detail.split(", ")}
+        else:
+            continue
+        region = [r for r in str(ev.region).split("|") if r]
+        complete = len(region) >= round(float(ev.magnitude))
+        listed = {r for r in region if r.startswith("unit:")}
+        by_year[float(ev.t)].append((what, listed, complete, receive))
+    out: dict[tuple[float, str], list[tuple[str, str]]] = defaultdict(list)
+    ambiguous = 0
+    for t, changes in sorted(by_year.items()):
+        i = int(t - T0)
+        if i < 1 or not any(what for what, *_ in changes):
+            continue
+        for j in np.flatnonzero(owner[i] != owner[i - 1]).tolist():
+            u, new = units[j], name_of[int(owner[i, j])]
+            cands = [c for c in changes if (u in c[1]) or not c[2]]
+            if not cands:
+                continue  # not a treaty's
+            if len(cands) > 1:
+                match = [c for c in cands if new in c[3]]
+                if not match:  # a client receiving: the treaties no secession explains
+                    match = [c for c in cands if c[0]]
+                cands = match if match else cands
+            if len(cands) == 1:
+                what = cands[0][0]
+            else:
+                ambiguous += 1
+                if involved is not None:
+                    involved.update({c[0] for c in cands if c[0]})
+                holding = [c[0] for c in cands if c[0] and u in c[1]]
+                treaties = [c[0] for c in cands if c[0]]
+                what = holding[-1] if holding else (treaties[0] if treaties else "")
+            if what:
+                out[(t, what)].append((u, new))
+    return dict(out), ambiguous
+
+
 def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int]) -> MemberData:
     evs = list(ens.events(seed).events)
     treaties: dict[str, Any] = {}
     merged: set[str] = set()
     starts_onset: dict[str, str] = {}
-    region_units: dict[tuple[float, str], list[str]] = {}
     for ev in evs:
         s = str(ev.summary)
         if ev.kind == "treaty":
@@ -118,11 +201,6 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
         elif ev.kind == "war" and "(onset" in s:
             name, rest = s.split(": ", 1)
             starts_onset[name] = rest.split(" against ", 1)[0]
-        elif ev.kind == "border_change" and s.startswith("treaty: treaty ending "):
-            war = s.removeprefix("treaty: treaty ending ").rsplit(" (", 1)[0]
-            region_units[(float(ev.t), war)] = [
-                r for r in str(ev.region).split("|") if r.startswith("unit:")
-            ]
     b = ens.table(seed, "borders").select(["t", "unit", "owner", "controller"]).to_pydict()
     years = np.arange(T0, T1 + 1.0)
     col = {u: k for k, u in enumerate(units)}
@@ -138,21 +216,31 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
         people[(t, u)] = n
     onset = ens.table(seed, "war_onset").to_pydict()
     rows = {k: np.asarray(v) for k, v in onset.items()}
+    # every transfer each treaty made (review 2026-12-17: the border_change region kept
+    # only the first 20 ids, the Arab conquest got none)
+    cess = ens.table(seed, "cessions")
+    source, ambiguous, involved = "table", 0, Counter[str]()
+    if "war" in cess.column_names:
+        transfers: dict[tuple[float, str], list[tuple[str, str]]] = defaultdict(list)
+        c = cess.select(["t", "war", "unit", "owner_after"]).to_pydict()
+        for t, war, u, to in zip(c["t"], c["war"], c["unit"], c["owner_after"], strict=True):
+            transfers[(float(t), war)].append((u, to))
+    else:
+        source = "reconstructed"
+        transfers, ambiguous = reconstruct_cessions(evs, owner, units, codes, involved)
+
+    def gains(w: WarSpell) -> WarSpell:
+        for u, new in transfers.get((w.end, w.name), []):
+            w.moved[new] = w.moved.get(new, 0) + 1
+            w.people[new] = w.people.get(new, 0.0) + people.get((w.end, u), 0.0)
+        return w
+
     out: list[WarSpell] = []
     for name, sides, a, e, is_onset in wars(evs):
         kind = "onset" if is_onset else ("renewal" if "renewal" in name else "hook")
         tr = treaties.get(name)
         how = end_type(tr) if tr is not None else ("merged" if name in merged else "open")
-        w = WarSpell(name, sides, a, e, kind, how, starts_onset.get(name, ""))
-        moved = region_units.get((e, name), [])
-        if moved and e - T0 >= 1:
-            i = int(e - T0)
-            for u in moved:
-                j = col[u]
-                if owner[i, j] != owner[i - 1, j]:
-                    new = next((p for p, c in codes.items() if c == owner[i, j]), "")
-                    w.moved[new] = w.moved.get(new, 0) + 1
-                    w.people[new] = w.people.get(new, 0.0) + people.get((e, u), 0.0)
+        w = gains(WarSpell(name, sides, a, e, kind, how, starts_onset.get(name, "")))
         if kind == "onset":
             x, y = sorted(sides)
             hit = (rows["t"] == a) & (rows["a"] == x) & (rows["b"] == y) & rows["started"]
@@ -162,13 +250,15 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
     # hooks: the Arab conquest (not logged as a war event by the border model)
     ac = treaties.get(ARAB_CONQUEST.name)
     out.append(
-        WarSpell(
-            ARAB_CONQUEST.name,
-            frozenset(ARAB_CONQUEST.sides),
-            ARAB_CONQUEST.start,
-            float(ac.t) if ac is not None else ARAB_CONQUEST.end,
-            "hook",
-            end_type(ac) if ac is not None else "open",
+        gains(
+            WarSpell(
+                ARAB_CONQUEST.name,
+                frozenset(ARAB_CONQUEST.sides),
+                ARAB_CONQUEST.start,
+                float(ac.t) if ac is not None else ARAB_CONQUEST.end,
+                "hook",
+                end_type(ac) if ac is not None else "open",
+            )
         )
     )
     civil = []
@@ -204,6 +294,9 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
         [],
         dict(polities),
         first_last,
+        source,
+        ambiguous,
+        involved,
     )
 
 
@@ -1335,7 +1428,8 @@ def fig_dyad(dy: Mapping[str, Any], figs: Path) -> Path:
 # -- entry -------------------------------------------------------------------------------
 
 
-def analyse(paths: DataPaths, runs: Path) -> dict[str, Any]:
+def analyse(paths: DataPaths, runs: Path, numbers_name: str = "dist.json") -> dict[str, Any]:
+    """The figures (``FIG_PREFIX``) and the numbers ``runs/<numbers_name>``."""
     figs = paths.cache_dir("figures")
     figs.mkdir(parents=True, exist_ok=True)
     directory = next(p.parent for p in sorted(runs.glob("*/*/manifest.json")))
@@ -1426,6 +1520,29 @@ def analyse(paths: DataPaths, runs: Path) -> dict[str, Any]:
         )
     numbers = {
         "members": len(members),
+        "cessions": {
+            "source": sorted({m.cessions for m in members}),
+            "ambiguous_units": int(sum(m.ambiguous for m in members)),
+            "ambiguous_members": int(sum(m.ambiguous > 0 for m in members)),
+            # the ambiguous units the R-P wars of the window and the Rashidun's wars were
+            # candidates for (their counts may be off by these at most)
+            "ambiguous_RP_window": int(
+                sum(
+                    m.ambiguous_wars.get(w.name, 0)
+                    for m in members
+                    for w in m.wars
+                    if w.sides == RP and in_window(w) and w.end <= HI
+                )
+            ),
+            "ambiguous_rashidun": int(
+                sum(
+                    m.ambiguous_wars.get(w.name, 0)
+                    for m in members
+                    for w in m.wars
+                    if RASHIDUN in w.sides
+                )
+            ),
+        },
         "spells": {
             who: {
                 k: v
@@ -1503,7 +1620,7 @@ def analyse(paths: DataPaths, runs: Path) -> dict[str, Any]:
         },
         "figures": [str(p) for p in paths_out],
     }
-    (runs / "dist.json").write_text(json.dumps(numbers, indent=1, default=float))
+    (runs / numbers_name).write_text(json.dumps(numbers, indent=1, default=float))
     for p in paths_out:
         print(p)
     return numbers
