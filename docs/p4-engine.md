@@ -96,7 +96,11 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 変わる（舟の弧が出入りする）ので、交易の表 `routes` には弧の両端の座標と長さも記録する。`effects_every_step=True` なら毎時刻
 作り直す。
 `write(dir)` は表ごとの `<表>.parquet`、`events.parquet`、`snapshots.npz`、`run.json`（シナリオ名・指紋・シード・
-パラメータ・系と順序・介入・時間・書いたファイル `files`）を書く。一つのディレクトリには一つの実行の出力だけを置く
+パラメータ・系と順序・介入・時間・書いたファイル `files`）を書く。`run.json` には F5 のとおり入力のデータと設定も記す
+（2026-12-17 の実装レビューで追加：以前はデータの版や値を変えても実行時間のほかは同じだった）：`inputs`（`engine.identity`：
+入力の世界の層ごとに、`t0` と `t1` に節点で読んだ値の digest と出所（版を含む）、地物の層ごとの digest、`World.data` のキー）、
+`code`（`analysis.ensemble.code_version`：版、ソースの hash、git）、`settings`（作用、`effects_every_step`、`graph_quantile`、
+スナップショットの時刻と変数）。アンサンブルのマニフェストには別の照合（`inputs()`）がある。一つのディレクトリには一つの実行の出力だけを置く
 （2026-12-17 の実装レビューで修正：以前は同じディレクトリに別の実行を書くと、前の実行のスナップショットなどが残って混ざった）。
 `write(dir, existing="replace")`（既定）は前の実行のファイル（その `run.json` の `files`、それより前の実行は `run.json`・
 `events.*`・`snapshots.npz`・`*.parquet`）を消してから書く。`existing="refuse"` は `FileExistsError`。`run.json` のない

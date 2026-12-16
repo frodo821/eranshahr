@@ -239,3 +239,41 @@ def test_snapshot_keys_are_exact(tmp_path: Path) -> None:
     assert set(back) == set(snaps)
     for key, values in snaps.items():
         np.testing.assert_array_equal(back[key], values)
+
+
+def test_run_json_records_the_data_and_settings_of_a_single_run(tmp_path: Path) -> None:
+    """Review 2026-12-17 (F5): a single run with another data version and values wrote
+    the same ``run.json`` apart from the timings."""
+    from ensemble_support import MESH, Toy
+
+    from eranshahr.data.layers import HistoricalLayer
+    from eranshahr.data.licence import Licence, Redistribution
+    from eranshahr.engine.build import simulation
+    from eranshahr.layers import LayerSet
+
+    lic = Licence("CC0-1.0", "toy", "toy", Redistribution.FREE)
+
+    def run(version: str, rainfall: float) -> dict[str, Any]:
+        rain = HistoricalLayer(
+            "rain",
+            MESH,
+            [0.0],
+            np.full((1, MESH.n_nodes), rainfall),
+            source="toy",
+            detail=version,
+            licences=(lic,),
+        )
+        sim = simulation(Toy(), mesh=MESH, layers=LayerSet.of(rain), seed=0, t0=0, t1=1).run()
+        meta: dict[str, Any] = json.loads(sim.write(tmp_path / version)["run"].read_text())
+        meta.pop("timings_s")
+        return meta
+
+    a, b, c = run("v1", 500.0), run("v2", 500.0), run("v1b", 300.0)
+    rain = [m["inputs"]["layers"]["rain"] for m in (a, b, c)]
+    assert any("v1" in p for p in rain[0]["provenance"])
+    assert rain[0]["provenance"] != rain[1]["provenance"]  # the version
+    assert rain[0]["values"] == rain[1]["values"]
+    assert rain[0]["values"] != rain[2]["values"]  # the values
+    assert a["fingerprint"] == b["fingerprint"]  # the same scenario
+    assert {"source", "version"} <= set(a["code"])
+    assert a["settings"]["snapshot_variables"] == []

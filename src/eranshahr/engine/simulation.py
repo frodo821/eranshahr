@@ -58,6 +58,7 @@ import numpy as np
 from eranshahr.core.provenance import Provenance, Source, SourceKind
 from eranshahr.core.rng import RngStreams
 from eranshahr.engine.events import Cause, EventLog, EventRecorder
+from eranshahr.engine.identity import input_identity
 from eranshahr.engine.interventions import (
     BorderIntervention,
     Intervention,
@@ -139,6 +140,11 @@ def _realize_systems(
     return tuple(out), drawn
 
 
+def _qualname(obj: Any) -> str:
+    cls = obj if isinstance(obj, type) else type(obj)
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
 _RUN_FILES: Final = ("run.json", "events.parquet", "events.json", "snapshots.npz")
 
 
@@ -194,6 +200,9 @@ class Simulation:
         if not (math.isfinite(t0) and math.isfinite(t1) and t0 < t1):
             raise ValueError(f"need finite t0 < t1, got {t0}, {t1}")
         self.world = world
+        self._input_world = world
+        """The world the run starts from (``run.json``'s ``inputs``; interventions are listed
+        apart)."""
         self.t0, self.t1 = float(t0), float(t1)
         self.seed = int(seed)
         self.streams = RngStreams(self.seed)
@@ -740,6 +749,21 @@ class Simulation:
                 "fingerprint": self.world.mesh.fingerprint,
             },
             "timings_s": {k: round(v, 3) for k, v in sorted(self.timings.items())},
+        }
+        from eranshahr.analysis.ensemble import code_version  # analysis imports the engine
+
+        # what the run read and how it was set up (F5; review 2026-12-17)
+        meta["inputs"] = input_identity(self._input_world, self.t0, self.t1)
+        meta["code"] = code_version()
+        meta["settings"] = {
+            "effects": [
+                {"name": getattr(e, "name", str(e)), "type": _qualname(e)}
+                for e in self._input_world.effects
+            ],
+            "effects_every_step": self.effects_every_step,
+            "graph_quantile": self.graph_quantile,
+            "snapshot_times": list(self._snapshot_times),
+            "snapshot_variables": list(self.snapshot_variables),
         }
         run_json = out / "run.json"
         meta["files"] = sorted({p.name for p in paths.values()} | {run_json.name})
