@@ -367,6 +367,15 @@ def checklist(
     # 4. spatial artefacts
     for name, d in ctx["artefacts"].items():
         item("artefacts", f"{name}", d["pass"], d, d["rule"])
+    sea = ctx["sea"]
+    item("artefacts", "people on sea nodes (land 0) or where no one lived in 1 CE (year 200)",
+         sea["sea_p200"] < 1.0 and sea["unsettled_p200"] < 1.0, sea,
+         "< 1 person (HYDE's people there at year 0 die out or leave); the island nodes (0 < land < 1 %) for scale")  # fmt: skip
+    ed = ctx["range_edges"]
+    item("artefacts", "people where the leading livelihood flips at a crop-range box edge",
+         ed["share"] < 0.05, ed,
+         "< 5 % of the world at year 200 (the boxes are placeholders: their straight edges "
+         "show as density steps)")  # fmt: skip
     return items
 
 
@@ -421,6 +430,75 @@ def artefacts(
     return out
 
 
+def at_sea(
+    inputs: Any,
+    land: NDArray[np.float64],
+    pop0: NDArray[np.float64],
+    kstar0: NDArray[np.float64],
+    pop200: NDArray[np.float64],
+    mass: NDArray[np.float64],
+) -> dict[str, Any]:
+    """Persons on nodes without land, on island nodes and where no one lived in 1 CE."""
+    mesh = inputs.area.mesh
+    layers = {la.name: la for la in inputs.layers}
+    inh = np.asarray(layers["crop_availability[inhabited]"].values(0.0, mesh.nodes)) < 0.5
+    sea, isle = land <= 0.0, (land > 0.0) & (land < 0.01)
+    big = mass > 4e10
+    return {
+        "sea_nodes": int(sea.sum()), "sea_p0": float(pop0[sea].sum()),
+        "sea_kstar0": float(kstar0[sea].sum()), "sea_p200": float(pop200[sea].sum()),
+        "island_nodes": int(isle.sum()), "island_p200": float(pop200[isle].sum()),
+        "unsettled_nodes": int(inh.sum()), "unsettled_p0_hyde": float(pop0[inh].sum()),
+        "unsettled_kstar0": float(kstar0[inh].sum()), "unsettled_p200": float(pop200[inh].sum()),
+        "max_density_large_sea_nodes": float((pop200 / (mass / 1e6))[big].max()),
+    }  # fmt: skip
+
+
+def range_edges(
+    inputs: Any,
+    land: NDArray[np.float64],
+    lonlat: NDArray[np.float64],
+    labour: NDArray[np.float64],
+    pop200: NDArray[np.float64],
+    mass: NDArray[np.float64],
+) -> dict[str, Any]:
+    """Land edges (both ends at least half land) across which a crop or livestock range
+    changes and the leading livelihood (most labour, seed 0, year 200) changes too: their
+    nodes, people, and the median density step (decades) across them, by range and in
+    Africa."""
+    mesh = inputs.area.mesh
+    layers = {la.name: la for la in inputs.layers}
+    dom = np.where(labour.sum(axis=0) > 1.0, np.argmax(labour, axis=0), -1)
+    e = np.asarray(mesh.edges)
+    a, b = e[:, 0], e[:, 1]
+    both = (land[a] > 0.5) & (land[b] > 0.5)
+    dens = pop200 / (mass / 1e6)
+    africa = (lonlat[:, 0] > -20) & (lonlat[:, 0] < 52) & (lonlat[:, 1] < 38) & (land > 0.05)
+    every: set[int] = set()
+    by: dict[str, Any] = {}
+    for la in inputs.layers:
+        if not la.name.startswith("crop_availability["):
+            continue
+        v = np.asarray(layers[la.name].values(0.0, mesh.nodes)) > 0.5
+        flip = both & (v[a] != v[b]) & (dom[a] != dom[b])
+        nodes = np.unique(np.r_[a[flip], b[flip]])
+        every |= set(nodes.tolist())
+        da, db = dens[a[flip]], dens[b[flip]]
+        ok = (da > 0) & (db > 0)
+        by[la.name[len("crop_availability["):-1]] = {
+            "nodes": len(nodes), "people": float(pop200[nodes].sum()),
+            "median_step_decades": float(np.median(np.abs(np.log10(da[ok] / db[ok])))) if ok.any() else 0.0,
+        }  # fmt: skip
+    idx = np.array(sorted(every), dtype=np.intp)
+    afr = idx[africa[idx]]
+    return {
+        "nodes": len(idx), "people": float(pop200[idx].sum()),
+        "share": float(pop200[idx].sum() / pop200.sum()),
+        "africa_nodes": len(afr), "africa_people": float(pop200[afr].sum()),
+        "africa_share": float(pop200[afr].sum() / pop200[africa].sum()), "by_range": by,
+    }  # fmt: skip
+
+
 # ----------------------------------------------------------------------------- figures
 
 
@@ -459,7 +537,10 @@ def figures(
         say(f"figure {name}")
 
     dens = LogNorm(1e-1, 3e2)
-    km2 = mass / 1e6
+    # persons per km² of a node's whole area means nothing on a sea node (a small island's
+    # people over a 290 km sea cell, drawn below the colour floor and smeared by the shading
+    # into stars): blank the nodes under 5 % land (display only)
+    km2 = np.where(data["land"] >= 0.05, mass / 1e6, np.inf)
     field_map(
         "g4_population_density.png",
         [
@@ -717,10 +798,13 @@ def main() -> int:
         pop_ok, np.log(np.maximum(pop200m, 1e-9) / np.maximum(hyde["base@200"], 1e-9)), 0.0
     )
     arte = artefacts(mesh, lonlat, land, lr_all, growth, pop_ok)
+    sea_people = at_sea(inputs, land, pop0m, kstar0_mean, pop200m, mass)
+    edges = range_edges(inputs, land, lonlat, diag["labour@200"], pop200m, mass)
 
     ctx = {"out": out, "hyde": {"world": hyde_world}, "world": world, "regions": regions,
            "density_checks": density_checks, "cultivated": cultivated,
-           "food_ratio_clamps": clamps, "artefacts": arte}  # fmt: skip
+           "food_ratio_clamps": clamps, "artefacts": arte, "sea": sea_people,
+           "range_edges": edges}  # fmt: skip
     items = checklist(ctx, members)
     summary.update(
         {
@@ -732,6 +816,8 @@ def main() -> int:
             "density": density,
             "food_ratio_clamps": clamps,
             "artefacts": arte,
+            "sea": sea_people,
+            "range_edges": edges,
             "checklist": items,
         }
     )
@@ -739,7 +825,7 @@ def main() -> int:
     series_t = [t - 0.5 for t in SNAP]
     series = [[float(np.sum(s[("population", t)])) for t in SNAP] for s in members]
     data = {
-        "mass": mass, "hyde200": hyde["base@200"], "pop200": pop200m, "kstar0": kstar0_mean,
+        "mass": mass, "land": land, "hyde200": hyde["base@200"], "pop200": pop200m, "kstar0": kstar0_mean,
         "valid": valid, "log_ratio": log_ratio, "valid0": valid0, "log_kratio": log_kratio,
         "names": names, "labour200": diag["labour@200"], "regions": regions,
         "series": series, "series_t": series_t, "hyde_world": hyde_world,
