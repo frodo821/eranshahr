@@ -13,7 +13,8 @@
 - the exchange rate of ``W`` in the cost of war, ``c / ΔW = r Y / (fitness V)``, against
   the rate the weariness term implies (``X ≈ W``: 1).
 
-Usage: ``uv run python scripts/p6d_weary.py [runs/p6d_fix1_dist]``.
+Usage: ``uv run python scripts/p6d_weary.py [tag [figure prefix]]`` (``p6d_fix1_dist``,
+``p6d_weary``).
 """
 
 from __future__ import annotations
@@ -88,6 +89,7 @@ def q(x: Any, ps: tuple[float, ...] = (0.25, 0.5, 0.75)) -> list[float]:
 def main() -> None:
     runs = DataPaths.default().cache / "runs"
     root = runs / (sys.argv[1] if len(sys.argv) > 1 else "p6d_fix1_dist")
+    prefix = sys.argv[2] if len(sys.argv) > 2 else "p6d_weary"
     members = next(root.glob("*/*/members"))
     d = load(members)
     trace, inc = d["trace"], d["inc"]
@@ -170,7 +172,7 @@ def main() -> None:
     ax2.set_title("what increments $W$ (weights 1, $w_{dur}$ = 0)")
     ax2.legend(frameon=False)
     ax2.grid(alpha=0.25, axis="y")
-    fig.savefig(figs / "p6d_weary_growth.png", dpi=120)
+    fig.savefig(figs / f"{prefix}_growth.png", dpi=120)
     plt.close(fig)
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 4.2), layout="constrained")
@@ -195,9 +197,9 @@ def main() -> None:
     ax2.set_ylabel("side-years")
     ax2.set_title("the same $W$ in the cost of war")
     ax2.grid(alpha=0.25)
-    fig.savefig(figs / "p6d_weary_scale.png", dpi=120)
+    fig.savefig(figs / f"{prefix}_scale.png", dpi=120)
     plt.close(fig)
-    print("figures:", figs / "p6d_weary_growth.png", figs / "p6d_weary_scale.png")
+    print("figures:", figs / f"{prefix}_growth.png", figs / f"{prefix}_scale.png")
 
 
 if __name__ == "__main__":

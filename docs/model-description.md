@@ -497,6 +497,10 @@ W ← W·e^{−dt/τ},  τ = recovery_years = 7（ModelledOnset。既定は 10�
 - 【§13.21】`war_weariness_terms=True`：情報の形で、各側の要求をこの戦争の疲れ `X_w` の分だけ縮める（§10.6）。
   情報の形で `war_weariness` をこれなしに置くと誤り（効かない設定）。**ModelledOnset では両方とも切**（所有者の決定）：
   戦争ごとの疲れは計算しない。入れるのは `ModelledOnsetWearyTerms`、`war_weariness` だけなら `ModelledOnsetProduct`。
+- 【§13.23】`whole_polity_shares=True`（`ModelledOnsetWearyStake` だけ）：地域の外に兵を持つ政体（`external_strength` `E`：ローマ、
+  ラーシドゥーン）は、地域の中の割合 `f = S/(S + E)`（`S` は地域の中の兵）を持ち、占領の割合と余分の負担を `f` 倍に、費用と
+  払った費用の換算の余り `Y` を `Y/f` にする（国の全体を、地域の中の兵と余りの比で見積もる；境界の入力）。死傷はもとから
+  全兵力 `S + E` で割る。
 
 **パラメータ**：
 - `casualty_weariness` 1【文献：Mueller 1973】；
@@ -535,6 +539,9 @@ h = h_peace（= 1）  if  E_a − c_a + d_a ≤ E_b + c_b − d_b,  そうでな
   正のとき `(1 − X_w) q` に縮める（`weary_limits`）。`X_w` はこの戦争の政治の疲れ（死傷・占領・余分の支出、§10.5）。
   範囲の開きと中点（合意）の両方が動く（Filson & Werner 2002、Slantchev 2003、Weisiger 2016、Mueller 1971；
   `war-weariness-survey.md` §5.3）。講和の詳細に `weary X_a, X_b` を記す。
+- 【§13.23】`weariness_stake=True`（`ModelledOnsetWearyStake` だけ）：要求を縮める `X_w` を賭け金の単位で数える：
+  `X_w = 1 − e^{−σ_w}`、`σ_w = r W_w Y / V`（払った費用 `σ` と同じ換算、`_terms_weariness`）。払った費用は一度だけ数える：
+  疲れとして（`sunk_commitment` = 0 でなければ誤り）。
 
 **戦況**（`_war_score`、`:2281-2302`）
 ```
@@ -684,11 +691,13 @@ h = h0 · min(L/L0, 3)^α · e^{−β_P|2π−1|} · e^{β_R R + β_N N} · e^{�
 | `recovery_years` | 7 |
 | `peace_hazard_form` | "information" |
 | `winner_score` | 【§13.21】False（product の形だけ。情報の形で True は誤り。`ModelledOnsetProduct` だけ True） |
-| `war_weariness_terms` | 【§13.21】False（所有者の決定。`ModelledOnsetWearyTerms` だけ True） |
+| `war_weariness_terms` | 【§13.21】False（所有者の決定。`ModelledOnsetWearyTerms`・`ModelledOnsetWearyStake` だけ True） |
+| `weariness_stake`、`whole_polity_shares` | 【§13.23】False（`ModelledOnsetWearyStake` だけ True、`sunk_commitment` 0 と組で） |
 | `civil_war_pressure` | 【§13.21】True |
 | `capital`、`capitals` | 【§13.21】True、`CAPITALS` |
 
 【§13.21】`ModelledOnsetWearyTerms`（`war_weariness`・`war_weariness_terms` を入）を足した（決定の前の既定）。
+【§13.23】`ModelledOnsetWearyStake`（さらに `weariness_stake`・`whole_polity_shares`、`sunk_commitment` 0）を足した。
 `material_exhaustion` が `war_weariness` を要るのは product の形だけ。
 | `collapse_when_losing` | True |
 
@@ -837,7 +846,7 @@ flowchart TD
 | 交易路 | 都市間の重力の流れ（`trade.py`）、ホラーサーン街道の費用（`sasanian.py:366-381`）、川の舟 | 交易の税は兵を買わない。交易が戦争の目的になることはない。【§13.21】onset の系では境と戦争が交易の量を減らすが、量はどこにも帰らない。絹の道の遠い端はない |
 | 都市 | 手で選んだ都市の人口と年代（`sasanian_cities.py`）、配給、交易の質量、攻撃の起点（`border_model.py:849-901`） | 内生の都市化、都市の成長・建設（年代は台本）。首都の役割（`capital` は空、§17。【§13.21】onset の系では §10.8 の首都） |
 | 情報 | 戦争ごとの信念と、会戦・攻囲の信号（§10.6） | 平時の情報、偵察、相手の意図の見積もり。開戦（onset）は信念を使わない |
-| 地図の外の勢力 | ローマとラーシドゥーンの `external_strength`（§15）、入口と gateway | ほかの前線（ドナウ、バルカン）、ゴート・アヴァール、中央アジアの勢力。ローマの `field_share` に暗に吸収。【§13.21】ローマの軍は首都（エデッサ）でなく地図の外の入口から来る：境界の入力として変えない |
+| 地図の外の勢力 | ローマとラーシドゥーンの `external_strength`（§15）、入口と gateway | ほかの前線（ドナウ、バルカン）、ゴート・アヴァール、中央アジアの勢力。ローマの `field_share` に暗に吸収。【§13.21】ローマの軍は首都（エデッサ）でなく地図の外の入口から来る：境界の入力として変えない。【§13.23】`whole_polity_shares`（`ModelledOnsetWearyStake`）では、疲れの占領・財政の割合と費用の換算の余りを、外部の兵力から見積もった国の全体で測る（境界の入力） |
 | 交易の帰り | 【§13.21】onset の系で、境と戦争が交易の量と収入を減らす | 交易の収入と量はどこにも帰らない：軍の費用を払わず、穀物を動かさない。後回し、予定なし |
 
 ---
@@ -1101,7 +1110,7 @@ flowchart TD
 6. **`_war_costs` の `v ≤ 0` の代替**：（1,1,0,0）では範囲がほぼ必ず開く。前線に余りのない戦争（砂漠の単位どうし）は、
    最初の年に講和になる。
 7. **戦争ごとの疲れ**は計算するが、ModelledOnset ではどこにも出ない（表もない）。死んだ計算に見える。【§13.21 で解消：ModelledOnset では
-   `war_weariness` を切り、計算しない。`ModelledOnsetWearyTerms` では条件に効く。なぜ速く積もるかは `p6-borders.md` §13.22】
+   `war_weariness` を切り、計算しない。`ModelledOnsetWearyTerms` では条件に効く。なぜ速く積もるかは `p6-borders.md` §13.22、その直し（賭け金の単位、払った費用を一度、国の全体の割合）は §13.23】
 8. **`_onset_shares` の牧畜のノード**は、最初の年の降水で一度だけ決まり、気候の変化を追わない（`:1783-1797`）。
 9. **ストレスの `loss`** は所有する単位の人口の減りで、割譲による減りも含む。割譲した側は割譲の翌年にストレスが跳ねる。
    移住で人が出ても同じである。
