@@ -33,8 +33,10 @@ border_cost``, ``n_ab`` the arcs of the cheapest route whose two ends lie in uni
 different polities (by controller; ends in units of no polity are not counted). The route
 itself is not changed (the graph knows no borders); only its cost, so the flow. With
 ``war_closure > 0``, the flows between cities of two polities at war (``wars``, the war
-hooks) are scaled by ``1 - war_closure``. Without a border state, or with both at 0,
-nothing changes.
+hooks, and the border model's own wars, state ``model_wars``) are scaled by ``1 -
+war_closure``. With both at 0 nothing changes; either set without a border state is an
+error (it could not act). The flows move no grain: the frictions change the trade
+volumes (``trade_income``, the polities' trade dues in coin) and nothing else.
 
 Outputs: ``trade_income`` (per city: exports + imports, kg/yr; a polity taxes its
 cities' trade), ``urban_pull`` (``M_c`` at each city node, pulling migrants) and tables
@@ -287,7 +289,9 @@ class TradeSystem(System):
         self.inputs = (POPULATION,)
         self.lagged = (CITY_REFERENCE,)
         self.outputs = (TRADE_INCOME, URBAN_PULL, CITY_REFERENCE)
-        if _set(self.params.border_cost) or (_set(self.params.war_closure) and self.params.wars):
+        # war_closure reads the border model's own wars (state ``model_wars``) besides the
+        # hooks ``wars``: it needs no hook to act (§13.21)
+        if _set(self.params.border_cost) or _set(self.params.war_closure):
             self.optional = (POLITY_STATE, WARS_ENDED, MODEL_WARS)
         self.step = step
 
@@ -299,6 +303,10 @@ class TradeSystem(System):
         p = self.params
         state = polity_state(ctx) if POLITY_STATE in self.optional else None
         if state is None:
+            if POLITY_STATE in self.optional:  # a friction set that cannot act (§13.21)
+                raise ValueError(
+                    "trade: border_cost and war_closure need a border state (polity_state)"
+                )
             return costs, None
         graph = ctx.graph
         node_polity = graph_node_polities(graph, state)

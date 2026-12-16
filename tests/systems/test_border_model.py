@@ -997,7 +997,7 @@ def test_armies_never_take_a_third_polity_s_unit() -> None:
     start = PolityState(layer(), own, ctrl, recs, occupied_since={SW: 0.0})
     wars = (War("w1", 1.0, 10.0, (W, E)), War("w2", 1.0, 6.0, (R, W)))
     for seed in range(4):
-        sim = go([BorderModel(armies_only(wars=wars, max_occupations=1))], start, 11.0, seed=seed)
+        sim = go([BorderModel(armies_only(wars=wars))], start, 11.0, seed=seed)
         assert not [
             e for e in events(sim, "occupation") if e.region == str(SW) and "w2" in e.summary
         ]
@@ -1380,7 +1380,8 @@ def test_a_truce_can_fail_and_the_renewed_war_is_the_model_s() -> None:
     # keyed: the same seed renews in the same year; without the mechanism, never
     again = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
     assert [e.t for e in renewals(again)] == [e.t for e in renewals(sim)]
-    off = go([BorderModel(replace(p, renewal=False))], state(west=1e3, east=1e3), years=12.0)
+    p_off = replace(p, renewal=False, renewal_hazard=0.03)  # the default: inert values error
+    off = go([BorderModel(p_off)], state(west=1e3, east=1e3), years=12.0)
     assert not renewals(off)
     assert len(events(off, "treaty")) == 1
     zero = go([BorderModel(replace(p, renewal_hazard=0.0))], state(west=1e3, east=1e3), years=12.0)
@@ -1770,3 +1771,95 @@ def test_a_crisis_raises_one_rebellion() -> None:
         if peace:
             later = [e for e in sec if e.caused_by[0] == crisis and e.t > peace[0].t]
             assert not later
+
+
+# -- §13.21: the war's weariness in the terms, inert settings, civil wars, capitals ----
+
+
+def test_the_war_s_weariness_shrinks_the_demands() -> None:
+    from eranshahr.systems.border_model import PeaceTerms, information_hazard, weary_limits
+
+    assert weary_limits(0.6, 0.4, 0.0, 0.0) == (0.6, 0.4)  # exactly unchanged
+    lo, hi = weary_limits(0.6, 0.4, 0.5, 0.5)
+    assert lo == pytest.approx(0.3)
+    assert hi == pytest.approx(0.7)
+    assert weary_limits(-0.1, 1.2, 0.9, 0.9) == (-0.1, 1.2)  # who asks nothing stays
+    terms = PeaceTerms(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, expect_a=0.6, expect_b=0.4)
+    assert information_hazard(terms) == 0.0  # beliefs apart: no range
+    assert information_hazard(replace(terms, weary_a=0.5, weary_b=0.5)) == 1.0
+
+
+def test_settings_without_effect_are_errors() -> None:
+    info: dict[str, Any] = {"peace_hazard_form": "information"}
+    with pytest.raises(ValueError, match="winner_score"):
+        BorderModelParams(**info, winner_score=True)
+    with pytest.raises(ValueError, match="war_weariness_terms"):
+        BorderModelParams(**info, war_weariness=True)  # the hazard would not read it
+    BorderModelParams(**info, war_weariness=True, war_weariness_terms=True)
+    with pytest.raises(ValueError, match="war_weariness_terms"):
+        BorderModelParams(war_weariness=True, war_weariness_terms=True)  # product
+    with pytest.raises(ValueError, match="belief_bias"):
+        BorderModelParams(belief_bias=1.0)
+    with pytest.raises(ValueError, match="capitals"):
+        BorderModelParams(capitals=((W, feature_id("city", "a"), 0.0),))
+    with pytest.raises(ValueError, match="civil_war_pressure"):
+        BorderModelParams(cohesion=False, civil_war_pressure=True)
+    with pytest.raises(ValueError, match="max_occupations"):
+        BorderModelParams(max_occupations=1)  # field armies take no per-unit count
+
+
+def test_civil_wars_bring_war_pressure() -> None:
+    from eranshahr.systems import WarParams, WarSystem
+
+    def civil(on: bool) -> list[dict[str, Any]]:
+        p = NoArmies(crisis_rate=1e3, secession_rate=1e3, crisis_years=3.0, civil_war_pressure=on)
+        war = WarSystem(WarParams(loss_table=True))
+        sim = go([_Shaken(p), PolitySystem(), war], state(), years=6.0)
+        assert events(sim, "secession")
+        return [r for r in sim.recorder.rows("war_losses") if r["civil"]]
+
+    assert not civil(False)  # the P6d.2 model: a civil war kills no one
+    rows = civil(True)
+    assert rows
+    assert sum(r["exposure"] for r in rows) > 0
+
+
+def test_capitals_come_from_the_scenario_and_move_when_lost() -> None:
+    nw = shapely.get_coordinates(layer().geometry(NW).representative_point())[0]
+    cs = cities(("a", (float(nw[0]), float(nw[1])), 50_000.0))
+    src = Source(SourceKind.HISTORICAL, "chronicle")
+    cede = BorderChange(2.0, (Transfer((NW,), E, "cession"),), src, "treaty", name="nw")
+    p = NoArmies(start=0.0, capital=True, capitals=((W, feature_id("city", "a"), 0.0),))
+    sim = go([BorderModel(p, [cede], until=3.0)], state(), years=4.0, features={"cities": cs})
+    caps = [e for e in events(sim, "capital") if e.region == str(W)]
+    assert caps[0].t == 0.0
+    assert "city:a" in caps[0].summary
+    assert caps[1].t == 2.0
+    assert str(SW) in caps[1].summary
+    assert "lost" in caps[1].summary
+    assert any(e.region == str(E) for e in events(sim, "capital"))  # its most populous unit
+
+
+def test_an_army_forms_at_its_capital() -> None:
+    sw = shapely.get_coordinates(layer().geometry(SW).representative_point())[0]
+    cs = cities(("a", (float(sw[0]), float(sw[1])), 50_000.0))
+    war = War("w-e", 1.0, 3.0, (W, E))
+    base = armies_only(wars=(war,), army_table=True)
+
+    def home(p: BorderModelParams) -> str:
+        sim = go([BorderModel(p), PolitySystem()], state(), years=2.0, features={"cities": cs})
+        rows = [r for r in sim.recorder.rows("armies") if r["side"] == str(W)]
+        return str(rows[0]["trail"]).split(";")[0]
+
+    with_capital = replace(base, capital=True, capitals=((W, feature_id("city", "a"), 0.0),))
+    assert home(base) == str(NW)  # the most populous unit by default
+    assert home(with_capital) == str(SW)
+
+
+def test_trade_frictions_need_a_border_state() -> None:
+    cs = cities(("a", (25_000.0, 25_000.0), 50_000.0), ("b", (75_000.0, 25_000.0), 50_000.0))
+    world = make_world(MESH, features={"cities": cs})
+    start = {k: v for k, v in init(state()).items() if k != POLITY_STATE}
+    trade = TradeSystem(TradeParams(hinterland=20_000.0, war_closure=0.5), step=1.0)
+    with pytest.raises(ValueError, match="border state"):
+        run(world, [trade], start, years=1.0)

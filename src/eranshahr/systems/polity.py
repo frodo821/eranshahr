@@ -109,6 +109,12 @@ class PolityParams:
 class WarParams:
     wars: tuple[War, ...] = ()
     layer: str = POLITIES
+    loss_table: bool = False
+    """Diagnostic (§13.21): a ``war_losses`` row per active war and year, its
+    ``exposure`` ``Σ_i P_i w_i`` (persons x pressure over the nodes where this war's
+    pressure is the largest, the one demography counts; ``P`` the population before the
+    year's deaths): demography's war deaths are about ``war_mortality x exposure``. Off:
+    no table (the run is the same either way)."""
 
 
 class PolitySystem(System):
@@ -289,6 +295,9 @@ class WarSystem(System):
         self.before = before
         self.step = 1.0
         self._stopped: set[str] = set()
+        if self.params.loss_table:  # population last written (no ordering edge)
+            self.optional = (*self.optional, POPULATION)
+            self.tables = MappingProxyType({"war_losses": TableSpec(("t", "war"))})
 
     def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
         self._stopped = set()
@@ -357,8 +366,12 @@ class WarSystem(System):
                 active = [w for w in active if not self._stop_if_side_gone(ctx, w, m.ids)]
         strength: Mapping[FeatureId, float] = ctx.state.get(MILITARY_STRENGTH, {})
         pressure = np.zeros(ctx.mesh.n_nodes)
-        for war in active:
-            pressure = np.maximum(pressure, self._pressure(ctx, war))
+        which = np.full(ctx.mesh.n_nodes, -1, dtype=np.intp)
+        for k, war in enumerate(active):
+            w = self._pressure(ctx, war)
+            if self.params.loss_table:
+                which = np.where(w > pressure, k, which)
+            pressure = np.maximum(pressure, w)
             if war.start <= ctx.t < war.start + ctx.dt and war.name not in started:
                 a, b = war.sides
                 ctx.log.event(
@@ -380,5 +393,16 @@ class WarSystem(System):
                         Cause(f"strength of {a}", strength.get(a, math.nan), "soldiers"),
                         Cause(f"strength of {b}", strength.get(b, math.nan), "soldiers"),
                     ),
+                )
+        if self.params.loss_table and POPULATION in ctx.state:
+            pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
+            civil = {w.name for w in started.values() if w.name.startswith("civil war ")}
+            for k, war in enumerate(active):
+                here = which == k
+                ctx.record(
+                    "war_losses",
+                    war=war.name,
+                    exposure=float((pop[here] * np.clip(pressure[here], 0.0, 1.0)).sum()),
+                    civil=war.name in civil,
                 )
         return {WAR_PRESSURE: pressure}
