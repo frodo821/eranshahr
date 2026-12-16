@@ -121,6 +121,7 @@ __all__ = [
     "ModelledOnsetNoShift",
     "ModelledOnsetNoSteppe",
     "ModelledOnsetNoWeakness",
+    "ModelledOnsetNoWearyTerms",
     "ModelledOnsetProduct",
     "ModelledOutcomes",
     "entry_units",
@@ -1056,6 +1057,17 @@ class ModelledOnsetProduct(ModelledOnset):
             "winner_score": True,
             "war_weariness_terms": False,
         }
+    )
+
+
+class ModelledOnsetNoWearyTerms(ModelledOnset):
+    """:class:`ModelledOnset` without the weariness of the war in the bargaining terms
+    (§13.21's ablation: ``war_weariness`` and ``war_weariness_terms`` off, the other fixes
+    on): the peace of 989c18e's ``ModelledOnset``, with civil-war pressure, capitals and
+    trade frictions."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        **{**ONSET_PARAMS, "war_weariness": False, "war_weariness_terms": False}
     )
 
 

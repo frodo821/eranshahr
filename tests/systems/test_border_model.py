@@ -1796,6 +1796,9 @@ def test_settings_without_effect_are_errors() -> None:
     with pytest.raises(ValueError, match="war_weariness_terms"):
         BorderModelParams(**info, war_weariness=True)  # the hazard would not read it
     BorderModelParams(**info, war_weariness=True, war_weariness_terms=True)
+    BorderModelParams(**info, material_exhaustion=True)  # no political weariness needed
+    with pytest.raises(ValueError, match="material_exhaustion needs war_weariness"):
+        BorderModelParams(material_exhaustion=True)  # product: the peace reads it
     with pytest.raises(ValueError, match="war_weariness_terms"):
         BorderModelParams(war_weariness=True, war_weariness_terms=True)  # product
     with pytest.raises(ValueError, match="belief_bias"):

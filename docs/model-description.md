@@ -685,6 +685,9 @@ h = h0 · min(L/L0, 3)^α · e^{−β_P|2π−1|} · e^{β_R R + β_N N} · e^{�
 | `war_weariness_terms` | 【§13.21】True |
 | `civil_war_pressure` | 【§13.21】True |
 | `capital`、`capitals` | 【§13.21】True、`CAPITALS` |
+
+【§13.21】一つずつ外す版に `ModelledOnsetNoWearyTerms`（`war_weariness`・`war_weariness_terms` を切、ほかの修正は入）を足した。
+`material_exhaustion` が `war_weariness` を要るのは product の形だけ。
 | `collapse_when_losing` | True |
 
 ほかに `border_params`（`sasanian_borders.py:755-765, 967-977`）が与えるもの：

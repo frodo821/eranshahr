@@ -37,11 +37,16 @@ LO, HI, T0, T1 = 300.0, 630.0, 200.0, 700.0
 SAS, ROME, RASHIDUN = "polity:sasanian", "polity:rome", "polity:rashidun"
 RP = frozenset((SAS, ROME))
 WINDOWS = ((300, 350), (350, 400), (400, 450), (450, 500), (500, 550), (550, 600), (600, 630))
-ENDS = ("information", "costs", "collapse", "cap", "merged", "open")
+ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "open")
+"""How a war ended; ``weariness``: only the weariness of the war shrinking the demands opened
+the range (``war_weariness_terms``, §13.21; none at 989c18e)."""
+FIG_PREFIX = "p6d_dist"
+"""The figures' file name prefix (``scripts/p6d_dist.py --fig-prefix``)."""
 END_COLOURS = {
     "information": "#2980b9",
     "costs": "#27ae60",
     "collapse": "#c0392b",
+    "weariness": "#8e44ad",
     "cap": "#7f8c8d",
     "merged": "#f39c12",
     "open": "#d5d8dc",
@@ -789,7 +794,7 @@ def post630(members: Sequence[MemberData], codes: Mapping[str, int]) -> dict[str
 
 
 def _save(fig: Any, figs: Path, name: str) -> Path:
-    path = figs / f"p6d_dist_{name}.png"
+    path = figs / f"{FIG_PREFIX}_{name}.png"
     fig.savefig(path, dpi=120)
     plt.close(fig)
     return path
@@ -898,7 +903,7 @@ def fig_termination(tm: Mapping[str, Any], figs: Path) -> Path:
         tab = tm[who]["by_duration"]
         keys = list(tab)
         bottom = np.zeros(len(keys))
-        for e in ENDS[:5]:
+        for e in ENDS[:6]:
             v = np.array([tab[k][e] for k in keys])
             ax.bar(keys, v, bottom=bottom, color=END_COLOURS[e], label=e)
             bottom += np.nan_to_num(v)
@@ -910,7 +915,7 @@ def fig_termination(tm: Mapping[str, Any], figs: Path) -> Path:
         al = tm[who]["all"]
         ax.set_title(
             f"{who}: all {al['n']} ended wars: "
-            + ", ".join(f"{e} {al[e]:.2f}" for e in ENDS[:5] if al[e] > 0),
+            + ", ".join(f"{e} {al[e]:.2f}" for e in ENDS[:6] if al[e] > 0),
             fontsize=9,
         )
     axes[0].legend(fontsize=8, loc="lower right")

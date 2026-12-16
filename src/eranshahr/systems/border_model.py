@@ -600,7 +600,11 @@ class BorderModelParams(BorderParams):
             raise ValueError("drift_min_step must be > 0")
         if (self.collapse_when_losing or self.winner_score) and not self.bargaining:
             raise ValueError("collapse_when_losing and winner_score need bargaining")
-        if self.material_exhaustion and not self.war_weariness:
+        if (
+            self.material_exhaustion
+            and not self.war_weariness
+            and self.peace_hazard_form == "product"
+        ):  # the information hazard reads the war's weariness only with war_weariness_terms
             raise ValueError("material_exhaustion needs war_weariness (the political weariness)")
         names = [w.name for w in self.wars]
         if len(set(names)) != len(names):
