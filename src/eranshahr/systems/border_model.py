@@ -1358,11 +1358,14 @@ class BorderModel(HistoricalBorders):
         people: Mapping[FeatureId, float],
         fiscal: float,
         in_area: float = 1.0,
+        war_fiscal: float | None = None,
     ) -> None:
         """Add the year's weariness of each war ``pol`` fights to that war's (§13.17):
         its war year, its casualties (attrition and battle and siege losses in it), the
         people its enemies occupy (times ``in_area``, its share in the area, with
-        ``whole_polity_shares``), and an equal share of the polity's extra spending."""
+        ``whole_polity_shares``), and an equal share of the polity's extra spending
+        ``fiscal`` (``war_fiscal`` given, ``fiscal_field``: each war's own field-army
+        cost instead, once, to each war whose sides are all active; §13.25)."""
         p = self.params
         dt = ctx.dt
         wars = [w for w in self._active_wars(ctx.t) if pol in w.sides]
@@ -1393,9 +1396,11 @@ class BorderModel(HistoricalBorders):
                 losing = max(0.0, -sc) if pol == w.sides[0] else max(0.0, sc)
                 gain *= 1.0 + beta * losing
             key = (pol, w.name)
-            self._war_weariness[key] = (
-                self._war_weariness.get(key, 0.0) + dt * gain + fiscal / len(wars)
-            )
+            if war_fiscal is None:
+                spent = fiscal / len(wars)
+            else:
+                spent = war_fiscal if set(w.sides) <= set(state.active) else 0.0
+            self._war_weariness[key] = self._war_weariness.get(key, 0.0) + dt * gain + spent
 
     def war_exhaustion(self, polity: FeatureId, war: str) -> float:
         """``X`` of ``polity`` in the war ``war`` (``war_weariness``): ``1 - exp(-W)`` of
@@ -1432,6 +1437,7 @@ class BorderModel(HistoricalBorders):
             measured = pol in strength and surplus.get(pol, 0.0) > 0
             level = own / surplus[pol] if measured else 0.0
             casualties = burden = occupied = 0.0
+            war_cost: float | None = None
             in_area = 1.0
             if p.whole_polity_shares:  # the share of the polity in the area (§13.23)
                 inside = strength.get(pol, 0.0)
@@ -1446,7 +1452,14 @@ class BorderModel(HistoricalBorders):
                 # the extra burden over the last peace year's (the first war year's if the
                 # polity was never at peace in the run)
                 if p.fiscal_field:  # the field army's extra cost this year (§13.24)
-                    burden = param(p.field_cost) * self._army_share.get(pol, 0.0) * level
+                    # each war's from its own army (its share of the soldiers), the
+                    # polity's the sum over its wars (2026-12-17 owner decision, §13.25)
+                    war_cost = param(p.field_cost) * self._army_share.get(pol, 0.0) * level
+                    burden = war_cost * sum(
+                        1
+                        for w in self._active_wars(t)
+                        if pol in w.sides and set(w.sides) <= set(state.active)
+                    )
                 elif measured:
                     burden = level - self._peace_burden.setdefault(pol, level)
                     if p.whole_polity_shares:
@@ -1475,7 +1488,12 @@ class BorderModel(HistoricalBorders):
                     fiscal = param(p.fiscal_weariness) * dt * burden
                 w1 = w0 + dt * gain + fiscal
                 if p.war_weariness:
-                    self._war_gain(ctx, state, pol, shares.get(pol, {}), people, fiscal, in_area)
+                    war_fiscal = (
+                        None if war_cost is None else param(p.fiscal_weariness) * dt * war_cost
+                    )
+                    self._war_gain(
+                        ctx, state, pol, shares.get(pol, {}), people, fiscal, in_area, war_fiscal
+                    )
             else:
                 if measured:
                     self._peace_burden[pol] = level

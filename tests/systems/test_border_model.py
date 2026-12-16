@@ -1994,3 +1994,32 @@ def test_a_merge_moves_the_capital_to_the_merged_unit() -> None:
     assert o[2.0][str(west)][0] == str(W)
     assert str(NW) not in o[2.0]
     assert model._seat[W] == west
+
+
+@pytest.mark.parametrize("field_share", [0.2, 1.0])
+def test_the_field_army_cost_is_proportional_to_the_whole_committed_force(
+    field_share: float,
+) -> None:
+    """Owner decision 2026-12-17 (§13.25): each war costs its own army once; a polity's
+    burden is the sum over its wars (two fronts at 0.2 cost twice one front; with
+    ``field_share`` 1 two fronts split the army, so the cost stays)."""
+    wars = (War("w-e", 1.0, 5.0, (W, E)), War("w-r", 1.0, 5.0, (W, R)))
+    own = {NW: W, SW: W, NE: E, SE: R}
+    start = PolityState(layer(), own, own, {p: PolityRecord(p, PROPS) for p in (W, R, E)})
+    rows = []
+    for k in (1, 2):
+        p = BorderModelParams(
+            wars=wars[:k],
+            bargaining=False,
+            cohesion=False,
+            peace_hazard=0.0,
+            fiscal_field=True,
+            field_share=field_share,
+        )
+        model = BorderModel(p)
+        sim = go([model, PolitySystem()], start, years=2.0)
+        share = model._army_share[W]
+        rows.append((k * share, exhaustion_rows(sim)[1.0, str(W)]["burden"]))
+    (one, b1), (two, b2) = rows
+    assert b1 > 0
+    assert b2 / two == pytest.approx(b1 / one)
