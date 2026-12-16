@@ -10,7 +10,10 @@ The study area is :data:`~eranshahr.data.world_area.WORLD` (the SCVT sphere mesh
 seasonal quarters, HYDE 3.5, Natural Earth, the sub-node terrain), and the inputs G4 adds
 (:func:`world_inputs`):
 
-- the crop and livestock availability around 1 CE (:data:`~eranshahr.data.crop_ranges.CROPS_1CE`);
+- the crop and livestock availability around 1 CE (:data:`~eranshahr.data.crop_ranges.CROPS_1CE`:
+  the diffusion limits as polygons with soft edges; the environmental limits are rules on
+  the climate in the livelihoods; ``ranges="boxes"``: the first lon/lat boxes, for
+  comparison);
 - the summer-rain share ``summer_rain_share`` from CHELSA bio18 and bio19;
 - the rivers, coasts and lakes as node areas (:mod:`eranshahr.data.world_water`): the river
   band raises HYDE's irrigated fraction to ``river_irrigable_fraction * cropland`` (as the
@@ -38,7 +41,7 @@ import numpy as np
 
 from eranshahr.core.uncertain import Param
 from eranshahr.data import DataPaths
-from eranshahr.data.crop_ranges import CROPS_1CE, crop_layers
+from eranshahr.data.crop_ranges import CROPS_1CE, CROPS_1CE_BOXES, SOFT_EDGE, crop_layers
 from eranshahr.data.sources.base import load_vector
 from eranshahr.data.world import build_global_products
 from eranshahr.data.world_area import (
@@ -101,6 +104,8 @@ class WorldInputs:
     cities: SiteLayer
     keys: Mapping[str, Any]
     """Cache keys of the inputs (the identity of an ensemble)."""
+    ranges: str = "rules"
+    """``"rules"`` (polygons and climate rules) or ``"boxes"`` (the first ranges)."""
 
 
 def summer_rain_layer(area: WorldArea) -> MeshFieldLayer:
@@ -159,7 +164,8 @@ def city_sites(area: WorldArea, paths: DataPaths) -> tuple[SiteLayer, str]:
     )
 
 
-_INPUTS: dict[tuple[str | None, WorldAreaConfig, WaterParams], WorldInputs] = {}
+_INPUTS: dict[tuple[str | None, WorldAreaConfig, WaterParams, str], WorldInputs] = {}
+RANGES: Final = ("rules", "boxes")
 
 
 def world_inputs(
@@ -168,10 +174,13 @@ def world_inputs(
     water: WaterParams | None = None,
     *,
     data: str | None = None,
+    ranges: str = "rules",
 ) -> WorldInputs:
     """The study area and G4's inputs, built from the cache once per process."""
     water = water or WaterParams()
-    key = (data, config, water)
+    if ranges not in RANGES:
+        raise ValueError(f"ranges must be one of {RANGES}, got {ranges!r}")
+    key = (data, config, water, ranges)
     if key in _INPUTS:
         return _INPUTS[key]
     paths = paths or (DataPaths.default() if data is None else DataPaths.under(data))
@@ -184,7 +193,9 @@ def world_inputs(
         if water.flat_slope in area.layers
         else None
     )
-    extra: list[Layer] = [*crop_layers(mesh, CROPS_1CE, period=config.period)]
+    presence = CROPS_1CE if ranges == "rules" else CROPS_1CE_BOXES
+    soft = SOFT_EDGE if ranges == "rules" else 0.0
+    extra: list[Layer] = [*crop_layers(mesh, presence, period=config.period, soft_edge=soft)]
     extra.append(summer_rain_layer(area))
     extra += water_layers(
         mesh, products, land, flat, paths, params=water, mesh_key=area.mesh_path.stem
@@ -196,9 +207,10 @@ def world_inputs(
         "water": {k: products[k].key for k in ("rivers", "coastline", "lakes", "land")},
         "water_params": dataclasses.asdict(water),
         "cities": city_key,
-        "crops": [r.source for r in CROPS_1CE.ranges],
+        "crops": [r.source for r in presence.ranges],
+        "ranges": ranges,
     }
-    out = WorldInputs(area, tuple(extra), cities, keys)
+    out = WorldInputs(area, tuple(extra), cities, keys, ranges)
     _INPUTS[key] = out
     return out
 
@@ -250,7 +262,11 @@ class WorldBaseline(Scenario):
         famine = FAMINE_THRESHOLD
         return {
             "production": ProductionParams(
-                livelihoods=WORLD_LIVELIHOODS, world=WorldLandParams(), state_grain="elite"
+                livelihoods=WORLD_LIVELIHOODS,
+                world=WorldLandParams(
+                    range_rules=self.inputs is None or self.inputs.ranges == "rules"
+                ),
+                state_grain="elite",
             ),
             "demography": DemographyParams(famine_threshold=famine, spin_up=SPIN_UP),
             "local_exchange": LocalExchangeParams(),
@@ -311,10 +327,11 @@ class WorldMembers:
     snapshot_times: tuple[float, ...] = ()
     snapshot_variables: tuple[str, ...] = ("population",)
     data: str | None = None
+    ranges: str = "rules"
 
     def __call__(self, seed: int) -> Any:
         return simulate(
-            world_inputs(data=self.data),
+            world_inputs(data=self.data, ranges=self.ranges),
             self.scenario,
             seed=seed,
             t0=self.t0,
@@ -324,7 +341,7 @@ class WorldMembers:
         )
 
     def inputs(self) -> dict[str, Any]:
-        return dict(world_inputs(data=self.data).keys)
+        return dict(world_inputs(data=self.data, ranges=self.ranges).keys)
 
     def describe(self) -> dict[str, Any]:
         cls = self.scenario
@@ -336,4 +353,5 @@ class WorldMembers:
             "t1": self.t1,
             "snapshot_times": list(self.snapshot_times),
             "snapshot_variables": list(self.snapshot_variables),
+            "ranges": self.ranges,
         }

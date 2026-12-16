@@ -73,6 +73,7 @@ from numpy.typing import NDArray
 
 from eranshahr.core.uncertain import Param
 from eranshahr.engine.system import param
+from eranshahr.layers.names import ELEVATION
 from eranshahr.systems.livelihoods import (
     LandContext,
     Livelihood,
@@ -167,6 +168,30 @@ class WorldLandParams:
     """``d``: the pathogen burden of hot climates halves the density (【仮置】)."""
     hunter_ice_temp: tuple[float, float] = (-18.0, -12.0)
     """``(T_i0, T_i1)``: no one on the ice sheets (Antarctica, Greenland's interior)."""
+    # environmental limits of the ranges (crop_ranges: the polygons are the diffusion
+    # limits only); False: none (the first ranges, boxes with the limits drawn in)
+    range_rules: bool = True
+    date_summer_rain: tuple[float, float] = (100.0, 300.0)
+    """Warm-season rain ``P_s`` (mm) from which the date palm fails (rain at pollination and
+    ripening; Zaid & de Wet 2002; 【仮置】): 1 below the first, 0 above the second."""
+    qanat_precip: tuple[float, float] = (400.0, 700.0)
+    """Annual rain (mm) from which qanats are not worth digging (perennial streams and
+    rain-fed fields instead; Wulff 1966, English 1966; 【仮置】)."""
+    tsetse: str = "tsetse"
+    """The range layer of the fly (Africa south of the Sahara)."""
+    tsetse_precip: tuple[float, float] = (500.0, 900.0)
+    tsetse_temp: tuple[float, float] = (16.0, 20.0)
+    """The tsetse envelope: the flies need rain (savanna woodland and forest, above about
+    500-900 mm) and warmth (none in the highlands under a mean of about 16-20 °C; Ford
+    1971, Rogers & Randolph 1993; 【仮置】)."""
+    tsetse_drop: Param = 0.9
+    """The herds lost where the fly lives (trypanotolerant breeds and small stock keep a
+    little; 【仮置】)."""
+    camelids: str = "camelids"
+    """The range layer of the Andean herds (llamas and alpacas, no Old World stock)."""
+    camelid_elevation: tuple[float, float] = (2000.0, 3500.0)
+    """Elevation (m) over which the Andean herds go from none to all: herding of the puna
+    and the high valleys (Flannery, Marcus & Reynolds 1989; 【仮置】)."""
     inhabited: str = "inhabited"
     """The availability layer of where people lived (``crop_availability[inhabited]``)."""
     # fishing
@@ -193,6 +218,56 @@ class WorldLand:
         if v is None:
             return np.ones(self.env.n)
         out: NDArray[np.float64] = np.clip(v, 0.0, 1.0)
+        return out
+
+    @cached_property
+    def date_climate(self) -> NDArray[np.float64]:
+        """Where the date palm fruits: dry warm seasons (``range_rules``)."""
+        if not self.p.range_rules:
+            return np.ones(self.env.n)
+        out: NDArray[np.float64] = 1.0 - ramp(self.p_summer, *self.p.date_summer_rain)
+        return out
+
+    @cached_property
+    def qanat_climate(self) -> NDArray[np.float64]:
+        """Where qanats are dug: arid and semi-arid land (``range_rules``)."""
+        if not self.p.range_rules:
+            return np.ones(self.env.n)
+        out: NDArray[np.float64] = 1.0 - ramp(self.env.prc, *self.p.qanat_precip)
+        return out
+
+    @cached_property
+    def tsetse_free(self) -> NDArray[np.float64]:
+        """The share of the herds the tsetse fly leaves (``range_rules``)."""
+        if not self.p.range_rules:
+            return np.ones(self.env.n)
+        q = self.p
+        region = self.env.layer(crop_layer(q.tsetse))  # missing: no fly anywhere
+        if region is None:
+            return np.ones(self.env.n)
+        fly = (
+            np.clip(region, 0.0, 1.0)
+            * ramp(self.env.prc, *q.tsetse_precip)
+            * ramp(self.env.tmp, *q.tsetse_temp)
+        )
+        out: NDArray[np.float64] = 1.0 - param(q.tsetse_drop) * fly
+        return out
+
+    @cached_property
+    def camelid_highland(self) -> NDArray[np.float64]:
+        """The share of the herds the Andean range keeps: the highlands (``range_rules``)."""
+        region = self.env.layer(crop_layer(self.p.camelids))
+        if not self.p.range_rules or region is None:
+            return np.ones(self.env.n)
+        z = self.env.layer(ELEVATION.name)
+        high = np.ones(self.env.n) if z is None else ramp(z, *self.p.camelid_elevation)
+        out: NDArray[np.float64] = 1.0 - np.clip(region, 0.0, 1.0) * (1.0 - high)
+        return out
+
+    @cached_property
+    def herd_limits(self) -> NDArray[np.float64]:
+        """The environmental limits of the herds: the tsetse fly, the camelids' highlands."""
+        out: NDArray[np.float64] = self.tsetse_free * self.camelid_highland
         return out
 
     def share_layer(self, name: str) -> NDArray[np.float64]:
@@ -366,7 +441,10 @@ def _stream(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
 
 def _qanat(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
-    area = e.gamma * e.cm * (1.0 - param(e.params.date_share) * e.hot) * w.avail("qanat")
+    area = (
+        e.gamma * e.cm * (1.0 - param(e.params.date_share) * e.hot) * w.avail("qanat")
+        * w.qanat_climate
+    )  # fmt: skip
     return w.v_canal * area, area
 
 

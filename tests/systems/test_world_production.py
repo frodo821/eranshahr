@@ -14,7 +14,7 @@ import shapely
 from systems_support import make_world, run, uniform_population
 
 from eranshahr.data import world_water
-from eranshahr.data.crop_ranges import CROPS_1CE, crop_layers
+from eranshahr.data.crop_ranges import CROPS_1CE, CROPS_1CE_BOXES, crop_layers, soften
 from eranshahr.data.vector import VectorTable
 from eranshahr.features.sites import SiteLayer
 from eranshahr.layers import ConstantLayer
@@ -40,9 +40,12 @@ def world_sphere(**values: Any) -> Any:
     return make_world(SPHERE, layers=layers, **values)
 
 
-def global_params(**kw: Any) -> ProductionParams:
+def global_params(world: WorldLandParams | None = None, **kw: Any) -> ProductionParams:
     return ProductionParams(
-        livelihoods=WORLD_LIVELIHOODS, world=WorldLandParams(), state_grain="elite", **kw
+        livelihoods=WORLD_LIVELIHOODS,
+        world=world or WorldLandParams(),
+        state_grain="elite",
+        **kw,
     )
 
 
@@ -166,8 +169,9 @@ def test_hunters_follow_productivity_and_avoid_the_ice() -> None:
 
 def test_crop_ranges_of_1_ce() -> None:
     """Facts the ranges must keep: no maize nor potato in the Old World, no wheat nor rice
-    in the New, no herds in Australia nor in the Congo basin, no one in Antarctica nor
-    New Zealand."""
+    in the New, no herds in Australia, the Congo basin in the fly's range (the climate rule
+    takes the herds, :func:`test_tsetse_takes_the_herds`; the old boxes cut it out), no one
+    in Antarctica nor New Zealand."""
     pts = {
         "Rome": (12.5, 41.9), "Luoyang": (112.4, 34.6), "Teotihuacan": (-98.8, 19.7),
         "Cuzco": (-72.0, -13.5), "Alice Springs": (133.9, -23.7), "Kisangani": (25.2, 0.5),
@@ -190,7 +194,11 @@ def test_crop_ranges_of_1_ce() -> None:
     assert herds["Rome"]
     assert herds["Cuzco"]
     assert not herds["Alice Springs"]
-    assert not herds["Kisangani"]
+    assert have("tsetse")["Kisangani"]
+    assert not have("tsetse")["Rome"]
+    assert not dict(zip(pts, CROPS_1CE_BOXES.present("livestock", ll, 1.0), strict=True))[
+        "Kisangani"
+    ]
     home = have("inhabited")
     assert home["Rome"]
     assert home["Alice Springs"]
@@ -200,6 +208,66 @@ def test_crop_ranges_of_1_ce() -> None:
     assert [la.name for la in layers] == ["crop_availability[maize]"]
     every = all(r.source for r in CROPS_1CE.ranges)
     assert every
+
+
+def test_range_edges_are_soft() -> None:
+    """A range's edge goes from 0 to 1 over ``SOFT_EDGE`` on the mesh, monotone in the
+    distance from the line; the hard ranges stay 0/1."""
+    ll = unit_to_lonlat(SPHERE.nodes)
+    inside = ll[:, 1] > 0.0
+    v = soften(SPHERE, inside, 2.0e6)
+    assert v.min() == 0.0
+    assert v.max() == 1.0
+    mid = (v > 0.0) & (v < 1.0)
+    assert mid.any()
+    assert np.all(np.abs(ll[mid, 1]) < 25.0)
+    assert np.all(v[ll[:, 1] > 30.0] == 1.0)
+    assert np.all(v[ll[:, 1] < -30.0] == 0.0)
+    assert np.array_equal(soften(SPHERE, inside, 0.0), inside.astype(float))
+    (home,) = crop_layers(SPHERE, crops=("inhabited",))
+    assert set(np.unique(home.snapshots[0].values)) <= {0.0, 1.0}
+
+
+@pytest.mark.parametrize(
+    ("temp", "prc", "fly"),
+    [(25.0, 1600.0, True), (25.0, 300.0, False), (12.0, 1600.0, False)],
+)
+def test_tsetse_takes_the_herds(temp: float, prc: float, fly: bool) -> None:
+    """The fly lives where it is warm and wet (Ford 1971; Rogers & Randolph 1993): inside
+    its range it takes ``tsetse_drop`` of the herds there, not in dry or cool land, and
+    nowhere without its layer or with ``range_rules`` off."""
+
+    def forage(tsetse: float | None, **kw: Any) -> float:
+        layers = {} if tsetse is None else {crop_layer("tsetse"): tsetse}
+        w = world_sphere(temperature=temp, precipitation=prc, layers=layers)
+        p = global_params(WorldLandParams(**kw))
+        sim = run(w, [ProductionSystem(p)], {"population": uniform_population(w, 1e-8)})
+        ref = sim.state["livelihoods"].value.reference[NAMES.index("pastoral")]
+        return float(ref.sum())
+
+    free = forage(None)
+    assert forage(0.0) == free
+    assert forage(1.0, range_rules=False) == free
+    if fly:
+        assert forage(1.0) == pytest.approx(0.1 * free)
+    else:
+        assert forage(1.0) == free
+
+
+def test_andean_herds_keep_to_the_highlands() -> None:
+    """In the camelids' range there are no herds in the lowlands (the world's 200 m)."""
+
+    def forage(region: float | None) -> float:
+        layers = {} if region is None else {crop_layer("camelids"): region}
+        w = world_sphere(temperature=8.0, precipitation=500.0, layers=layers)
+        sim = run(
+            w, [ProductionSystem(global_params())], {"population": uniform_population(w, 1e-8)}
+        )
+        return float(sim.state["livelihoods"].value.reference[NAMES.index("pastoral")].sum())
+
+    assert forage(None) > 0.0
+    assert forage(0.0) == forage(None)
+    assert forage(1.0) == 0.0
 
 
 def test_river_and_coast_bands() -> None:

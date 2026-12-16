@@ -259,7 +259,7 @@ class LandContext:
         """The date climate ``h`` (global rules: where the date palm is known)."""
         out = ramp(self.tmp, *self.params.date_temp)
         if self.global_rules:
-            out = out * self.world.avail("date_palm")
+            out = out * self.world.avail("date_palm") * self.world.date_climate
         return out
 
     @property
@@ -467,7 +467,10 @@ class LandContext:
                 self.tmp, *q.herd_tropical_temp
             )
             out: NDArray[np.float64] = (
-                self.forage * self.world.avail(q.livestock) * (1.0 - tropical)
+                self.forage
+                * self.world.avail(q.livestock)
+                * (1.0 - tropical)
+                * self.world.herd_limits
             )
             return out
         return self.forage

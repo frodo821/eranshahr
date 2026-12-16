@@ -159,9 +159,9 @@ def per_region(values: NDArray[np.float64], labels: NDArray[np.object_]) -> dict
 # ----------------------------------------------------------------------------- runs
 
 
-def diagnostic_member(out: Path, say: Callable[[str], None]) -> dict[str, Any]:
+def diagnostic_member(out: Path, say: Callable[[str], None], ranges: str) -> dict[str, Any]:
     """Seed 0 in-process: the livelihoods after years 0, 100, 200 (module docstring)."""
-    inputs = world_inputs()
+    inputs = world_inputs(ranges=ranges)
     sim = simulate(inputs, seed=0, t0=0.0, t1=200.0)
     prod = next(s for s in sim.systems if s.name == "production")
     t = time.perf_counter()
@@ -194,8 +194,10 @@ def diagnostic_member(out: Path, say: Callable[[str], None]) -> dict[str, Any]:
     }
 
 
-def ensemble(out: Path, n: int, workers: int, say: Callable[[str], None]) -> dict[str, Any]:
-    factory = WorldMembers(snapshot_times=SNAP, snapshot_variables=SNAP_VARS)
+def ensemble(
+    out: Path, n: int, workers: int, say: Callable[[str], None], ranges: str
+) -> dict[str, Any]:
+    factory = WorldMembers(snapshot_times=SNAP, snapshot_variables=SNAP_VARS, ranges=ranges)
     directory = out / "members"
     seconds: dict[int, float] = {}
 
@@ -372,10 +374,11 @@ def checklist(
          sea["sea_p200"] < 1.0 and sea["unsettled_p200"] < 1.0, sea,
          "< 1 person (HYDE's people there at year 0 die out or leave); the island nodes (0 < land < 1 %) for scale")  # fmt: skip
     ed = ctx["range_edges"]
-    item("artefacts", "people where the leading livelihood flips at a crop-range box edge",
-         ed["share"] < 0.05, ed,
-         "< 5 % of the world at year 200 (the boxes are placeholders: their straight edges "
-         "show as density steps)")  # fmt: skip
+    item("artefacts", "people where the leading livelihood flips at a hard crop-range edge",
+         ed["hard_share"] < 0.05, ed,
+         "< 5 % of the world at year 200 on edges where a range jumps by > 0.5 within one mesh "
+         "edge (straight cuts); the soft fronts (0.5 crossings: nodes, people, density step) "
+         "for scale")  # fmt: skip
     return items
 
 
@@ -463,9 +466,10 @@ def range_edges(
     mass: NDArray[np.float64],
 ) -> dict[str, Any]:
     """Land edges (both ends at least half land) across which a crop or livestock range
-    changes and the leading livelihood (most labour, seed 0, year 200) changes too: their
-    nodes, people, and the median density step (decades) across them, by range and in
-    Africa."""
+    changes (crosses 0.5) and the leading livelihood (most labour, seed 0, year 200)
+    changes too: their nodes, people, and the median density step (decades) across them,
+    by range and in Africa. ``hard_*``: the same for the edges across which the range
+    jumps by more than 0.5 within one mesh edge (a cut, not a soft front)."""
     mesh = inputs.area.mesh
     layers = {la.name: la for la in inputs.layers}
     dom = np.where(labour.sum(axis=0) > 1.0, np.argmax(labour, axis=0), -1)
@@ -475,23 +479,34 @@ def range_edges(
     dens = pop200 / (mass / 1e6)
     africa = (lonlat[:, 0] > -20) & (lonlat[:, 0] < 52) & (lonlat[:, 1] < 38) & (land > 0.05)
     every: set[int] = set()
+    hard: set[int] = set()
     by: dict[str, Any] = {}
     for la in inputs.layers:
         if not la.name.startswith("crop_availability["):
             continue
-        v = np.asarray(layers[la.name].values(0.0, mesh.nodes)) > 0.5
+        raw = np.asarray(layers[la.name].values(0.0, mesh.nodes))
+        v = raw > 0.5
         flip = both & (v[a] != v[b]) & (dom[a] != dom[b])
         nodes = np.unique(np.r_[a[flip], b[flip]])
         every |= set(nodes.tolist())
+        cut = flip & (np.abs(raw[a] - raw[b]) > 0.5)
+        cut_nodes = np.unique(np.r_[a[cut], b[cut]])
+        hard |= set(cut_nodes.tolist())
         da, db = dens[a[flip]], dens[b[flip]]
         ok = (da > 0) & (db > 0)
         by[la.name[len("crop_availability["):-1]] = {
             "nodes": len(nodes), "people": float(pop200[nodes].sum()),
+            "hard_nodes": len(cut_nodes), "hard_people": float(pop200[cut_nodes].sum()),
             "median_step_decades": float(np.median(np.abs(np.log10(da[ok] / db[ok])))) if ok.any() else 0.0,
         }  # fmt: skip
     idx = np.array(sorted(every), dtype=np.intp)
     afr = idx[africa[idx]]
+    hidx = np.array(sorted(hard), dtype=np.intp)
+    hafr = hidx[africa[hidx]]
     return {
+        "hard_nodes": len(hidx), "hard_people": float(pop200[hidx].sum()),
+        "hard_share": float(pop200[hidx].sum() / pop200.sum()),
+        "hard_africa_nodes": len(hafr), "hard_africa_people": float(pop200[hafr].sum()),
         "nodes": len(idx), "people": float(pop200[idx].sum()),
         "share": float(pop200[idx].sum() / pop200.sum()),
         "africa_nodes": len(afr), "africa_people": float(pop200[afr].sum()),
@@ -643,6 +658,7 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--analyse-only", action="store_true")
+    ap.add_argument("--ranges", choices=("rules", "boxes"), default="rules")
     args = ap.parse_args()
     paths = DataPaths.default()
     out = args.out or paths.cache_dir("runs", "g4")
@@ -653,14 +669,14 @@ def main() -> int:
     summary_path = out / "summary.json"
     summary: dict[str, Any] = json.loads(summary_path.read_text()) if summary_path.exists() else {}
 
-    inputs = world_inputs()
+    inputs = world_inputs(ranges=args.ranges)
     area = inputs.area
     mesh = area.mesh
     say(f"inputs: {mesh.n_nodes} nodes, {len(inputs.cities.ids)} cities")
     if not args.analyse_only:
-        summary["diagnostic"] = diagnostic_member(out, say)
+        summary["diagnostic"] = diagnostic_member(out, say, args.ranges)
         say(f"diagnostic member: {summary['diagnostic']['seconds']:.1f}s")
-        summary["ensemble"] = ensemble(out, args.n, args.workers, say)
+        summary["ensemble"] = ensemble(out, args.n, args.workers, say, args.ranges)
         say(f"ensemble wall time {summary['ensemble']['wall_seconds']:.0f}s")
 
     # -- the comparison ------------------------------------------------------------------

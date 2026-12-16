@@ -36,7 +36,7 @@
 | Taylor & Leventhal | 同定できない（関与の深まり／埋没費用の文献として） |
 | Walter 2006 | 本文は「Walter 2006, *Reputation and Civil War*」と書くが、その題の本は 2009 年。2006 年の論文は 2 本（AJPS 50 と IO 60）ある |
 | Zohary & Hopf | 年・版の指定なし。第 4 版（2012、Weiss と共著）を挙げた |
-| G4 で足した 14 件（Bellwood 2005、Binford 2001、Bray 1984、Dewar & Wright 1993、Fuller 2011、Gifford-Gonzalez 2000、Kelly 2013、Kirch 2000、Larson et al. 2014、Phillipson 2005、Piperno 2011、Staver et al. 2011、Tallavaara et al. 2018、Wilmshurst et al. 2011） | 書誌は記憶から書いた。Crossref・Open Library で未照合（DOI は付けていない）。値の出典としての頁も未確定 |
+| G4 で足した 14 件（Bellwood 2005、Binford 2001、Bray 1984、Dewar & Wright 1993、Fuller 2011、Gifford-Gonzalez 2000、Kelly 2013、Kirch 2000、Larson et al. 2014、Phillipson 2005、Piperno 2011、Staver et al. 2011、Tallavaara et al. 2018、Wilmshurst et al. 2011）と範囲の組み直しの 5 件（Flannery et al. 1989、Ford 1971、Rogers & Randolph 1993、Wilson 2006、Zaid & de Wet 2002） | 書誌は記憶から書いた。Crossref・Open Library で未照合（DOI は付けていない）。値の出典としての頁も未確定 |
 
 **リポジトリの記載と照合が食い違ったもの**（要確認とはしないが、`src` の引用文字列の修正を検討すべきもの）：
 
@@ -187,13 +187,19 @@
   417–466. — マダガスカルの定住（紀元 1 年には無人とした）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - English, P. W. (1966). *City and Village in Iran: Settlement and Economy in the Kirman Basin*. University of Wisconsin Press.
   https://openlibrary.org/works/OL2459259W — 引用箇所: `docs/p4-engine.md:295, 1306`.
+- **要確認** Flannery, K. V., Marcus, J., & Reynolds, R. G. (1989). *The Flocks of the Wamani: A Study of Llama Herders on
+  the Punas of Ayacucho, Peru*. Academic Press. — アンデスのラクダ科の牧畜は高地（プーナ）。 — 引用箇所:
+  `src/eranshahr/data/crop_ranges.py`; `src/eranshahr/systems/livelihoods_world.py`.
+- **要確認** Ford, J. (1971). *The Role of the Trypanosomiases in African Ecology: A Study of the Tsetse Fly Problem*.
+  Clarendon Press. — ツェツェバエの分布と家畜（雨と気温の範囲）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`;
+  `src/eranshahr/systems/livelihoods_world.py`.
 - FAO (2011). Gustavsson, J., Cederberg, C., Sonesson, U., van Otterdijk, R., & Meybeck, A. *Global Food Losses and Food Waste:
   Extent, Causes and Prevention*. Food and Agriculture Organization of the United Nations, Rome.
   https://www.fao.org/4/mb060e/mb060e00.htm — 引用箇所: `docs/p4-engine.md:234`.
 - **要確認** Fuller, D. Q. (2011). Pathways to Asian civilizations: tracing the origins and spread of rice and rice cultures.
   *Rice*, 4, 78–92. — 稲の広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - **要確認** Gifford-Gonzalez, D. (2000). Animal disease challenges to the emergence of pastoralism in sub-Saharan Africa.
-  *African Archaeological Review*, 17(3), 95–139. — ツェツェ帯（家畜の範囲から除く）。 — 引用箇所:
+  *African Archaeological Review*, 17(3), 95–139. — ツェツェ帯（家畜を減らす気候の規則。旧版は箱で除いた）。 — 引用箇所:
   `src/eranshahr/data/crop_ranges.py`.
 - Halstead, P. (2014). *Two Oxen Ahead: Pre-Mechanized Farming in the Mediterranean*. Wiley-Blackwell.
   https://doi.org/10.1002/9781118819333 — 引用箇所: `docs/p4-engine.md:184, 225, 233`.
@@ -221,6 +227,9 @@
 - **要確認** Powell（年・題なし）。メソポタミアの収量を低く見る説。候補：Powell, M. A. (1985). Salt, seed, and yields in
   Sumerian agriculture: a critique of the theory of progressive salinization. *Zeitschrift für Assyriologie*, 75, 7–38.
   https://doi.org/10.1515/zava.1985.75.1.7 — 引用箇所: `docs/p4-engine.md:226`.
+- **要確認** Rogers, D. J., & Randolph, S. E. (1993). Distribution of tsetse and ticks in Africa: past, present and future.
+  *Parasitology Today*, 9(7), 266–271. — ツェツェの分布を気候（気温、湿り）で表す。 — 引用箇所:
+  `src/eranshahr/data/crop_ranges.py`; `src/eranshahr/systems/livelihoods_world.py`.
 - Slicher van Bath, B. H. (1963). *The Agrarian History of Western Europe, A.D. 500–1850*. Edward Arnold.
   https://openlibrary.org/works/OL769197W — 引用箇所: `docs/p4-engine.md:225`.
 - **要確認** Staver, A. C., Archibald, S., & Levin, S. A. (2011). The global extent and determinants of savanna and forest as
@@ -235,8 +244,14 @@
 - Wrigley, E. A., & Schofield, R. S. (1981). *The Population History of England, 1541–1871: A Reconstruction*. Edward Arnold /
   Harvard University Press. https://openlibrary.org/works/OL4639840W
   — リポジトリで要確認とされている（粗出生率の目安）。 — 引用箇所: `docs/p4-engine.md:406`.
+- **要確認** Wilson, A. (2006). The spread of foggara-based irrigation in the ancient Sahara. In D. J. Mattingly et al.
+  (eds.), *The Libyan Desert: Natural Resources and Cultural Heritage*. Society for Libyan Studies. （所収の書は要確認）
+  — ガラマンテスのフォガラ（紀元前後に使用）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - Wulff, H. E. (1966). *The Traditional Crafts of Persia*. MIT Press. https://openlibrary.org/works/OL183076W
-  — カナート。 — 引用箇所: `docs/p4-engine.md:295, 1306`.
+  — カナート。 — 引用箇所: `docs/p4-engine.md:295, 1306`; `src/eranshahr/data/crop_ranges.py`（カナートの範囲、乾燥の規則）.
+- **要確認** Zaid, A., & de Wet, P. F. (2002). Climatic requirements of date palm. In A. Zaid (ed.), *Date Palm Cultivation*
+  (FAO Plant Production and Protection Paper 156, rev. 1). FAO. — ナツメヤシは夏の雨・湿りで実らない。 — 引用箇所:
+  `src/eranshahr/systems/livelihoods_world.py`.
 - **要確認** Zohary, D., Hopf, M., & Weiss, E. (2012). *Domestication of Plants in the Old World* (4th ed.). Oxford University
   Press. https://doi.org/10.1093/acprof:osobl/9780199549061.001.0001 （リポジトリは年・版を書いていない）
   — 引用箇所: `docs/p4-engine.md:297, 1307`.
