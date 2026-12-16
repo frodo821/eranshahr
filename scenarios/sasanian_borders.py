@@ -122,6 +122,7 @@ __all__ = [
     "ModelledOnsetNoSteppe",
     "ModelledOnsetNoWeakness",
     "ModelledOnsetProduct",
+    "ModelledOnsetWearyFull",
     "ModelledOnsetWearyStake",
     "ModelledOnsetWearyTerms",
     "ModelledOutcomes",
@@ -1088,6 +1089,25 @@ class ModelledOnsetWearyStake(ModelledOnset):
             "weariness_stake": True,
             "sunk_commitment": 0.0,
             "whole_polity_shares": True,
+        }
+    )
+
+
+class ModelledOnsetWearyFull(ModelledOnsetWearyStake):
+    """:class:`ModelledOnsetWearyStake` with §13.24: the fiscal weariness is the field
+    army's extra cost (``fiscal_field``, not the harvest's noise) and a losing side's
+    weariness of the war grows faster (``losing_weariness`` 1, a placeholder)."""
+
+    model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
+        **{
+            **ONSET_PARAMS,
+            "war_weariness": True,
+            "war_weariness_terms": True,
+            "weariness_stake": True,
+            "sunk_commitment": 0.0,
+            "whole_polity_shares": True,
+            "fiscal_field": True,
+            "losing_weariness": 1.0,
         }
     )
 

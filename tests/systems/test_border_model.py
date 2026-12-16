@@ -1842,6 +1842,40 @@ def test_the_occupied_share_of_a_polity_partly_outside_is_of_the_whole() -> None
     assert 0 < whole < part  # its soldiers outside the area are a part of it not occupied
 
 
+def test_the_field_army_s_cost_and_a_losing_war_tire() -> None:
+    with pytest.raises(ValueError, match="field_cost"):
+        BorderModelParams(field_cost=2.0)  # needs fiscal_field
+    with pytest.raises(ValueError, match="fiscal_field"):
+        NoArmies(fiscal_field=True)  # the field share is the armies'
+    with pytest.raises(ValueError, match="losing_weariness"):
+        BorderModelParams(losing_weariness=1.0)  # needs war_weariness
+    war = War("w-e", 1.0, 8.0, (W, E))
+    p = BorderModelParams(wars=(war,), peace_hazard=0.0, collapse_exhaustion=2.0)
+    on = replace(p, fiscal_field=True)
+    sim = go([BorderModel(on), PolitySystem()], state(), years=4.0)
+    burden = [r["burden"] for r in sim.recorder.rows("war_exhaustion") if r["at_war"]]
+    assert burden
+    assert all(b >= 0 for b in burden)  # a cost, not a noisy change of a level
+    assert any(b > 0 for b in burden)
+
+    def weary(beta: float) -> tuple[float, float]:
+        q = NoArmies(
+            wars=(war,),
+            peace_hazard=0.0,
+            collapse_exhaustion=2.0,
+            war_weariness=True,
+            material_exhaustion=True,
+            losing_weariness=beta,
+        )
+        bm = BorderModel(q)
+        go([bm, PolitySystem()], state(west=1.0, east=1e4), years=4.0)
+        return bm.war_exhaustion(W, "w-e"), bm.war_exhaustion(E, "w-e")
+
+    (w0, e0), (w1, e1) = weary(0.0), weary(1.0)
+    assert w1 > w0  # the overrun west tires faster
+    assert e1 == pytest.approx(e0)  # the winning east does not
+
+
 def test_civil_wars_bring_war_pressure() -> None:
     from eranshahr.systems import WarParams, WarSystem
 

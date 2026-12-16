@@ -25,12 +25,14 @@ from eranshahr.systems.border_model import BorderModel
 from eranshahr.systems.common import POPULATION
 from scenarios.sasanian_borders import (
     ModelledOnset,
+    ModelledOnsetWearyFull,
     ModelledOnsetWearyStake,
     ModelledOnsetWearyTerms,
 )
 
 __all__ = [
     "ModelledOnsetTraced",
+    "ModelledOnsetWearyFullTraced",
     "ModelledOnsetWearyStakeTraced",
     "ModelledOnsetWearyTermsTraced",
     "TracedBorderModel",
@@ -97,3 +99,9 @@ class ModelledOnsetWearyStakeTraced(ModelledOnsetTraced):
     """:class:`~scenarios.sasanian_borders.ModelledOnsetWearyStake` traced (§13.23)."""
 
     model_params = ModelledOnsetWearyStake.model_params
+
+
+class ModelledOnsetWearyFullTraced(ModelledOnsetTraced):
+    """:class:`~scenarios.sasanian_borders.ModelledOnsetWearyFull` traced (§13.24)."""
+
+    model_params = ModelledOnsetWearyFull.model_params

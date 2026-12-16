@@ -584,6 +584,24 @@ class BorderModelParams(BorderParams):
     the paid costs) is ``Y / f``, the whole polity's at the area's ratio of soldiers to
     surplus. Off: the shares of the part in the area (the casualties are of all its
     soldiers either way)."""
+    fiscal_field: bool = False
+    """The fiscal weariness is the field army's extra cost (§13.24; needs ``armies``): each
+    war year adds ``w_fis * field_cost * a * L``, ``a`` the polity's field share this year
+    (``army_share``) and ``L`` its soldiers' pay over its surplus (both in the area: the
+    ratio is the whole polity's too), not the running change of ``L`` over its last peace
+    year (which in this model moves only with the harvest and the lost surplus: the
+    soldiers do not change with war). Survey §4.2-4.3: a pre-modern war year cost in
+    proportion to the force committed (mobilisation and supply). Off: the P6d.2 term."""
+    field_cost: Param = 1.0
+    """The extra cost of a soldier in the field, as a share of his yearly pay
+    (``fiscal_field``; 1: the campaign doubles it, transport and supply over a few hundred
+    km of land route: a placeholder, 要確認)."""
+    losing_weariness: Param = 0.0
+    """``β``: a losing side's weariness of the war grows faster (§13.24; needs
+    ``war_weariness``): the year's gain times ``1 + β max(0, -s)``, ``s`` the side's war
+    score (Weisiger 2016: peace with a worsening war; survey §5.3, §4.3: the defections
+    after defeats, 590, 628). 0: off; the onset scenarios' 1 is a placeholder (the score
+    of a side that has lost everything doubles its weariness), no published value."""
     civil_war_pressure: bool = False
     """Civil wars bring war pressure (§13.21): the civil wars of secessions are written to
     the state ``model_wars`` with the renewed and onset wars, so the war system turns their
@@ -684,7 +702,12 @@ class BorderModelParams(BorderParams):
                 "the information hazard reads the war's weariness only with war_weariness_terms",
                 ("war_weariness",),
             ),
-            (not self.war_weariness, "needs war_weariness", ("war_weariness_terms",)),
+            (
+                not self.war_weariness,
+                "needs war_weariness",
+                ("war_weariness_terms", "losing_weariness"),
+            ),
+            (not self.fiscal_field, "needs fiscal_field", ("field_cost",)),
             (
                 not self.war_weariness_terms,
                 "needs war_weariness_terms",
@@ -713,6 +736,7 @@ class BorderModelParams(BorderParams):
                     "seek_battle",
                     "siege_loss",
                     "army_recovery_years",
+                    "fiscal_field",
                 ),
             ),
             (self.armies, "only without armies", ("max_occupations",)),
@@ -746,6 +770,7 @@ class BorderModelParams(BorderParams):
                     "collapse_exhaustion",
                     "war_weariness",
                     "whole_polity_shares",
+                    "fiscal_field",
                 ),
             ),
             (not self.bargaining, "needs bargaining", ("value_weights",)),
@@ -973,6 +998,8 @@ class BorderModel(HistoricalBorders):
         self._war_loss: dict[tuple[FeatureId, str], float] = {}
         self._war_weariness: dict[tuple[FeatureId, str], float] = {}
         self._in_area: dict[FeatureId, float] = {}
+        self._scores: dict[str, float] = {}
+        """The year's war score of each war (``losing_weariness``)."""
         """Each polity's share ``S / (S + E)`` of itself in the area (``whole_polity_shares``)."""
         self._stake_rate: dict[tuple[str, int], float] = {}
         """Each war side's ``r Y / V`` of the last :meth:`_war_costs` (``weariness_stake``)."""
@@ -1322,6 +1349,11 @@ class BorderModel(HistoricalBorders):
                 + param(p.casualty_weariness) * cas
                 + param(p.occupation_weariness) * occ
             )
+            beta = param(p.losing_weariness)
+            if beta > 0:  # a losing side tires faster (§13.24; Weisiger 2016)
+                sc = self._scores.get(w.name, 0.0)
+                losing = max(0.0, -sc) if pol == w.sides[0] else max(0.0, sc)
+                gain *= 1.0 + beta * losing
             key = (pol, w.name)
             self._war_weariness[key] = (
                 self._war_weariness.get(key, 0.0) + dt * gain + fiscal / len(wars)
@@ -1345,6 +1377,12 @@ class BorderModel(HistoricalBorders):
         surplus = self._totals(ctx, state, SURPLUS)
         people = self._unit_totals(ctx, state, POPULATION)
         decay = math.exp(-dt / param(p.recovery_years))
+        if param(p.losing_weariness) > 0:  # the scores before this year's weariness
+            self._scores = {
+                w.name: self._war_score(ctx, state, w)[0]
+                for w in self._active_wars(t)
+                if set(w.sides) <= set(state.active)
+            }
         for pol in state.active:
             rec = state.polities[pol]
             quality = float(rec.properties.get("military_quality", 1.0)) or 1.0
@@ -1369,7 +1407,9 @@ class BorderModel(HistoricalBorders):
                 casualties += self._battle_loss.pop(pol, 0.0) * soldiers
                 # the extra burden over the last peace year's (the first war year's if the
                 # polity was never at peace in the run)
-                if measured:
+                if p.fiscal_field:  # the field army's extra cost this year (§13.24)
+                    burden = param(p.field_cost) * self._army_share.get(pol, 0.0) * level
+                elif measured:
                     burden = level - self._peace_burden.setdefault(pol, level)
                     if p.whole_polity_shares:
                         burden *= in_area
@@ -1393,6 +1433,8 @@ class BorderModel(HistoricalBorders):
                     + param(p.occupation_weariness) * occupied
                 )
                 fiscal = param(p.fiscal_weariness) * (max(0.0, f1) - max(0.0, f0))
+                if p.fiscal_field:  # a cost each war year, not a change of a level
+                    fiscal = param(p.fiscal_weariness) * dt * burden
                 w1 = w0 + dt * gain + fiscal
                 if p.war_weariness:
                     self._war_gain(ctx, state, pol, shares.get(pol, {}), people, fiscal, in_area)
