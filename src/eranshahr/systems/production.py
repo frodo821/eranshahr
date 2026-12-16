@@ -859,7 +859,7 @@ def food_capacity(
     need: float,
     imports: Any = 0.0,
     *,
-    rent_share: float = 0.0,
+    rent_share: Any = 0.0,
     nonfarm: float = 0.0,
     town: Any = 0.0,
     town_farmers: float = 1.0,
@@ -943,7 +943,7 @@ def subsistence_population(
     need: float,
     imports: Any = 0.0,
     *,
-    rent_share: float = 0.0,
+    rent_share: Any = 0.0,
     nonfarm: float = 0.0,
     town: Any = 0.0,
     town_farmers: float = 1.0,
@@ -1211,6 +1211,26 @@ def transhumance(
     used = np.where(ok, winter_part[g] * low, 0.0)
     herders = np.where(ok, summer_part[g] * a, 0.0) + used
     return herders, used
+
+
+def sphere_cells(nodes: NDArray[np.float64], cell: float, radius: float) -> NDArray[np.int64]:
+    """Cells of side about ``cell`` (m) on the sphere for unit vectors ``nodes``: bands of
+    latitude ``cell`` wide (on the authalic sphere), each cut into
+    ``max(1, round(2 π R cos φ_mid / cell))`` equal slices of longitude (``φ_mid`` the
+    band's middle latitude), so cells keep their size toward the poles. ``(N, 2)``
+    integer cell indices (band, slice)."""
+    from eranshahr.space.sphere import unit_to_lonlat
+
+    ll = unit_to_lonlat(np.asarray(nodes, dtype=np.float64))
+    dlat = np.degrees(cell / radius)
+    band = np.floor((ll[:, 1] + 90.0) / dlat).astype(np.int64)
+    mid = np.radians(np.clip(-90.0 + (band + 0.5) * dlat, -90.0, 90.0))
+    slices = np.maximum(1, np.round(2.0 * np.pi * radius * np.cos(mid) / cell)).astype(np.int64)
+    frac = np.mod(ll[:, 0] + 180.0, 360.0) / 360.0
+    out: NDArray[np.int64] = np.stack(
+        [band, np.minimum(np.floor(frac * slices).astype(np.int64), slices - 1)], axis=1
+    )
+    return out
 
 
 class ProductionSystem(System):
@@ -1556,6 +1576,10 @@ class ProductionSystem(System):
             lam_k, x = lv.potential(env)
             lam[k] = lam_k
             ref[k] = x * days[k] / (1e4 * work) if lv.labour_days is not None else x
+        if env.global_rules:  # where people lived at all (livelihoods_world)
+            inhabited = env.world.avail(env.world.p.inhabited)
+            lam *= inhabited
+            ref *= inhabited
         for arr in (lam, ref):
             arr.setflags(write=False)
         harvest = Harvest(env.f_t, env.f_w, env.iota, np.ones(n), {}, env.gamma, env.chi)
@@ -1585,7 +1609,10 @@ class ProductionSystem(System):
         def make() -> NDArray[np.float64]:
             from eranshahr.features.cut import cut_matrix
 
-            w = cut_matrix(ctx.mesh, [cities.geometry(f) for f in ids]).toarray()
+            if hasattr(cities, "node_shares"):  # point sites (global): at their node
+                w = np.asarray(cities.node_shares(ctx.mesh), dtype=np.float64)
+            else:
+                w = cut_matrix(ctx.mesh, [cities.geometry(f) for f in ids]).toarray()
             area = w.sum(axis=1, keepdims=True)
             out: NDArray[np.float64] = np.where(area > 0, w / np.maximum(area, 1e-300), 0.0)
             return out
@@ -1619,10 +1646,16 @@ class ProductionSystem(System):
             ids = tuple(cities.ids)
             if not ids:
                 return ids, np.zeros(0, np.intp), np.zeros((0, ctx.mesh.n_nodes))
-            pts = np.array(
-                [shapely.get_coordinates(cities.geometry(f).representative_point())[0] for f in ids]
-            ).reshape(-1, 2)
-            nodes = graph.nearest_nodes(pts)
+            if hasattr(cities, "nodes"):  # point sites (global): their nodes
+                nodes = np.asarray(cities.nodes(ctx.mesh), dtype=np.intp)
+            else:
+                pts = np.array(
+                    [
+                        shapely.get_coordinates(cities.geometry(f).representative_point())[0]
+                        for f in ids
+                    ]
+                ).reshape(-1, 2)
+                nodes = graph.nearest_nodes(pts)
             back = scipy.sparse.csr_matrix(graph.to_csgraph().T)
             dist = scipy.sparse.csgraph.dijkstra(back, directed=True, indices=nodes, limit=limit)
             return ids, nodes.astype(np.intp), np.asarray(dist)[:, : ctx.mesh.n_nodes]
@@ -1642,16 +1675,7 @@ class ProductionSystem(System):
         cities = ctx.world.features.get(p.cities)
         if cities is None or not getattr(cities, "ids", ()) or not len(demand):
             return np.zeros(n), np.zeros(len(demand)), np.zeros((len(demand), n))
-        _, _, cost = self._supply_costs(ctx, cities)
-        lam_g = param(p.supply_scale)
-
-        def make() -> NDArray[np.float64]:
-            with np.errstate(over="ignore", invalid="ignore"):
-                out: NDArray[np.float64] = np.where(np.isfinite(cost), np.exp(-cost / lam_g), 0.0)
-            return out
-
-        # accessibility per routing graph (the costs are cached on it)
-        a: NDArray[np.float64] = cached(ctx.graph, ("supply_access", lam_g), make, deps=(cities,))
+        a = self._access(ctx, cities)
         pull = demand[:, None] * a
         tot = pull.sum(axis=0)
         split = np.where(tot > 0, pull / np.where(tot > 0, tot, 1.0), 0.0)
@@ -1661,6 +1685,50 @@ class ProductionSystem(System):
         scale = np.where(offered > 0, taken / np.where(offered > 0, offered, 1.0), 0.0)
         flow = offer * scale[:, None]
         return flow.sum(axis=0), taken, flow
+
+    def _access(self, ctx: SystemContext, cities: Any) -> NDArray[np.float64]:
+        """``(C, N)`` accessibility ``a_ic = exp(-c_ic / λ_g)`` (0 beyond the cut-off),
+        cached per routing graph."""
+        _, _, cost = self._supply_costs(ctx, cities)
+        lam_g = param(self.params.supply_scale)
+
+        def make() -> NDArray[np.float64]:
+            with np.errstate(over="ignore", invalid="ignore"):
+                out: NDArray[np.float64] = np.where(np.isfinite(cost), np.exp(-cost / lam_g), 0.0)
+            return out
+
+        # accessibility per routing graph (the costs are cached on it)
+        a: NDArray[np.float64] = cached(ctx.graph, ("supply_access", lam_g), make, deps=(cities,))
+        return a
+
+    def elite_grain(
+        self,
+        ctx: SystemContext,
+        grain: NDArray[np.float64],
+        dwellers_of: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """Where the ruling households eat the state's ``grain`` (``state_grain =
+        "elite"``, ``docs/global.md`` §4.4): the share ``r_i = Σ_c a_ic D_c a_ic / Σ_c' D_c'
+        a_ic'`` of node ``i``'s grain goes to the cities by the provisioning accessibility
+        (``D_c`` the city's dwellers: the elite live in proportion to a city's size), split
+        over each city's nodes by its dwellers there; the rest is eaten where it was
+        raised. Returns the grain eaten locally and that arriving from elsewhere (kg per
+        node), and ``r``. No kg is made or lost."""
+        n = len(grain)
+        cities = ctx.world.features.get(self.params.cities)
+        size = dwellers_of.sum(axis=1) if len(dwellers_of) else np.zeros(0)
+        if cities is None or not getattr(cities, "ids", ()) or not np.any(size > 0):
+            return grain.copy(), np.zeros(n), np.zeros(n)
+        a = self._access(ctx, cities)
+        pull = size[:, None] * a
+        tot = pull.sum(axis=0)
+        split = np.where(tot > 0, pull / np.where(tot > 0, tot, 1.0), 0.0)
+        w = a * split  # (C, N): the share of a node's grain each city gets
+        reach = w.sum(axis=0)
+        to_city = w @ np.clip(grain, 0.0, None)
+        at = np.where(size[:, None] > 0, dwellers_of / np.where(size > 0, size, 1.0)[:, None], 0.0)
+        arrived = at.T @ to_city
+        return grain * (1.0 - reach), arrived, reach
 
     # -- the year -----------------------------------------------------------------------
 
@@ -1672,7 +1740,11 @@ class ProductionSystem(System):
         cell = param(self.params.harvest_cell)
 
         def make() -> tuple[int, NDArray[np.intp]]:
-            ij = np.floor(ctx.mesh.xy / cell).astype(np.int64)
+            mesh = ctx.mesh
+            if mesh.is_sphere and mesh.chart is None:
+                ij = sphere_cells(mesh.nodes, cell, mesh.radius)
+            else:
+                ij = np.floor(mesh.xy / cell).astype(np.int64)
             keys, inverse = np.unique(ij, axis=0, return_inverse=True)
             return len(keys), np.asarray(inverse, dtype=np.intp).reshape(-1)
 
@@ -1821,8 +1893,20 @@ class ProductionSystem(System):
         drawn = np.minimum(stock, np.maximum(0.0, relief - eaten))
         stock = stock - drawn
         food = eaten + drawn
-        ratio = np.where(demand_food > 0, food / np.maximum(demand_food, 1e-300), 1e9)
         to_state = state_grain - stored
+        rent_k: Any = theta
+        imports_k = imports
+        elite_local = elite_in = np.zeros(n)
+        if p.state_grain == "elite":
+            # the ruling households eat the state's grain: in the cities it reaches,
+            # the rest where it was raised (docs/global.md §4.4)
+            elite_local, elite_in, reach = self.elite_grain(ctx, to_state, dwellers_of)
+            food = food + elite_local + elite_in
+            rent_k = theta * reach  # the rent that leaves a node, for the capacities
+            imports_k = imports + elite_in
+        elif p.state_grain != "export":
+            raise ValueError(f"state_grain must be 'export' or 'elite', got {p.state_grain!r}")
+        ratio = np.where(demand_food > 0, food / np.maximum(demand_food, 1e-300), 1e9)
         k_food = food_capacity(
             lam,
             ref,
@@ -1830,8 +1914,8 @@ class ProductionSystem(System):
             shares,
             pop,
             need,
-            imports,
-            rent_share=theta,
+            imports_k,
+            rent_share=rent_k,
             nonfarm=sigma,
             town=room,
             town_farmers=s_pu,
@@ -1843,8 +1927,8 @@ class ProductionSystem(System):
                 ref,
                 alpha,
                 need,
-                imports,
-                rent_share=theta,
+                imports_k,
+                rent_share=rent_k,
                 nonfarm=sigma,
                 town=room,
                 town_farmers=s_pu,
@@ -1910,6 +1994,9 @@ class ProductionSystem(System):
             "granary_stock": float(stock.sum()),
             "state_grain": float(state_grain.sum()),
         }
+        if p.state_grain == "elite":
+            row["elite_local"] = float(elite_local.sum())
+            row["elite_cities"] = float(elite_in.sum())
         for k, name in enumerate(self.names):
             row[f"output_{name}"] = float(y[k].sum())
             row[f"gross_{name}"] = float(y_gross[k].sum())

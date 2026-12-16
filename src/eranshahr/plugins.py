@@ -121,6 +121,10 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
             "transhumant",
             "fish",
         )
+    }
+    | {
+        name: f"eranshahr.systems.livelihoods_world:{name.upper()}"
+        for name in ("paddy", "millet", "roots", "milpa", "andean", "hunter")
     },
 }
 """Plugins shipped with eranshahr, as ``module:attribute`` references (imported lazily)."""

@@ -256,7 +256,26 @@ class LandContext:
 
     @cached_property
     def hot(self) -> NDArray[np.float64]:
-        return ramp(self.tmp, *self.params.date_temp)
+        """The date climate ``h`` (global rules: where the date palm is known)."""
+        out = ramp(self.tmp, *self.params.date_temp)
+        if self.global_rules:
+            out = out * self.world.avail("date_palm")
+        return out
+
+    @property
+    def global_rules(self) -> bool:
+        """Whether the global rules apply (``ProductionParams.world`` is set)."""
+        return self.params.world is not None
+
+    @property
+    def world(self) -> Any:
+        """The :class:`~eranshahr.systems.livelihoods_world.WorldLand` of this context."""
+        from eranshahr.systems.livelihoods_world import WorldLand
+
+        w = self.extra.get("world")
+        if w is None:
+            w = self.extra["world"] = WorldLand(self)
+        return w
 
     # -- terrain and water -------------------------------------------------------------
 
@@ -285,7 +304,19 @@ class LandContext:
 
     @cached_property
     def fish_waters(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-        """Per node: the shelf and deep water landed there and the river channel area (m²)."""
+        """Per node: the shelf and deep water landed there and the river channel area (m²);
+        global rules: the layers of :mod:`eranshahr.data.world_water` where present."""
+        if self.global_rules:
+            q = self.world.p
+            got = [self.layer(name) for name in (q.fish_shelf, q.fish_deep, q.river_channel)]
+            present = [v for v in got if v is not None]
+            if len(present) == len(got):
+                # the open-water season: frozen seas and rivers are not fished most of the year
+                open_water = ramp(self.tmp, *q.fish_ice_temp)
+                shelf, deep, river = (
+                    np.clip(np.nan_to_num(v), 0.0, None) * open_water for v in present
+                )
+                return shelf, deep, river
         out: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] = (
             self.system._fish_area(self.ctx, self.lf)
         )
@@ -295,12 +326,19 @@ class LandContext:
         """Where small streams may be diverted (the regional rule: node slope at most
         ``stream_max_slope``), as a 0/1 weight (a plugin or the global table may return
         a share of the node)."""
+        if self.global_rules:
+            out_g: NDArray[np.float64] = self.world.share_layer(self.world.p.stream_slope)
+            return out_g
         _, _, slope = self.terrain
         out: NDArray[np.float64] = (slope <= param(self.params.stream_max_slope)).astype(np.float64)
         return out
 
     def qanat_suitable(self) -> NDArray[np.float64]:
-        """Where qanats may be dug (node slope at most ``qanat_max_slope``), 0/1."""
+        """Where qanats may be dug (node slope at most ``qanat_max_slope``), 0/1; global
+        rules: the node's land share with slope below it."""
+        if self.global_rules:
+            out_g: NDArray[np.float64] = self.world.share_layer(self.world.p.qanat_slope)
+            return out_g
         _, _, slope = self.terrain
         out: NDArray[np.float64] = (slope <= param(self.params.qanat_max_slope)).astype(np.float64)
         return out
@@ -343,14 +381,17 @@ class LandContext:
         out: NDArray[np.float64] = np.where(
             ok, param(p.stream_efficiency) * (1.0 - self.dry_season), 0.0
         )
-        if self.params.world is not None:
+        if self.global_rules:
             out = out * self.stream_suitable()
         return out
 
     @cached_property
     def dry_season(self) -> NDArray[np.float64]:
         """Where the water of small streams and qanats goes to summer crops instead
-        (regional: ``wet(P)``)."""
+        (regional: ``wet(P)``; global rules: the same ramp of the warm-season rain)."""
+        if self.global_rules:
+            p = self.params
+            return ramp(self.world.p_summer, param(p.precip_opt), param(p.precip_wet))
         return self.wet
 
     @cached_property
@@ -370,7 +411,7 @@ class LandContext:
         )
         ok = (self.qanat_suitable() > 0) & (c > 0) & (self.psi > self.f_w) & ~self.salt
         eff = np.where(ok, param(p.extraction_efficiency) * (1.0 - self.dry_season), 0.0)
-        if self.params.world is not None:
+        if self.global_rules:
             eff = eff * self.qanat_suitable()
         duty = param(p.water_duty)
         demand = duty * (1.0 - self.iota - self.chi) * c * mass
@@ -418,7 +459,17 @@ class LandContext:
 
     @cached_property
     def herd_forage(self) -> NDArray[np.float64]:
-        """The forage persons where herds are kept (regional: everywhere)."""
+        """The forage persons where herds are kept (regional: everywhere; global rules:
+        where livestock are known, and not under closed tropical forest)."""
+        if self.global_rules:
+            q = self.world.p
+            tropical = ramp(self.prc, *q.herd_tropical_precip) * ramp(
+                self.tmp, *q.herd_tropical_temp
+            )
+            out: NDArray[np.float64] = (
+                self.forage * self.world.avail(q.livestock) * (1.0 - tropical)
+            )
+            return out
         return self.forage
 
     @cached_property

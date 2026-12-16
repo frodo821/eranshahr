@@ -127,7 +127,9 @@ class ConstantLayer(Layer):
         self._provenance = Provenance.of(Source(kind, source or name, f"constant {value:g}"))
 
     def sample(self, t: float, points: ArrayLike) -> Sample:
-        pts = as_points(points)
+        arr = np.asarray(points, dtype=np.float64)
+        # a constant needs no coordinates: the (n, 3) nodes of a sphere mesh are fine too
+        pts = arr if arr.ndim == 2 and arr.shape[1] == 3 else as_points(arr)
         return Sample.uniform(np.full(len(pts), self.value), self._provenance)
 
 
