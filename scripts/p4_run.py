@@ -413,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     # -- yields per hectare -------------------------------------------------------------
     (prod,) = [x for x in base.systems if x.name == "production"]
     pp = prod.params  # type: ignore[attr-defined]
-    seed_s = [1.0 / float(x) for x in pp.seed_ratio]
+    seed_s, fodder_s, loss_s = prod.deductions  # type: ignore[attr-defined]
     y_dry = float(param(pp.yield_max))
     psi = float(param(pp.irrigated_ratio))
     gross_ha = {
@@ -431,8 +431,8 @@ def main(argv: list[str] | None = None) -> int:
         g = gross_ha[name]
         sd, fd, ls = (
             seed_s[k] * g,
-            float(pp.fodder_share[k]) * g,
-            float(pp.post_harvest_loss[k]) * g,
+            float(fodder_s[k]) * g,
+            float(loss_s[k]) * g,
         )
         print(f"  {name:<10} {g:7.0f} {sd:6.0f} {fd:6.0f} {ls:6.0f} {g - sd - fd - ls:7.0f}")
 

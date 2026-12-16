@@ -4,6 +4,7 @@ solution; the lag after a step change in water; new livelihoods entering; the fo
 capacity; the diagnostic subsistence population; the land potential cache;
 determinism."""
 
+import dataclasses
 import itertools
 import math
 from typing import Any
@@ -17,6 +18,7 @@ from eranshahr.core.time import Interval
 from eranshahr.core.uncertain import Uniform
 from eranshahr.layers import FunctionLayer, Override
 from eranshahr.systems import ProductionParams, ProductionSystem
+from eranshahr.systems.livelihoods import REGIONAL_LIVELIHOODS
 from eranshahr.systems.production import (
     NAMES,
     allocate,
@@ -169,14 +171,17 @@ def test_labour_follows_a_cut_in_canal_water_with_a_lag() -> None:
     leaves the canals at the pace of the rain-fed fields it goes to (``T = 2`` years),
     not at once, and comes back at the pace of the canals (``T = 10``); near the
     equilibrium a gap closes as ``exp(-a t / T)`` (``a`` the land elasticity, 0.6-0.7
-    here). Reallocating every year (``transition_years=None``) jumps at once."""
+    here). Reallocating every year (``reallocate_each_year``) jumps at once."""
     cut = Override.scale("drought", 0.2, when=Interval(5.0, 20.0))
     w = two_livelihoods(irrigation_supply=cut)
     pop = {"population": uniform_population(w, 1e-6)}
     slow = canal_share(run(w, [ProductionSystem(ProductionParams(**QUIET))], pop, years=80.0))
     fast = canal_share(
         run(
-            w, [ProductionSystem(ProductionParams(**QUIET, transition_years=None))], pop, years=80.0
+            w,
+            [ProductionSystem(ProductionParams(**QUIET, reallocate_each_year=True))],
+            pop,
+            years=80.0,
         )
     )
     before, during, after = fast[4], fast[10], fast[30]
@@ -214,7 +219,7 @@ def test_a_new_livelihood_enters_from_nothing() -> None:
     eq = canal_share(
         run(
             two_livelihoods(),
-            [ProductionSystem(ProductionParams(**QUIET, transition_years=None))],
+            [ProductionSystem(ProductionParams(**QUIET, reallocate_each_year=True))],
             {"population": uniform_population(w, 1e-6)},
         )
     )[0]
@@ -245,10 +250,16 @@ def test_runs_are_deterministic_and_the_shares_are_state() -> None:
     assert food is not None
     assert any(s.name == "drought" for s in food.chain)
     # uncertain transition times are drawn per livelihood
-    years = list(ProductionParams().transition_years or ())
+    years = [lv.transition_years for lv in REGIONAL_LIVELIHOODS]
     years[CANAL] = Uniform(5.0, 20.0)
     c = run(w, [ProductionSystem(ProductionParams(transition_years=tuple(years)))], pop, seed=4)
     drawn = c.params["production.transition_years[1]"]
+    assert 5.0 <= drawn <= 20.0
+    # or in the table itself (a row's own stream)
+    table = list(REGIONAL_LIVELIHOODS)
+    table[CANAL] = dataclasses.replace(table[CANAL], transition_years=Uniform(5.0, 20.0))
+    c = run(w, [ProductionSystem(ProductionParams(livelihoods=tuple(table)))], pop, seed=4)
+    drawn = c.params["production.livelihoods[canal].transition_years"]
     assert 5.0 <= drawn <= 20.0
 
 

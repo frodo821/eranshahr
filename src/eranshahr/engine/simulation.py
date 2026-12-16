@@ -125,7 +125,16 @@ def _realize_systems(
                     new, old = getattr(q, f.name), getattr(p, f.name)
                     if isinstance(new, tuple):
                         for i, (a, b) in enumerate(zip(new, old, strict=True)):
-                            if a is not b:
+                            if a is b:
+                                continue
+                            if dataclasses.is_dataclass(a) and not isinstance(a, type):
+                                key = getattr(a, "name", None)
+                                key = key if isinstance(key, str) else str(i)
+                                for g in dataclasses.fields(a):
+                                    x, y = getattr(a, g.name), getattr(b, g.name)
+                                    if x is not y:
+                                        drawn[f"{system.name}.{f.name}[{key}].{g.name}"] = float(x)
+                            else:
                                 drawn[f"{system.name}.{f.name}[{i}]"] = float(a)
                     elif new != old:
                         drawn[f"{system.name}.{f.name}"] = float(new)

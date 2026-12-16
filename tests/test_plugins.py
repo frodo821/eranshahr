@@ -19,9 +19,19 @@ def test_groups_are_the_documented_ones() -> None:
         "eranshahr.systems",
         "eranshahr.features",
         "eranshahr.effects",
+        "eranshahr.livelihoods",
     } == plugins.GROUPS
     with pytest.raises(ValueError, match="unknown plugin group"):
         plugins.names("eranshahr.nope")
+
+
+def test_livelihoods_are_plugins() -> None:
+    from eranshahr.systems.livelihoods import REGIONAL_LIVELIHOODS, Livelihood
+
+    for lv in REGIONAL_LIVELIHOODS:
+        obj = plugins.create(plugins.LIVELIHOODS, lv.name)
+        assert isinstance(obj, Livelihood)
+        assert obj is lv
 
 
 def test_builtin_and_installed_backends_are_listed() -> None:

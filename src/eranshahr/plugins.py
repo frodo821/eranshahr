@@ -12,6 +12,8 @@ eranshahr.effects        a ``eranshahr.features.base.Effect``
 eranshahr.features       a ``eranshahr.features.base.FeatureKind`` (kind name + layer class)
 eranshahr.datasources    a ``eranshahr.data.source.DataSource``
 eranshahr.systems        a ``eranshahr.engine.system.System``
+eranshahr.livelihoods    a ``eranshahr.systems.livelihoods.Livelihood`` (a row of the
+                         production system's livelihood table)
 ======================== ==================================================================
 
 Plugins come from three places, consulted in this order:
@@ -22,7 +24,8 @@ Plugins come from three places, consulted in this order:
    ``rivers`` and ``irrigation`` effects, the ``partition``/``area``/``network``/``river``
    feature kinds, the ``chelsa``/``etopo``/``grwl``/``hyde35``/``hydrorivers``/
    ``naturalearth``/``pleiades``/``reba2016`` data sources and the ``production``/``demography``/
-   ``local_exchange``/``migration``/``diffusion``/``trade``/``polity``/``war`` systems).
+   ``local_exchange``/``migration``/``diffusion``/``trade``/``polity``/``war`` systems and
+   the livelihoods of the regional and global tables).
 
 A name provided by more than one installed distribution, or by a distribution and the
 built-ins, is ambiguous and raises :class:`PluginError` when looked up. An in-process
@@ -43,6 +46,7 @@ __all__ = [
     "EFFECTS",
     "FEATURES",
     "GROUPS",
+    "LIVELIHOODS",
     "MESH_BACKENDS",
     "SYSTEMS",
     "Factory",
@@ -62,7 +66,8 @@ DATASOURCES: Final = "eranshahr.datasources"
 SYSTEMS: Final = "eranshahr.systems"
 FEATURES: Final = "eranshahr.features"
 EFFECTS: Final = "eranshahr.effects"
-GROUPS: Final = frozenset({MESH_BACKENDS, DATASOURCES, SYSTEMS, FEATURES, EFFECTS})
+LIVELIHOODS: Final = "eranshahr.livelihoods"
+GROUPS: Final = frozenset({MESH_BACKENDS, DATASOURCES, SYSTEMS, FEATURES, EFFECTS, LIVELIHOODS})
 
 type Factory = Callable[[], object]
 """A zero-argument callable returning a plugin object."""
@@ -102,6 +107,20 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "production": "eranshahr.systems.production:ProductionSystem",
         "trade": "eranshahr.systems.trade:TradeSystem",
         "war": "eranshahr.systems.polity:WarSystem",
+    },
+    LIVELIHOODS: {
+        name: f"eranshahr.systems.livelihoods:{name.upper()}"
+        for name in (
+            "rain",
+            "canal",
+            "stream",
+            "qanat",
+            "summer",
+            "dates",
+            "pastoral",
+            "transhumant",
+            "fish",
+        )
     },
 }
 """Plugins shipped with eranshahr, as ``module:attribute`` references (imported lazily)."""

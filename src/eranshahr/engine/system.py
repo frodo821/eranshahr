@@ -252,8 +252,10 @@ def load_systems(systems: Iterable[System | str]) -> tuple[System, ...]:
 def realize_params[T](params: T, streams: RngStreams, prefix: str) -> T:
     """A copy of the dataclass ``params`` with every :class:`Uncertain` field drawn from
     its own stream ``("param", f"{prefix}.{field}")`` (so adding a parameter never shifts
-    another's draw), and every uncertain element of a tuple field from the stream
-    ``f"{prefix}.{field}[{i}]"``. Other fields are kept."""
+    another's draw), every uncertain element of a tuple field from the stream
+    ``f"{prefix}.{field}[{i}]"`` and every uncertain field of a dataclass row of a tuple
+    field (a table, e.g. the livelihoods) from ``f"{prefix}.{field}[{name}].{subfield}"``
+    (``name`` the row's ``name``, else its index). Other fields are kept."""
     if not dataclasses.is_dataclass(params) or isinstance(params, type):
         raise TypeError("realize_params needs a dataclass instance")
     changes: dict[str, Any] = {}
@@ -268,7 +270,39 @@ def realize_params[T](params: T, streams: RngStreams, prefix: str) -> T:
                 else v
                 for i, v in enumerate(value)
             )
+        elif isinstance(value, tuple) and any(_uncertain_record(v) for v in value):
+            changes[f.name] = tuple(
+                _realize_record(v, streams, f"{prefix}.{f.name}[{_record_key(v, i)}]")
+                if _uncertain_record(v)
+                else v
+                for i, v in enumerate(value)
+            )
     return dataclasses.replace(params, **changes) if changes else params
+
+
+def _uncertain_record(value: Any) -> bool:
+    """A dataclass instance (a row of a table such as the livelihoods) with an uncertain
+    field."""
+    return (
+        dataclasses.is_dataclass(value)
+        and not isinstance(value, type)
+        and any(isinstance(getattr(value, f.name), Uncertain) for f in dataclasses.fields(value))
+    )
+
+
+def _record_key(value: Any, i: int) -> str:
+    name = getattr(value, "name", None)
+    return name if isinstance(name, str) else str(i)
+
+
+def _realize_record(value: Any, streams: RngStreams, prefix: str) -> Any:
+    """``value`` with its uncertain fields drawn from the streams ``f"{prefix}.{field}"``."""
+    changes = {
+        f.name: realize(getattr(value, f.name), streams.stream("param", f"{prefix}.{f.name}"))
+        for f in dataclasses.fields(value)
+        if isinstance(getattr(value, f.name), Uncertain)
+    }
+    return dataclasses.replace(value, **changes)
 
 
 def param(value: float | Uncertain) -> float:
