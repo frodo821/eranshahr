@@ -39,7 +39,6 @@ from eranshahr.data import DataPaths  # noqa: E402
 from scenarios.sasanian import Members, build, places  # noqa: E402
 from scenarios.sasanian_borders import (  # noqa: E402
     ModelledOnset,
-    ModelledOnsetInformation,
     ModelledOnsetNoClaims,
     ModelledOnsetNoFitness,
     ModelledOnsetNoFood,
@@ -49,6 +48,7 @@ from scenarios.sasanian_borders import (  # noqa: E402
     ModelledOnsetNoShift,
     ModelledOnsetNoSteppe,
     ModelledOnsetNoWeakness,
+    ModelledOnsetProduct,
     history_data,
 )
 
@@ -68,7 +68,7 @@ SCENARIOS = (
     ModelledOnsetNoFood,
     ModelledOnsetNoSteppe,
     ModelledOnsetNoFitness,
-    ModelledOnsetInformation,
+    ModelledOnsetProduct,
 )
 HISTORY = {  # survey §7.2 (Dodgeon & Lieu 1991; Greatrex & Lieu 2002; counts 要確認)
     "rp_wars": "~9 (5-15)",

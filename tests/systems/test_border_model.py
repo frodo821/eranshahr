@@ -1703,6 +1703,55 @@ def test_material_exhaustion_has_no_war_year_term_and_the_war_takes_it() -> None
         NoArmies(material_exhaustion=True)
 
 
+class _Tired(BorderModel):
+    """A border model whose polities' exhaustion is fixed from year ``from_t``: ``tired``
+    maps polity -> X (0 before)."""
+
+    def __init__(
+        self, params: BorderModelParams, tired: dict[Any, float], from_t: float = 0.0
+    ) -> None:
+        super().__init__(params)
+        self.tired, self.from_t, self.now = tired, from_t, 0.0
+
+    def model_changes(self, ctx: Any, state: PolityState) -> list[Any]:
+        self.now = ctx.t
+        return super().model_changes(ctx, state)
+
+    def exhaustion(self, polity: Any) -> float:
+        return self.tired.get(polity, 0.0) if self.now >= self.from_t else 0.0
+
+
+def _collapsed(sim: Any) -> str:
+    (treaty,) = events(sim, "treaty")
+    return str(next(c for c in treaty.causes if c.name == "collapse").detail)
+
+
+def test_only_a_losing_side_collapses() -> None:
+    war = War("w-c", 1.0, 30.0, (W, E))
+    p = NoArmies(wars=(war,), peace_hazard=0.0, renewal=False)
+    lose = replace(p, collapse_when_losing=True)
+    # the east overruns the west, then both are exhausted, the east the more: its war
+    # score (the front held, less half the exhaustion difference) stays positive
+    tired = {W: 0.9, E: 0.95}
+    sim = go([_Tired(p, tired, from_t=4.0)], state(west=1.0, east=1e4), years=8.0)
+    assert _collapsed(sim).startswith(str(E))  # exhaustion alone: the more exhausted
+    sim = go([_Tired(lose, tired, from_t=4.0)], state(west=1.0, east=1e4), years=8.0)
+    assert _collapsed(sim).startswith(str(W))  # the loser, not the exhausted winner
+    with pytest.raises(ValueError, match="need bargaining"):
+        NoArmies(collapse_when_losing=True, bargaining=False)
+
+
+def test_the_winner_takes_the_war_score_too() -> None:
+    war = War("w-s", 1.0, 30.0, (W, E))
+    # no exhaustion: only the war score makes a side willing
+    p = NoArmies(wars=(war,), peace_hazard=1e3, renewal=False)
+    sim = go([_Tired(p, {})], state(west=1.0, east=1e4), years=8.0)
+    assert not events(sim, "treaty")  # the winner is never willing (loser-only score)
+    sim = go([_Tired(replace(p, winner_score=True), {})], state(west=1.0, east=1e4), 8.0)
+    (treaty,) = events(sim, "treaty")
+    assert "early peace" in treaty.summary
+
+
 # -- one revolt per crisis (§13.18) -----------------------------------------------------
 
 

@@ -299,6 +299,19 @@ class BorderModelParams(BorderParams):
     """``h_peace``: early peace a year at ``X_A = X_B = 1``: ``h = h_peace X_A X_B``."""
     collapse_exhaustion: Param = 0.9
     """``x_collapse``: a side this exhausted makes peace at once."""
+    collapse_when_losing: bool = False
+    """Collapse needs defeat (§13.20): a side at ``x_collapse`` makes peace at once only
+    while its war score is negative (it is losing); a side that holds its own fights on
+    at the capped strength ``1 - x_collapse`` (590 and 628: the Sasanian collapses
+    followed defeats, ``docs/war-weariness-survey.md`` §4.3; Weisiger 2016: peace comes
+    with a worsening war). Needs ``bargaining`` (the war score). Off: exhaustion alone
+    (the P6d.2 model)."""
+    winner_score: bool = False
+    """The winner takes the war score too (§13.20; the ``"product"`` hazard): each side's
+    willingness is ``u = 1 - (1 - X)(1 - |s|)``, the loser's to concede and the winner's
+    to accept the gains the score sets (cessions of ``|s|`` of the front's value; Wagner
+    2000, Slantchev 2003, Weisiger 2016: wars end with the battlefield's results). Needs
+    ``bargaining``. Off: the score raises the loser's willingness only (§13.2)."""
     bargaining: bool = True
     """Peace bargaining (§13.2): the war score raises the losing side's willingness to
     make peace and sets the cessions (``False``: the P6d hold rule, §4.3)."""
@@ -532,6 +545,8 @@ class BorderModelParams(BorderParams):
             )
         if not self.drift_min_step > 0:
             raise ValueError("drift_min_step must be > 0")
+        if (self.collapse_when_losing or self.winner_score) and not self.bargaining:
+            raise ValueError("collapse_when_losing and winner_score need bargaining")
         if self.material_exhaustion and not self.war_weariness:
             raise ValueError("material_exhaustion needs war_weariness (the political weariness)")
         names = [w.name for w in self.wars]
@@ -1462,7 +1477,22 @@ class BorderModel(HistoricalBorders):
             return None
         xa, xb = self.exhaustion(w.sides[0]), self.exhaustion(w.sides[1])
         collapse = param(p.collapse_exhaustion)
-        if max(xa, xb) >= collapse:
+        if p.collapse_when_losing:  # only a side that is losing collapses (§13.20)
+            if max(xa, xb) >= collapse:
+                s0 = self._war_score(ctx, state, w)[0]
+                down = [
+                    (x, side, sc_)
+                    for x, side, sc_ in ((xa, w.sides[0], s0), (xb, w.sides[1], -s0))
+                    if x >= collapse and sc_ < 0
+                ]
+                if down:
+                    x, who, sc_ = max(down, key=lambda d: d[0])
+                    return Cause(
+                        "collapse",
+                        x,
+                        detail=f"{who} exhausted beyond {collapse:g}, war score {sc_:+.2f}",
+                    )
+        elif max(xa, xb) >= collapse:
             who = w.sides[0] if xa >= xb else w.sides[1]
             return Cause("collapse", max(xa, xb), detail=f"{who} exhausted beyond {collapse:g}")
         if p.war_weariness:  # the will to make peace: this war's weariness (§13.17)
@@ -1471,8 +1501,9 @@ class BorderModel(HistoricalBorders):
         ua, ub, score, sc = xa, xb, "", 0.0
         if p.bargaining:  # a losing side is the more willing: u = 1 - (1 - X)(1 - max(0, -s))
             sc = self._war_score(ctx, state, w)[0]
-            ua = 1.0 - (1.0 - xa) * (1.0 - max(0.0, -sc))
-            ub = 1.0 - (1.0 - xb) * (1.0 - max(0.0, sc))
+            la, lb = (abs(sc), abs(sc)) if p.winner_score else (max(0.0, -sc), max(0.0, sc))
+            ua = 1.0 - (1.0 - xa) * (1.0 - la)
+            ub = 1.0 - (1.0 - xb) * (1.0 - lb)
             score = f"; war score {sc:+.2f}"
         if p.cohesion:  # a polity in a succession crisis seeks peace (§13.3)
             phi = param(p.crisis_penalty)

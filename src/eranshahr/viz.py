@@ -7,7 +7,9 @@ matplotlib ``Axes`` (or a new figure) and return the axes, so maps compose; coor
 are the run's planar metres, shown in kilometres (a sphere patch: its chart's plane).
 A *global* sphere mesh is drawn in the Equal Earth projection (:func:`equal_earth`, the
 EPSG:8857 formulas on the authalic sphere), its triangles across the antimeridian drawn
-on both sides.
+on both sides. Every map can instead be drawn in the (spherical) Mercator projection
+(``projection="mercator"``; :func:`mercator`, :func:`plane_to_mercator`): the default
+stays the run's plane or Equal Earth.
 
 - :func:`plot_field`: a ``tripcolor`` map of a :class:`~eranshahr.mesh.fields.MeshField`
   (Gouraud shading, i.e. the P1 field itself);
@@ -26,17 +28,21 @@ import shapely
 
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
-from eranshahr.space.sphere import R_Q
+from eranshahr.space.sphere import R_Q, unit_to_lonlat
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
     from eranshahr.features.river import RiverLayer
+    from eranshahr.space.projection import Projection
 
 __all__ = [
+    "PROJECTIONS",
     "equal_earth",
     "field_map",
+    "mercator",
+    "plane_to_mercator",
     "plot_field",
     "plot_lines",
     "plot_rivers",
@@ -46,6 +52,32 @@ __all__ = [
 _KM = 1e-3
 
 _EE_A = (1.340264, -0.081106, 0.000893, 0.003796)
+
+PROJECTIONS = ("native", "mercator")
+"""The maps' projections: ``"native"`` (the run's plane, a patch's chart plane, or Equal
+Earth for a global sphere mesh; the default) and ``"mercator"``."""
+
+MERCATOR_MAX_LAT = 85.0
+"""Latitudes beyond ±this (degrees) are clipped in :func:`mercator` (the poles are at
+infinity)."""
+
+
+def mercator(lonlat: Any, *, radius: float = R_Q) -> np.ndarray:
+    """Spherical Mercator coordinates, metres, of ``(n, 2)`` longitude/latitude degrees on
+    a sphere of ``radius``: ``x = R lambda``, ``y = R ln tan(pi/4 + phi/2)``, latitudes
+    clipped to ``±MERCATOR_MAX_LAT``. Conformal: draw it with an equal aspect."""
+    ll = np.atleast_2d(np.asarray(lonlat, dtype=np.float64))
+    lam = np.radians(ll[:, 0])
+    phi = np.radians(np.clip(ll[:, 1], -MERCATOR_MAX_LAT, MERCATOR_MAX_LAT))
+    return np.column_stack([lam, np.log(np.tan(np.pi / 4 + phi / 2))]) * radius
+
+
+def plane_to_mercator(xy: Any, projection: Projection, *, radius: float = R_Q) -> np.ndarray:
+    """Mercator coordinates (metres) of planar points ``xy`` ``(n, 2)`` of ``projection``
+    (a run's projection or a patch's chart projection)."""
+    return mercator(
+        projection.inverse(np.atleast_2d(np.asarray(xy, dtype=np.float64))), radius=radius
+    )
 
 
 def equal_earth(points: Any, *, radius: float = R_Q, lon_shift: Any = 0.0) -> np.ndarray:
@@ -79,9 +111,28 @@ def _crossing(mesh: Mesh) -> np.ndarray:
     return out
 
 
-def _plot_coords(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
+def _mercator_coords(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
+    """Mercator node coordinates (metres) and the triangles not crossing the
+    antimeridian; a planar mesh needs a PROJ ``crs`` to find its longitudes."""
+    if mesh.is_sphere:
+        lonlat = unit_to_lonlat(mesh.nodes)
+        keep = ~_crossing(mesh)
+        return mercator(lonlat, radius=mesh.radius), mesh.triangles[keep]
+    if not mesh.crs:
+        raise ValueError("a planar mesh without a crs has no Mercator coordinates")
+    from eranshahr.space.projection import ProjProjection
+
+    return plane_to_mercator(mesh.xy, ProjProjection(mesh.crs)), mesh.triangles
+
+
+def _plot_coords(mesh: Mesh, projection: str = "native") -> tuple[np.ndarray, np.ndarray]:
     """Node coordinates (metres) and triangles to draw: the stored plane, a patch's
-    chart plane, or Equal Earth with antimeridian triangles duplicated on both sides."""
+    chart plane, or Equal Earth with antimeridian triangles duplicated on both sides;
+    or Mercator (``projection="mercator"``)."""
+    if projection not in PROJECTIONS:
+        raise ValueError(f"unknown projection {projection!r}: {PROJECTIONS}")
+    if projection == "mercator":
+        return _mercator_coords(mesh)
     if not mesh.is_sphere or mesh.chart is not None:
         return mesh.xy, mesh.triangles
     lon = np.arctan2(mesh.nodes[:, 1], mesh.nodes[:, 0])
@@ -131,14 +182,18 @@ def plot_field(
     vmax: float | None = None,
     norm: Any = None,
     colorbar: str | None = None,
+    projection: str = "native",
 ) -> Axes:
     """Draw the P1 field (``tripcolor`` with Gouraud shading); ``colorbar`` labels a
-    colour bar if given. A global sphere mesh is drawn in Equal Earth."""
+    colour bar if given. A global sphere mesh is drawn in Equal Earth (``"native"``), or
+    any mesh in Mercator (``projection="mercator"``)."""
     ax = _axes(ax)
     mesh = field.mesh
-    xy, triangles = _plot_coords(mesh)
+    xy, triangles = _plot_coords(mesh, projection)
     values = np.asarray(field.values)
-    if len(xy) > mesh.n_nodes:  # duplicated antimeridian nodes carry their values
+    if (
+        projection == "native" and len(xy) > mesh.n_nodes
+    ):  # duplicated antimeridian nodes carry their values
         dup = mesh.triangles[_crossing(mesh)].ravel()
         values = np.concatenate([values, values[dup], values[dup]])
     x, y = xy[:, 0] * _KM, xy[:, 1] * _KM
@@ -151,7 +206,7 @@ def plot_field(
     art = tripcolor(x, y, triangles, values, **kwargs)
     if colorbar is not None:
         ax.figure.colorbar(art, ax=ax, label=colorbar, shrink=0.8)
-    if mesh.is_sphere and mesh.chart is None:  # the map's own outline: ±180°, the poles
+    if projection == "native" and mesh.is_sphere and mesh.chart is None:  # ±180°, poles
         corner = equal_earth(np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]), radius=mesh.radius)
         ax.set_xlim(-abs(corner[0, 0]) * _KM, abs(corner[0, 0]) * _KM)
         ax.set_ylim(-corner[1, 1] * _KM, corner[1, 1] * _KM)
@@ -167,13 +222,18 @@ def plot_lines(
     *,
     color: str = "black",
     linewidth: float = 0.6,
+    mercator_from: Projection | None = None,
 ) -> Axes:
-    """Draw planar shapely (Multi)LineStrings or polygon boundaries."""
+    """Draw planar shapely (Multi)LineStrings or polygon boundaries; with
+    ``mercator_from`` (the lines' projection) in Mercator."""
     ax = _axes(ax)
     for geom in lines:
         g = geom.boundary if geom.geom_type in ("Polygon", "MultiPolygon") else geom
         for part in shapely.get_parts(g):
-            c = shapely.get_coordinates(part) * _KM
+            c = shapely.get_coordinates(part)
+            if mercator_from is not None and len(c):
+                c = plane_to_mercator(c, mercator_from)
+            c = c * _KM
             if len(c) > 1:
                 ax.plot(c[:, 0], c[:, 1], color=color, linewidth=linewidth)
     return ax
@@ -219,12 +279,23 @@ def field_map(
     vmin: float | None = None,
     vmax: float | None = None,
     norm: Any = None,
+    projection: str = "native",
+    source: Projection | None = None,
 ) -> Figure:
-    """A complete map: the field, the coastline (black) and the rivers (blue)."""
-    ax = plot_field(field, cmap=cmap, vmin=vmin, vmax=vmax, norm=norm, colorbar=label)
-    plot_lines(coast, ax)
-    if rivers is not None:
-        plot_rivers(rivers, ax)
+    """A complete map: the field, the coastline (black) and the rivers (blue). In
+    Mercator (``projection="mercator"``) the coastline is reprojected from ``source``
+    (the run's projection) and the rivers are left out (their widths are planar)."""
+    ax = plot_field(
+        field, cmap=cmap, vmin=vmin, vmax=vmax, norm=norm, colorbar=label, projection=projection
+    )
+    if projection == "mercator":
+        if source is None:
+            raise ValueError("a Mercator map needs the coastline's source projection")
+        plot_lines(coast, ax, mercator_from=source)
+    else:
+        plot_lines(coast, ax)
+        if rivers is not None:
+            plot_rivers(rivers, ax)
     ax.set_title(title)
     fig: Figure = ax.figure  # type: ignore[assignment]
     return fig

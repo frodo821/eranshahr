@@ -109,7 +109,6 @@ __all__ = [
     "HistoryData",
     "Modelled",
     "ModelledOnset",
-    "ModelledOnsetInformation",
     "ModelledOnsetNoClaims",
     "ModelledOnsetNoFitness",
     "ModelledOnsetNoFood",
@@ -119,6 +118,7 @@ __all__ = [
     "ModelledOnsetNoShift",
     "ModelledOnsetNoSteppe",
     "ModelledOnsetNoWeakness",
+    "ModelledOnsetProduct",
     "ModelledOutcomes",
     "entry_units",
     "history_data",
@@ -936,12 +936,17 @@ ONSET_PARAMS: Final[Mapping[str, Any]] = {
     "material_exhaustion": True,
     "war_year_weariness": 0.0,
     "recovery_years": MATERIAL_RECOVERY_YEARS,
+    "peace_hazard_form": "information",
+    "winner_score": True,
+    "collapse_when_losing": True,
 }
 """The border model's parameters of :class:`ModelledOnset`: onset with the wars before the
 branch, pre-modern projection (seasonal campaigns, a fifth of the soldiers in the field),
 the weariness of each war for the will to make peace (§13.17), and exhaustion split into
 the material (no war-year term, recovering in 7 years) and the political (this war's, no
-war-year term: war termination is not duration dependent, Bennett & Stam 1996; §13.19)."""
+war-year term: war termination is not duration dependent, Bennett & Stam 1996; §13.19);
+the information peace hazard, the winner's willingness raised by the war score (for the
+product hazard) and collapse only of a losing side (§13.20)."""
 
 
 class ModelledOnset(Modelled):
@@ -972,12 +977,12 @@ class ModelledOnset(Modelled):
         )
 
 
-class ModelledOnsetInformation(ModelledOnset):
-    """:class:`ModelledOnset` with the information peace hazard (§13.8, §13.19): a war ends
-    when the two sides' beliefs and costs open a bargaining range."""
+class ModelledOnsetProduct(ModelledOnset):
+    """:class:`ModelledOnset` with the product peace hazard (§13.20's ablation): both sides
+    willing, the war score raising the loser's and the winner's willingness."""
 
     model_params: ClassVar[BorderModelParams | None] = BorderModelParams(
-        **ONSET_PARAMS, peace_hazard_form="information"
+        **{**ONSET_PARAMS, "peace_hazard_form": "product"}
     )
 
 

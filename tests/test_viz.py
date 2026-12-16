@@ -72,3 +72,36 @@ def test_a_global_field_is_drawn_in_equal_earth(tmp_path: Path) -> None:
     assert fig is not None
     fig.savefig(tmp_path / "globe.png")
     assert (tmp_path / "globe.png").stat().st_size > 0
+
+
+def test_mercator_matches_web_mercator() -> None:
+    """The spherical formulas on the WGS 84 radius are EPSG:3857."""
+    pyproj = pytest.importorskip("pyproj")
+    rng = np.random.default_rng(1)
+    ll = np.column_stack([rng.uniform(-180, 180, 500), rng.uniform(-84.0, 84.0, 500)])
+    t = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+    ref = np.column_stack(t.transform(ll[:, 0], ll[:, 1]))
+    assert np.abs(viz.mercator(ll, radius=6_378_137.0) - ref).max() < 1e-6
+
+
+def test_a_field_and_lines_are_drawn_in_mercator(tmp_path: Path) -> None:
+    from eranshahr.mesh.sphere import icosphere
+    from eranshahr.space.projection import ProjProjection
+
+    mesh = icosphere(2)
+    field = MeshField(mesh, mesh.nodes[:, 2].copy())
+    ax = viz.plot_field(field, projection="mercator")
+    y0, y1 = ax.get_ylim()
+    assert np.isfinite([y0, y1]).all()
+    assert y1 > 0 > y0
+    # planar lines of a projection go through their longitudes and latitudes
+    utm = ProjProjection("EPSG:32638")
+    line = shapely.LineString(utm.forward([[44.0, 33.0], [45.0, 34.0]]))
+    viz.plot_lines([line], ax, mercator_from=utm)
+    xy = ax.lines[-1].get_xydata()
+    assert np.allclose(xy, viz.mercator([[44.0, 33.0], [45.0, 34.0]]) * 1e-3, atol=1e-6)
+    with pytest.raises(ValueError, match="unknown projection"):
+        viz.plot_field(field, projection="lambert")
+    fig = ax.get_figure(root=True)
+    assert fig is not None
+    fig.savefig(tmp_path / "mercator.png")
