@@ -699,7 +699,12 @@ class Simulation:
                 {"t": iv.t, "applied_at": at, "name": iv.name, "describe": iv.describe()}
                 for iv, at in zip(self.applied, self.applied_at, strict=True)
             ],
-            "mesh": {"nodes": self.world.mesh.n_nodes, "triangles": self.world.mesh.n_triangles},
+            "mesh": {
+                "nodes": self.world.mesh.n_nodes,
+                "triangles": self.world.mesh.n_triangles,
+                "crs": self.world.mesh.crs,
+                "fingerprint": self.world.mesh.fingerprint,
+            },
             "timings_s": {k: round(v, 3) for k, v in sorted(self.timings.items())},
         }
         run_json = out / "run.json"

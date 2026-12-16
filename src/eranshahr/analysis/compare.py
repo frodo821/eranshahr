@@ -160,12 +160,29 @@ class Comparison:
 
 def compare(base: Ensemble, other: Ensemble) -> Comparison:
     """Pair ``other`` with ``base`` on the seeds both hold (``ValueError`` if none, or
-    if their meshes differ)."""
+    if the meshes of any pair differ). Fields are compared node by node, so the meshes
+    must be the same: the same nodes in the same order, triangles, geometry and CRS
+    (``Mesh.fingerprint`` in ``run.json``). Runs written before the fingerprint
+    (2026-12-17) are checked by their node and triangle counts only."""
     seeds = tuple(sorted(set(base.seeds) & set(other.seeds)))
     if not seeds:
         raise ValueError("the ensembles share no seed")
-    na = base.run_info(seeds[0]).get("mesh", {}).get("nodes")
-    nb = other.run_info(seeds[0]).get("mesh", {}).get("nodes")
-    if na != nb:
-        raise ValueError(f"the ensembles have different meshes ({na} and {nb} nodes)")
+    for seed in seeds:
+        ma = base.run_info(seed).get("mesh", {})
+        mb = other.run_info(seed).get("mesh", {})
+        if "fingerprint" in ma and "fingerprint" in mb:
+            if ma["fingerprint"] != mb["fingerprint"]:
+                raise ValueError(
+                    f"seed {seed}: the ensembles have different meshes (node order, "
+                    f"coordinates, triangles or CRS: {ma['fingerprint']} and "
+                    f"{mb['fingerprint']}); fields cannot be compared node by node"
+                )
+            continue
+        ca = (ma.get("nodes"), ma.get("triangles"))
+        cb = (mb.get("nodes"), mb.get("triangles"))
+        if ca != cb:
+            raise ValueError(
+                f"seed {seed}: the ensembles have different meshes ({ca[0]} and {cb[0]} "
+                f"nodes, {ca[1]} and {cb[1]} triangles)"
+            )
     return Comparison(base, other, seeds)

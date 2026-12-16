@@ -16,6 +16,7 @@ one can rely on them.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -684,6 +685,17 @@ class Mesh:
     @property
     def n_triangles(self) -> int:
         return len(self.triangles)
+
+    @cached_property
+    def fingerprint(self) -> str:
+        """A digest of what makes node ``i`` of two meshes the same place: the geometry,
+        radius and CRS, the node coordinates in their order and the triangles (16 hex
+        digits of SHA-256). Fields of two runs compare node by node only if equal."""
+        h = hashlib.sha256()
+        h.update(f"{self.geometry}|{self.radius!r}|{self.crs}|".encode())
+        h.update(np.ascontiguousarray(self.nodes, dtype="<f8").tobytes())
+        h.update(np.ascontiguousarray(self.triangles, dtype="<i8").tobytes())
+        return h.hexdigest()[:16]
 
     @cached_property
     def _edge_data(self) -> tuple[EdgeArray, NDArray[np.intp], NDArray[np.intp]]:
