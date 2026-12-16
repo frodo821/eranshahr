@@ -203,6 +203,30 @@ def test_outputs_are_written(tmp_path: Path) -> None:
     assert (tmp_path / "events.parquet").is_file()
 
 
+def test_a_second_run_in_the_same_directory_leaves_none_of_the_first(tmp_path: Path) -> None:
+    """Review 2026-12-17: a later run without snapshots left the earlier run's
+    ``snapshots.npz`` (times 0 and 2) beside its own outputs."""
+    first = Simulation(
+        rain_world(), [Rain()], t0=0, t1=3, snapshot_times=[0, 2], snapshot_variables=["rain"]
+    )
+    first.run().write(tmp_path)
+    assert (tmp_path / "snapshots.npz").is_file()
+    (tmp_path / "notes.txt").write_text("mine")
+    second = Simulation(rain_world(), [Rain()], t0=0, t1=2).run()
+    with pytest.raises(FileExistsError, match="refuse"):
+        second.write(tmp_path, existing="refuse")
+    second.write(tmp_path)
+    assert not (tmp_path / "snapshots.npz").exists()
+    assert (tmp_path / "notes.txt").read_text() == "mine"  # not a run's file
+    meta = json.loads((tmp_path / "run.json").read_text())
+    assert meta["t1"] == 2
+    assert set(meta["files"]) == {p.name for p in tmp_path.iterdir()} - {"notes.txt"}
+    # a run's files without a run.json are not removed
+    (tmp_path / "run.json").unlink()
+    with pytest.raises(FileExistsError, match="without a run"):
+        second.write(tmp_path)
+
+
 def test_snapshot_keys_are_exact(tmp_path: Path) -> None:
     """Regression: keys used ``{t:g}`` (6 significant digits), so 1000.25 and 1000.3
     or 1234567 and 1234570 collided."""

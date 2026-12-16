@@ -96,7 +96,11 @@ Simulation(world, systems, *, t0, t1, seed=0, initial=None, interventions=(), pa
 変わる（舟の弧が出入りする）ので、交易の表 `routes` には弧の両端の座標と長さも記録する。`effects_every_step=True` なら毎時刻
 作り直す。
 `write(dir)` は表ごとの `<表>.parquet`、`events.parquet`、`snapshots.npz`、`run.json`（シナリオ名・指紋・シード・
-パラメータ・系と順序・介入・時間）を書く。
+パラメータ・系と順序・介入・時間・書いたファイル `files`）を書く。一つのディレクトリには一つの実行の出力だけを置く
+（2026-12-17 の実装レビューで修正：以前は同じディレクトリに別の実行を書くと、前の実行のスナップショットなどが残って混ざった）。
+`write(dir, existing="replace")`（既定）は前の実行のファイル（その `run.json` の `files`、それより前の実行は `run.json`・
+`events.*`・`snapshots.npz`・`*.parquet`）を消してから書く。`existing="refuse"` は `FileExistsError`。`run.json` のない
+出力らしいファイルは消さず `FileExistsError`。
 
 状態（`state.variables`）：`StateVar(name, value, t, writer, provenance)`。ノードごとの値には `NodalProvenance`
 （ノード → 出所の索引と、出所の表。最初の軸がノードの配列、例えば `(N, K)` の `labour_shares` にも付く：P4.5）。系が書くと出所に `model:<系>` が足され、生産は入力の層の**仮定**（`override`・

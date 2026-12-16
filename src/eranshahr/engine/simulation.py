@@ -139,6 +139,30 @@ def _realize_systems(
     return tuple(out), drawn
 
 
+_RUN_FILES: Final = ("run.json", "events.parquet", "events.json", "snapshots.npz")
+
+
+def _clear_run_outputs(out: Path, *, refuse: bool) -> None:
+    """Make ``out`` free of an earlier run's outputs (:meth:`Simulation.write`)."""
+    run_json = out / "run.json"
+    legacy = [out / n for n in _RUN_FILES[1:]] + sorted(out.glob("*.parquet"))
+    if not run_json.exists():
+        found = [p.name for p in legacy if p.exists()]
+        if found:
+            raise FileExistsError(
+                f"{out} holds run outputs without a run.json ({', '.join(found[:5])}); "
+                "write to a new directory"
+            )
+        return
+    if refuse:
+        raise FileExistsError(f"{out} already holds a run's outputs (existing='refuse')")
+    listed = json.loads(run_json.read_text(encoding="utf-8")).get("files")
+    old = [out / str(n) for n in listed] if listed is not None else [*legacy, run_json]
+    for p in old:
+        if p.parent == out and p.is_file():
+            p.unlink()
+
+
 class Simulation:
     """One run (see the module docstring).
 
@@ -657,16 +681,26 @@ class Simulation:
         """Wall time spent per system and on the environment (effects, routing graph)."""
         return ", ".join(f"{k} {v:.1f} s" for k, v in sorted(self.timings.items()))
 
-    def write(self, directory: str | Path) -> dict[str, Path]:
+    def write(self, directory: str | Path, *, existing: str = "replace") -> dict[str, Path]:
         """Write the outputs under ``directory``: ``<table>.parquet`` per table,
         ``events.parquet`` (flat), ``events.json`` (structured: ``EventLog.to_records``),
-        ``snapshots.npz`` and ``run.json`` (the run's identity,
-        systems, order, interventions and timings)."""
+        ``snapshots.npz`` and ``run.json`` (the run's identity, systems, order,
+        interventions, timings and the files written).
+
+        A directory holds one run's outputs. ``existing``: what to do when it already
+        holds a run's (review 2026-12-17: an earlier run's files mixed in): ``"replace"``
+        (default) removes the earlier run's files first (those its ``run.json`` lists;
+        written before the list: ``run.json``, ``events.*``, ``snapshots.npz`` and the
+        ``*.parquet`` files); ``"refuse"`` raises ``FileExistsError``. Output-like files
+        without a ``run.json`` are never removed (``FileExistsError``)."""
         import pyarrow as pa
         import pyarrow.parquet as pq
 
+        if existing not in ("replace", "refuse"):
+            raise ValueError(f"existing must be 'replace' or 'refuse', got {existing!r}")
         out = Path(directory)
         out.mkdir(parents=True, exist_ok=True)
+        _clear_run_outputs(out, refuse=existing == "refuse")
         paths = dict(self.recorder.write_parquet(out))
         rows = self.log.rows()
         events = out / "events.parquet"
@@ -708,6 +742,7 @@ class Simulation:
             "timings_s": {k: round(v, 3) for k, v in sorted(self.timings.items())},
         }
         run_json = out / "run.json"
+        meta["files"] = sorted({p.name for p in paths.values()} | {run_json.name})
         run_json.write_text(json.dumps(meta, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         paths["run"] = run_json
         return paths
