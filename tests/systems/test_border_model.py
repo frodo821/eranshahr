@@ -1931,3 +1931,45 @@ def test_trade_frictions_need_a_border_state() -> None:
     trade = TradeSystem(TradeParams(hinterland=20_000.0, war_closure=0.5), step=1.0)
     with pytest.raises(ValueError, match="border state"):
         run(world, [trade], start, years=1.0)
+
+
+def three_polities() -> PolityState:
+    """E holds one unit and fights W and R (both external, far stronger) at once."""
+    own = {NW: W, SW: W, NE: E, SE: R}
+    recs = {
+        p: PolityRecord(p, {**PROPS, "external_strength": 1000.0}, external=True) for p in (W, R)
+    }
+    return PolityState(layer(), own, own, {**recs, E: PolityRecord(E, PROPS)})
+
+
+@pytest.mark.parametrize("rule", ["possession", "older_war"])
+def test_two_peaces_of_a_year_cede_a_unit_once_whatever_the_war_order(rule: str) -> None:
+    """Review 2026-12-17: both peaces ended in the same year and each ceded E's unit, the
+    later overwriting the earlier; the owner depended on the order of the wars (§13.25)."""
+    wars = (War("w-e", 0.0, 1.0, (W, E)), War("r-e", 0.0, 1.0, (R, E)))
+    seen = []
+    for order in (wars, wars[::-1]):
+        p = BorderModelParams(
+            wars=order,
+            cohesion=False,
+            peace_hazard=0.0,
+            march_range=1.0,
+            peace_hazard_form="information",
+            cession_priority=rule,
+        )
+        sim = go([BorderModel(p)], three_polities(), years=2.0)
+        rows = sim.recorder.rows("cessions")
+        assert len(rows) == 1  # one transfer of NE, by one peace
+        (row,) = rows
+        assert (row["unit"], row["owner_before"]) == (str(NE), str(E))
+        assert owners(sim)[1.0][str(NE)][0] == row["owner_after"]
+        treaties = events(sim, "treaty")
+        assert sum(e.magnitude for e in treaties) == 1.0
+        (lost,) = [e for e in treaties if e.magnitude == 0.0]
+        assert causes_of(lost)["ceded in another peace"] == 1.0
+        seen.append((row["war"], row["owner_after"]))
+    assert seen[0] == seen[1]
+    if rule == "older_war":  # same start: the war's name decides
+        assert seen[0] == ("r-e", str(R))
+    with pytest.raises(ValueError, match="cession_priority"):
+        BorderModelParams(cession_priority="last")
