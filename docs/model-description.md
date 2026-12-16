@@ -258,6 +258,15 @@ borders(BorderModel) → production → war → demography → local_exchange �
 例外は `Baseline` の無主の砂漠の 0.8（`sasanian.py:328`）で、境界のシナリオでは `records` がすべてに 1.0 を与える
 （`sasanian_borders.py:406-409`）。時間とともに変わらない。
 
+**生計の表（G4 から）**：生計は `ProductionParams.livelihoods` の表（`systems/livelihoods.py` の `Livelihood`、プラグインの群
+`eranshahr.livelihoods`）で決まる。既定は地域の 9 つ（`REGIONAL_LIVELIHOODS`、上の表と同じ順と値。組み直しの前後で P4 と
+p6d12 の実行はビット単位で同じ）。`seed_ratio` などの組は「表の列の上書き」（`None` なら表の値）。全球の実行
+（`scenarios/world.py`）は `WORLD_LIVELIHOODS`（`systems/livelihoods_world.py`、14 の生計：冬作・灌漑・小川・カナート・水田・
+雑穀・根菜・ミルパ・アンデス・ナツメヤシ・遊牧・移牧・狩猟採集・漁）と `world=WorldLandParams()`（全球の規則：作物の有無の層、
+夏の雨の割合、ノードの面積の割合の長さ、川の帯の灌漑、人の住んだ範囲）と `state_grain="elite"`（国家の穀物は支配層の世帯が
+食べる。`docs/global.md` §4.4）を使う。`world=None`（既定）では全球の規則はどれも働かない。詳細と検証は `docs/global.md`
+§6 G4。
+
 ---
 
 ## 5. 局所交換（`LocalExchange`、`systems/movement.py:316-374`、1 年、demography の後）

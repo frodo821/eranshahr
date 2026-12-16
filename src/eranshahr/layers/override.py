@@ -28,6 +28,15 @@ type MaskFn = Callable[[float, Points], ArrayLike]
 """``(t, points) -> bool per point``: where an override applies."""
 
 
+def _points(points: ArrayLike) -> Points:
+    """``as_points``, or the ``(n, 3)`` unit vectors of a global sphere mesh unchanged
+    (the base layer checks them)."""
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.ndim == 2 and arr.shape[1] == 3:
+        return arr
+    return as_points(arr)
+
+
 @dataclass(frozen=True, slots=True)
 class Override:
     name: str
@@ -101,7 +110,7 @@ class OverriddenLayer(Layer):
         return self.base.mesh
 
     def sample(self, t: float, points: ArrayLike) -> Sample:
-        pts = as_points(points)
+        pts = _points(points)
         below = self.base.sample(t, pts)
         ov = self.applied
         if ov.when is not None and t not in ov.when:

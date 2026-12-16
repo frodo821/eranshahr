@@ -36,6 +36,7 @@
 | Taylor & Leventhal | 同定できない（関与の深まり／埋没費用の文献として） |
 | Walter 2006 | 本文は「Walter 2006, *Reputation and Civil War*」と書くが、その題の本は 2009 年。2006 年の論文は 2 本（AJPS 50 と IO 60）ある |
 | Zohary & Hopf | 年・版の指定なし。第 4 版（2012、Weiss と共著）を挙げた |
+| G4 で足した 14 件（Bellwood 2005、Binford 2001、Bray 1984、Dewar & Wright 1993、Fuller 2011、Gifford-Gonzalez 2000、Kelly 2013、Kirch 2000、Larson et al. 2014、Phillipson 2005、Piperno 2011、Staver et al. 2011、Tallavaara et al. 2018、Wilmshurst et al. 2011） | 書誌は記憶から書いた。Crossref・Open Library で未照合（DOI は付けていない）。値の出典としての頁も未確定 |
 
 **リポジトリの記載と照合が食い違ったもの**（要確認とはしないが、`src` の引用文字列の修正を検討すべきもの）：
 
@@ -166,25 +167,46 @@
   — 引用箇所: `docs/p4-engine.md:293, 1305`.
 - APHLIS: African Postharvest Losses Information System. https://www.aphlis.net/
   — リポジトリで要確認とされている（数値の出典として）。 — 引用箇所: `docs/p4-engine.md:234`.
+- **要確認** Bellwood, P. (2005). *First Farmers: The Origins of Agricultural Societies*. Blackwell.
+  — 作物の広がり（G4 の作物の範囲）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `docs/global.md` §6 G4.
+- **要確認** Binford, L. R. (2001). *Constructing Frames of Reference: An Analytical Method for Archaeological Theory Building
+  Using Ethnographic and Environmental Data Sets*. University of California Press.
+  — 狩猟採集民の人口密度（砂漠・北方林 0.005–0.05、温帯・熱帯 0.1–0.5 人/km²）。 — 引用箇所:
+  `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
 - Boserup, E. (1965). *The Conditions of Agricultural Growth: The Economics of Agrarian Change under Population Pressure*.
   George Allen & Unwin. https://doi.org/10.4324/9781315016320 （DOI は Routledge 2013 年の再刊）
   — 引用箇所: `docs/p4-engine.md:196`.
+- **要確認** Bray, F. (1984). *Science and Civilisation in China*, Vol. 6, Part 2: *Agriculture*. Cambridge University Press.
+  — 華北の粟・黍の収量。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
 - Bray, F. (1986). *The Rice Economies: Technology and Development in Asian Societies*. Basil Blackwell / University of
   California Press. https://doi.org/10.1525/9780520914933 — 引用箇所: `docs/p4-engine.md:187`.
 - Dahl, G., & Hjort, A. (1976). *Having Herds: Pastoral Herd Growth and Household Economy*. Stockholm Studies in Social
   Anthropology 2. Department of Social Anthropology, University of Stockholm. https://openlibrary.org/works/OL5554845W
   — 引用箇所: `docs/p4-engine.md:203, 298, 1307`.
+- **要確認** Dewar, R. E., & Wright, H. T. (1993). The culture history of Madagascar. *Journal of World Prehistory*, 7(4),
+  417–466. — マダガスカルの定住（紀元 1 年には無人とした）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - English, P. W. (1966). *City and Village in Iran: Settlement and Economy in the Kirman Basin*. University of Wisconsin Press.
   https://openlibrary.org/works/OL2459259W — 引用箇所: `docs/p4-engine.md:295, 1306`.
 - FAO (2011). Gustavsson, J., Cederberg, C., Sonesson, U., van Otterdijk, R., & Meybeck, A. *Global Food Losses and Food Waste:
   Extent, Causes and Prevention*. Food and Agriculture Organization of the United Nations, Rome.
   https://www.fao.org/4/mb060e/mb060e00.htm — 引用箇所: `docs/p4-engine.md:234`.
+- **要確認** Fuller, D. Q. (2011). Pathways to Asian civilizations: tracing the origins and spread of rice and rice cultures.
+  *Rice*, 4, 78–92. — 稲の広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- **要確認** Gifford-Gonzalez, D. (2000). Animal disease challenges to the emergence of pastoralism in sub-Saharan Africa.
+  *African Archaeological Review*, 17(3), 95–139. — ツェツェ帯（家畜の範囲から除く）。 — 引用箇所:
+  `src/eranshahr/data/crop_ranges.py`.
 - Halstead, P. (2014). *Two Oxen Ahead: Pre-Mechanized Farming in the Mediterranean*. Wiley-Blackwell.
   https://doi.org/10.1002/9781118819333 — 引用箇所: `docs/p4-engine.md:184, 225, 233`.
 - **要確認** Hopkins（年・題なし）。ローマ期パレスティナの播種収量比 1:5 前後。 — 引用箇所: `docs/p4-engine.md:225`.
 - Jursa, M. (2010). *Aspects of the Economic History of Babylonia in the First Millennium BC: Economic Geography, Economic
   Mentalities, Agriculture, the Use of Money and the Problem of Economic Growth*. Alter Orient und Altes Testament 377.
   Ugarit-Verlag. https://openlibrary.org/works/OL19099337W — 引用箇所: `docs/p4-engine.md:226`.
+- **要確認** Kelly, R. L. (2013). *The Lifeways of Hunter-Gatherers: The Foraging Spectrum* (2nd ed.). Cambridge University
+  Press. — 狩猟採集民の人口密度。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
+- **要確認** Kirch, P. V. (2000). *On the Road of the Winds: An Archaeological History of the Pacific Islands before European
+  Contact*. University of California Press. — 遠オセアニアの定住の年代。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- **要確認** Larson, G., et al. (2014). Current perspectives and the future of domestication studies. *PNAS*, 111(17),
+  6139–6146. — 栽培化と家畜化の中心と広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `docs/global.md` §6 G4.
 - **要確認** Lee, R. D. (1987). Population dynamics of humans and other animals. *Demography*, 24(4), 443–465.
   https://doi.org/10.2307/2061385 （同定は推定。前近代イングランドの死亡・出生の実質賃金弾力性の推定）
   — 引用箇所: `docs/p4-engine.md:407`.
@@ -192,11 +214,24 @@
   Productivity of the Biosphere* (Ecological Studies 14, pp. 237–263). Springer. https://doi.org/10.1007/978-3-642-80913-2_12
   — マイアミ・モデル。 — 引用箇所: `src/eranshahr/systems/production.py:82, 1010`; `docs/p4-engine.md:199`.
 - **要確認** Maekawa（年・題なし）。ウル第三王朝の播種収量比 1:20–1:30。 — 引用箇所: `docs/p4-engine.md:226`.
+- **要確認** Phillipson, D. W. (2005). *African Archaeology* (3rd ed.). Cambridge University Press.
+  — アフリカの作物と牧畜の広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- **要確認** Piperno, D. R. (2011). The origins of plant cultivation and domestication in the New World tropics. *Current
+  Anthropology*, 52(S4), S453–S470. — 新大陸の作物（トウモロコシ、マニオク）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - **要確認** Powell（年・題なし）。メソポタミアの収量を低く見る説。候補：Powell, M. A. (1985). Salt, seed, and yields in
   Sumerian agriculture: a critique of the theory of progressive salinization. *Zeitschrift für Assyriologie*, 75, 7–38.
   https://doi.org/10.1515/zava.1985.75.1.7 — 引用箇所: `docs/p4-engine.md:226`.
 - Slicher van Bath, B. H. (1963). *The Agrarian History of Western Europe, A.D. 500–1850*. Edward Arnold.
   https://openlibrary.org/works/OL769197W — 引用箇所: `docs/p4-engine.md:225`.
+- **要確認** Staver, A. C., Archibald, S., & Levin, S. A. (2011). The global extent and determinants of savanna and forest as
+  alternative biome states. *Science*, 334, 230–232. — 熱帯の閉じた森の降水（放牧の飼料を 0 に）。 — 引用箇所:
+  `src/eranshahr/systems/livelihoods_world.py`.
+- **要確認** Tallavaara, M., Eronen, J. T., & Luoto, M. (2018). Productivity, biodiversity, and pathogens influence the global
+  hunter-gatherer population density. *PNAS*, 115(6), 1232–1237. — 狩猟採集民の密度の形（生産力で上がり、病原体で下がる）。
+  — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
+- **要確認** Wilmshurst, J. M., Hunt, T. L., Lipo, C. P., & Anderson, A. J. (2011). High-precision radiocarbon dating shows
+  recent and rapid initial human colonization of East Polynesia. *PNAS*, 108(5), 1815–1820. — 東ポリネシアの定住の年代。
+  — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - Wrigley, E. A., & Schofield, R. S. (1981). *The Population History of England, 1541–1871: A Reconstruction*. Edward Arnold /
   Harvard University Press. https://openlibrary.org/works/OL4639840W
   — リポジトリで要確認とされている（粗出生率の目安）。 — 引用箇所: `docs/p4-engine.md:406`.

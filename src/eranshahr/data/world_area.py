@@ -71,6 +71,10 @@ from eranshahr.space.sphere import R_Q, lonlat_to_unit, unit_to_lonlat
 __all__ = [
     "GREENLAND",
     "MESH_GENERATOR",
+    "POPULATION_LOWER",
+    "POPULATION_UPPER",
+    "PRECIPITATION_COLDEST_QUARTER",
+    "PRECIPITATION_WARMEST_QUARTER",
     "WORLD",
     "WORLD_LAYERS",
     "WorldArea",
