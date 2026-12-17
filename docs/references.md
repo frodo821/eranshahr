@@ -27,6 +27,7 @@
 | Garsoïan 1997 | 引用の頁（92–95）は同書の Garsoïan の 2 章（アルシャク朝の章と「The Marzpanate (428–652)」）の境にあたる。どちらの章か |
 | Gyselen | 年の指定なし。行政地理の基準として 1989 年の *La géographie administrative de l'empire sassanide* と推定 |
 | Hopkins | 年・題の指定なし（ローマ期パレスティナの播種収量比の出典） |
+| Copernicus Marine のクレジットの文言 | 「Generated using E.U. Copernicus Marine Service Information」「Contains modified Copernicus Marine Service information」の正確な文言。利用条件のページを読めず、ファイルのメタデータには `credit = E.U. Copernicus Marine Service Information (CMEMS)` だけがある（利用の制限が無いことは所有者が 2026-12-18 に確認） |
 | Hughes 1995 | Lanchester の法則の前近代の会戦への適用。同定できない（W. P. Hughes 1995 は艦隊のサルヴォ・モデルで別物） |
 | Kempe & Degens | 年の指定なし（ヴァン湖の完新世の水位）。候補は Landmann, Reimer & Kempe 1996 または Degens & Kurtman (eds.) 1978 |
 | Lee 1987 | Lee (1987) *Demography* 24 と推定。前近代イングランドの実質賃金弾力性の推定は Lee (1981, Wrigley & Schofield 所収) の可能性もある |
@@ -87,6 +88,19 @@
   — 版 v1.0、eu 地域。HydroSHEDS v1 License Agreement（**restricted**：派生物の一部としてのみ再配布、帰属）。
   https://www.hydrosheds.org/terms-of-use
   — 引用箇所: `src/eranshahr/data/sources/hydrorivers.py:34–65`; `docs/requirements.md:189`.
+- Lellouche, J.-M., et al. (2021). The Copernicus Global 1/12° Oceanic and Sea Ice GLORYS12 Reanalysis. *Frontiers in Earth
+  Science*, 9, 698876. https://doi.org/10.3389/feart.2021.698876 。データ：E.U. Copernicus Marine Service Information (CMEMS).
+  Global Ocean Physics Reanalysis (GLOBAL_MULTIYEAR_PHY_001_030). Mercator Ocean International. https://doi.org/10.48670/moi-00021
+  — データセット `cmems_mod_glo_phy_my_0.083deg-climatology_P1M-m`、版 202311（月別気候値、1993–2016 年）。バブ・エル・マンデブの
+  切り出し（東経 41–45°、北緯 11–15°、0–30 m）1,756,352 バイト、sha256 `fbe82b189aa033f551b45eef2a4b369ba1d1d739ae13b1593b6d806fea078969`。
+  Copernicus Marine Licence Agreement：クレジットの表記のほかに利用の制限は無い（attribution。所有者が 2026-12-18 に確認）。
+  引用は 3 つ：(1) 利用条件のクレジット「Generated using E.U. Copernicus Marine Service Information」（補正した流れなどの派生物は
+  「Contains modified Copernicus Marine Service information」。文言は**要確認**）、(2) 製品の DOI 10.48670/moi-00021、
+  (3) 製品文書の挙げる論文 Lellouche et al. (2021)。データはリポジトリの規則によりコミットしない。
+  DOI は Crossref・DataCite で照合（2026-12-18）。
+  — 切り出し（東経 39.5–48.5°、北緯 9.5–18.5°、15.81 m の 1 層）597,928 バイト、sha256
+  `ef4bc99e588dcb2e02c700d089afaad1ed92492081d5fec691d23d0302c99382`。
+  — 引用箇所: `src/eranshahr/data/sources/glorys.py`; `docs/ocean-currents.md` §5.
 - Natural Earth (2022). 1:10m Physical Vectors (coastline, land), version 5.1.1. https://www.naturalearthdata.com/
   — パブリックドメイン。
   — 引用箇所: `src/eranshahr/data/sources/naturalearth.py:3, 26–34`; `docs/requirements.md:191`.
