@@ -26,6 +26,8 @@ __all__ = [
     "LIVELIHOODS",
     "MILITARY_GRAIN",
     "MILITARY_STRENGTH",
+    "MOBILIZABLE",
+    "MOBILIZATION_WEIGHT",
     "MODEL_WARS",
     "POLITIES",
     "POLITY_STATE",
@@ -85,6 +87,16 @@ last value; written only with herder mobilisation, ``PolityParams.herder_mobiliz
 herders' soldiers live off their herds and cost no grain, so the pay is no longer
 ``soldier_cost`` times the soldiers). Without it readers take ``soldier_cost`` times the
 soldiers."""
+MOBILIZABLE: Final = "mobilizable"
+"""The herders the polity system mobilises, for the border model's potential resistance
+(``PolityParams.mobilizable``, ``BorderModelParams.holding_resistance``): a mapping with
+``"herders"``, ``(N,)`` the herders of each node (persons; the nodes where herding is at
+least ``herder_threshold`` of the farm labour, zeros without herder mobilisation) and
+``"mu_h"``, the share of them under arms (``herder_mobilization``, 0 when off)."""
+MOBILIZATION_WEIGHT: Final = "mobilization_weight"
+"""``(N,)`` the share of each node's people a polity can raise (the border model's
+``holding_mobilization``: ``κ_u`` on the nodes of new land not yet integrated, 1
+elsewhere), read by the polity system with ``PolityParams.integrated_mobilization``."""
 WAR_PRESSURE: Final = "war_pressure"
 """War intensity felt at each node, 0..1, ``(N,)``."""
 WARS_ENDED: Final = "wars_ended"

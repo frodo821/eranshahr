@@ -566,6 +566,47 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
   and its Contacts with Medieval Europe*（Variorum, 1977）II に再録。DOI なし。 — 牧草が草原の軍の大きさと農耕地での作戦を
   限る。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §14.1, §14.4.
 
+### G6 の直し方 3：一つの講和が移す量と、征服と保持（2026-12-18 に Crossref で照合して足したもの）
+
+`docs/g6-expansion-diagnosis.md` §16（面積の上限、動員力の上限、保持の能力）の形と値の目安。合わせ込みには使わない。Tir et al.
+1998、Goertz & Diehl 1992、Taagepera 1978・1979、Boulding 1962、Dyson 1971、Fearon 1995、Powell 2006、Wagner 2000、
+Slantchev 2003、Werner 1999、Barfield 1989、Di Cosmo 2002、Hulsewé & Loewe 1979 は他の項。頁は特に断らないかぎり**要確認**。
+
+- Alesina, A., & Spolaore, E. (1997). On the number and size of nations. *Quarterly Journal of Economics*, 112(4), 1027–1056.
+  https://doi.org/10.1162/003355300555411 — 国の大きさは規模の利得と住民の異質さの費用の釣り合い。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §16.1.
+- Collins, R. (1995). Prediction in macrosociology: the case of the Soviet collapse. *American Journal of Sociology*, 100(6),
+  1552–1593. https://doi.org/10.1086/230672 — 地政学の原理（過剰な拡大、前線の数）。1978 年の初出（*Research in Social
+  Movements, Conflicts and Change* 1）は DOI なしで未照合（**要確認**）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- Correlates of War Project. *Territorial Change*（v6, 1816–2018）. https://correlatesofwar.org/data-sets/territorial-change（DOI
+  なし） — 一つの移転の面積の分位は文献の調べの作業で v6 から数え直した値（§16.1。**要確認**：数え直しの手順はリポジトリに
+  無い）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1, §16.3.
+- Fazal, T. M. (2004). State death in the international system. *International Organization*, 58(2), 311–344.
+  https://doi.org/10.1017/S0020818304582048 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- Fazal, T. M. (2007). *State Death: The Politics and Geography of Conquest, Occupation, and Annexation*. Princeton University
+  Press. https://doi.org/10.1515/9781400841448（Crossref の日付は電子版の 2011 年） — 1816–2000 年に国家の 1/4 超が死ぬ（出版社の
+  紹介。正確な数は**要確認**）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- Gilpin, R. (1981). *War and Change in World Politics*. Cambridge University Press. https://doi.org/10.1017/CBO9780511664267 —
+  拡大の限界の利得の逓減。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- Hechter, M. (2000). *Containing Nationalism*. Oxford University Press. https://doi.org/10.1093/019924751X.001.0001（Crossref は
+  オンライン版の 2001 年） — 直接の支配と間接の支配の費用。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- Hopkins, K. (1980). Taxes and trade in the Roman Empire (200 B.C.–A.D. 400). *Journal of Roman Studies*, 70, 101–125.
+  https://doi.org/10.2307/299558 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- MacMullen, R. (1980). How big was the Roman imperial army? *Klio*, 62, 451–460. https://doi.org/10.1524/klio.1980.62.62.451
+  — 帝政ローマの軍の大きさ（43.8 万という引用は**要確認**）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1;
+  `border_model.py`（`holding_people_per_soldier`）.
+- Perdue, P. C. (2005). *China Marches West: The Qing Conquest of Central Eurasia*. Harvard University Press.
+  https://doi.org/10.4159/9780674042025 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1; `docs/evaluation-criteria.md` §6 の 5.
+- Quinlivan, J. T. (1995). Force requirements in stability operations. *Parameters*, 25(4), 59–69.
+  https://doi.org/10.55540/0031-1723.1751（Crossref は 25(1)、RAND の再録は vol. XXV no. 4, Winter 1995–96。号は**要確認**）
+  — 住民 1,000 人に 20 人（争われる土地）、2.2 人（戦後ドイツ）。本文の頁は**要確認**（二次の記事で確かめた）。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §16.1, §16.3; `border_model.py`（`holding_people_per_soldier`）.
+- Taagepera, R. (1997). Expansion and contraction patterns of large polities: context for Russia. *International Studies
+  Quarterly*, 41(3), 475–504. https://doi.org/10.1111/0020-8833.00053 — 78 の大きな政体で、最大の 1/2 超を保つ期間の中央値
+  130 年、D ≈ 25·R^0.5（頁は**要確認**：pp. 479–481、489–491 と推定）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+- Turchin, P. (2003). *Historical Dynamics: Why States Rise and Fall*. Princeton University Press. DOI は未確定（**要確認**）。
+  — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
