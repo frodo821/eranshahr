@@ -153,6 +153,7 @@ from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorder
 from eranshahr.systems.common import (
     FAMINE_THRESHOLD,
     FOOD_RATIO,
+    MILITARY_GRAIN,
     MILITARY_STRENGTH,
     MODEL_WARS,
     POLITIES,
@@ -1128,7 +1129,7 @@ class BorderModel(HistoricalBorders):
         )
         base = {f.name: getattr(self.params, f.name) for f in fields(BorderParams)}
         self.params = replace(model or BorderModelParams(), **base)
-        self.optional = (MILITARY_STRENGTH, SURPLUS, POPULATION)
+        self.optional = (MILITARY_STRENGTH, SURPLUS, POPULATION, MILITARY_GRAIN)
         if self.params.onset:  # the food term reads production's food ratio
             self.optional = (*self.optional, FOOD_RATIO)
         self.outputs = (*self.outputs, WARS_ENDED, MODEL_WARS)
@@ -1661,6 +1662,13 @@ class BorderModel(HistoricalBorders):
         shares, self._enemy_share = self._enemy_share, {}
         surplus = self._totals(ctx, state, SURPLUS)
         people = self._unit_totals(ctx, state, POPULATION)
+        # the soldiers' pay where the polity system writes it (herder mobilisation: herders'
+        # soldiers cost no grain); else soldier_cost times the soldiers
+        paid = (
+            {parse_id(k): float(v) for k, v in ctx.state[MILITARY_GRAIN].items()}
+            if MILITARY_GRAIN in ctx.state
+            else {}
+        )
         decay = math.exp(-dt / param(p.recovery_years))
         if param(p.losing_weariness) > 0:  # the scores before this year's weariness
             self._scores = {
@@ -1675,7 +1683,7 @@ class BorderModel(HistoricalBorders):
             soldiers = (strength.get(pol, 0.0) + external) / quality
             w0 = self._weariness.get(pol, 0.0)
             cost = float(rec.properties.get("soldier_cost", 0.0))
-            own = strength.get(pol, 0.0) / quality * cost
+            own = paid[pol] if pol in paid else strength.get(pol, 0.0) / quality * cost
             measured = pol in strength and surplus.get(pol, 0.0) > 0
             level = own / surplus[pol] if measured else 0.0
             casualties = burden = occupied = 0.0

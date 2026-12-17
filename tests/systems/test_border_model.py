@@ -2382,3 +2382,32 @@ def test_losing_the_last_occupation_to_a_reconquest_ends_the_occupier() -> None:
     stops = {e.summary.split(" stops: ")[0]: e.t for e in events(sim, "war_stopped")}
     assert stops == {"r-e": retaken, "w-e": retaken}
     assert not events(sim, "treaty")
+
+
+def test_herders_soldiers_cost_no_fiscal_burden() -> None:
+    """G6 fix 2 (``docs/g6-expansion-diagnosis.md`` §14): the fiscal weariness is the
+    soldiers' pay the polity system writes (``military_grain``), not ``soldier_cost``
+    times the soldiers: a people of herders, whose soldiers live off their herds, pays
+    nothing for its field army."""
+    from types import SimpleNamespace
+
+    from eranshahr.systems import PolityParams
+
+    war = War("w-e", 1.0, 5.0, (W, E))
+    p = BorderModelParams(
+        wars=(war,), bargaining=False, cohesion=False, peace_hazard=0.0, fiscal_field=True
+    )
+    herds = SimpleNamespace(names=("pastoral",), labour=np.full((1, MESH.n_nodes), 100.0))
+    burden = []
+    for herders in (None, 0.1):
+        polity = PolitySystem(PolityParams(herder_mobilization=herders))
+        start = state()
+        sim = run(
+            make_world(MESH), [BorderModel(p), polity], {**init(start), "livelihoods": herds},
+            years=2.0,
+        )  # fmt: skip
+        burden.append(exhaustion_rows(sim)[1.0, str(W)]["burden"])
+        soldiers = {r["polity"]: r["soldiers"] for r in sim.recorder.rows("polity")}
+        assert soldiers[str(W)] > 0
+    assert burden[0] > 0
+    assert burden[1] == 0.0

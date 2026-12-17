@@ -1090,21 +1090,104 @@ def fig_ablations(abl: dict[str, Any], figs: Path) -> str:
     return str(path)
 
 
+def herder_polities(ms: Sequence[Member], share: float = 0.5) -> list[str]:
+    """The polities of the branch whose soldiers at the branch year are at least ``share``
+    herders' soldiers (G6 fix 2: the ``herder_soldiers`` column; none without it), in
+    any member (the branch's map and economy are the same in all)."""
+    out: set[str] = set()
+    for m in ms:
+        pol = m.polity
+        if "herder_soldiers" not in pol:
+            return []
+        for i in range(len(pol["t"])):
+            if (
+                int(pol["t"][i]) == BRANCH
+                and pol["soldiers"][i] > 0
+                and pol["herder_soldiers"][i] >= share * pol["soldiers"][i]
+            ):
+                out.add(pol["polity"][i])
+    return sorted(out)
+
+
+def a_herders(ms: Sequence[Member], geo: Geo, herders: Sequence[str]) -> dict[str, Any]:
+    """G6 fix 2 (``docs/g6-expansion-diagnosis.md`` §15): the Xiongnu's soldiers per head
+    and the Han:Xiongnu ratio (at the branch and at the onsets of their wars), the
+    Xiongnu's last year with land, and the fate of the herder polities (``herders``: alive
+    at 200, land at 1 and 200, soldiers at the branch)."""
+    x_ratio, hx_branch, hx_onset, last = [], [], [], []
+    fate: dict[str, dict[str, list[float]]] = {
+        p: defaultdict(list) for p in (*herders, HAN, PARTHIA, SATA, ROME)
+    }
+    for m in ms:
+        rx, rh = m.prow(XIONGNU, BRANCH), m.prow(HAN, BRANCH)
+        if rx and rx["population"] > 0:
+            x_ratio.append(rx["soldiers"] / rx["population"])
+        if rx and rh and rx["soldiers"] > 0:
+            hx_branch.append(rh["soldiers"] / rx["soldiers"])
+        for w in wars_of(m):
+            if set(w.sides) == {HAN, XIONGNU}:
+                a, b = m.prow(HAN, int(w.start)), m.prow(XIONGNU, int(w.start))
+                if a and b and b["soldiers"] > 0:
+                    hx_onset.append(a["soldiers"] / b["soldiers"])
+        kx = m.code(XIONGNU)
+        xe = np.flatnonzero((m.owner == kx).any(axis=1)) if kx >= 0 else np.zeros(0, np.intp)
+        last.append(float(xe[-1] + T0) if len(xe) else float(BRANCH))
+        for p, d in fate.items():
+            c = m.code(p)
+            d["alive_200"].append(float(c >= 0 and bool((m.owner[-1] == c).any())))
+            d["Mkm2_1"].append(m.area(p, geo, BRANCH) / 1e6)
+            d["Mkm2_200"].append(m.area(p, geo, 200) / 1e6)
+            r = m.prow(p, BRANCH)
+            d["soldiers_1"].append(r["soldiers"] if r else math.nan)
+            d["herder_soldiers_1"].append(r.get("herder_soldiers", 0.0) if r else math.nan)
+            h = [m.prow(p, t) for t in (BRANCH, 100, 200)]
+            d["soldiers_100"].append(h[1]["soldiers"] if h[1] and m.area(p, geo, 100) > 0 else 0.0)
+    return {
+        "xiongnu_soldiers_per_person_1": q(x_ratio),
+        "han_to_xiongnu_soldiers_1": q(hx_branch),
+        "han_to_xiongnu_soldiers_at_onsets": q(hx_onset),
+        "han_xiongnu_wars": len(hx_onset),
+        "xiongnu_last_year_with_land": q(last),
+        "herder_polities": list(herders),
+        "fate": {
+            short(p): {
+                "alive_200_members": int(sum(d["alive_200"])),
+                **{k: q(v, (0.1, 0.5, 0.9)) for k, v in d.items() if k != "alive_200"},
+            }
+            for p, d in fate.items()
+        },
+    }
+
+
+def member_seconds(run: Path) -> list[float]:
+    """The members' wall times of the ensemble (``summary.json``; none if absent)."""
+    f = run / "summary.json"
+    if not f.exists():
+        return []
+    secs = json.loads(f.read_text()).get("ensemble", {}).get("member_seconds", {})
+    return [float(v) for v in secs.values()]
+
+
 def logit(x: float) -> float:
     x = min(max(x, 1e-9), 1 - 1e-9)
     return math.log(x / (1 - x))
 
 
 def compare_runs(
-    runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path, fig_name: str = "g6_dist_compare"
+    runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path, fig: str = "g6_dist_compare"
 ) -> dict[str, Any]:
-    """The distance fixes (``docs/g6-expansion-diagnosis.md`` §12): each run's headline,
-    war outcomes (land moved without fighting, land to the stronger) and the distance of
-    the ceded units from the receiver's capital; ``compare.json`` and the figure
-    ``<fig_name>.png`` (as ``g6_diag_ablations.png``)."""
+    """The distance fixes (``docs/g6-expansion-diagnosis.md`` §12) and herder mobilisation
+    (§15): each run's headline, war outcomes (land moved without fighting, land to the
+    stronger), the distance of the ceded units from the receiver's capital, the herders
+    (:func:`a_herders`, the herder polities taken from the first run with the
+    ``herder_soldiers`` column) and the members' wall times; ``compare.json`` in
+    ``out_dir`` and the figure ``<fig>.png`` (as ``g6_diag_ablations.png``)."""
     res: dict[str, Any] = {}
-    for run in runs:
-        ms = members(run, geo)
+    loaded = [(run, members(run, geo)) for run in runs]
+    herders: list[str] = []
+    for _, ms in loaded:
+        herders = herders or herder_polities(ms)
+    for run, ms in loaded:
         if not ms:
             continue
         wo = a_war_outcomes(ms, geo)
@@ -1167,6 +1250,8 @@ def compare_runs(
                 else math.nan,
             },
             "traces": a_traces(ms, geo),
+            "herders": a_herders(ms, geo, herders),
+            "member_seconds": q(member_seconds(run)),
         }
         h = res[run.name]["headline"]
         h["nofight_share_of_land_moving_wars"] = {
@@ -1193,7 +1278,7 @@ def compare_runs(
         "ceded_distance_km_median",
     ]
     names = list(res)
-    fig, axs = plt.subplots(1, len(keys), figsize=(20, 3.8), layout="constrained")
+    fg, axs = plt.subplots(1, len(keys), figsize=(20, 3.8), layout="constrained")
     for ax, k in zip(axs, keys, strict=True):
         meds = np.array([res[r]["headline"][k]["median"] for r in names])
         bot = np.array([res[r]["headline"][k]["min_max"][0] for r in names])
@@ -1206,14 +1291,14 @@ def compare_runs(
                         fmt="none", color="black", lw=0.8)  # fmt: skip
         ax.set_xticks(x, names, rotation=60, fontsize=7)
         ax.set_title(k, fontsize=8)
-    fig.suptitle(
-        "G6 distance fixes (16 members; bars: median, lines: min-max; the ceded distance: "
+    fg.suptitle(
+        f"{fig} (16 members; bars: median, lines: min-max; the ceded distance: "
         "p10-p90 of all cessions; no-fight share: pooled)",
         fontsize=9,
     )
-    path = figs / f"{fig_name}.png"
-    fig.savefig(path, dpi=140)
-    plt.close(fig)
+    path = figs / f"{fig}.png"
+    fg.savefig(path, dpi=140)
+    plt.close(fg)
     out = {"runs": [str(r) for r in runs], "results": res, "figure": str(path)}
     (out_dir / "compare.json").write_text(json.dumps(strip(out), indent=1, default=str))
     print(f"wrote {out_dir / 'compare.json'} and {path}", flush=True)

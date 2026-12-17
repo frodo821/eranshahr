@@ -268,3 +268,81 @@ def test_cities_at_the_same_node_trade_at_their_distance_not_for_free() -> None:
     np.testing.assert_allclose(net.costs[0, 1], 1_600.0, rtol=1e-3)
     np.testing.assert_allclose(net.costs[1, 0], 1_600.0, rtol=1e-3)
     assert net.costs[0, 0] == 0.0
+
+
+# -- herder mobilisation (G6 fix 2, docs/g6-expansion-diagnosis.md §14) -----------------
+
+
+def herding(west: float, east: float) -> Any:
+    """A stand-in for production's ``livelihoods``: per node 100 persons of farm labour,
+    the share ``west`` / ``east`` of it in ``pastoral`` (the rest ``rain``)."""
+    from types import SimpleNamespace
+
+    x = np.asarray(MESH.nodes)[:, 0]
+    share = np.where(x < 50_000.0, west, east)
+    labour = np.vstack([100.0 * share, 100.0 * (1.0 - share)])
+    return SimpleNamespace(names=("pastoral", "rain"), labour=labour)
+
+
+def test_herders_are_soldiers_fed_by_their_herds() -> None:
+    """``soldiers = min(grain / cost, mu (P - H)) + mu_h H``, ``H`` the herding labour of
+    the nodes where herding is at least ``herder_threshold`` of the farm labour; the
+    herders' soldiers cost no grain (``military_grain`` is the settled soldiers' pay)."""
+    layer = two_polities()
+    m = Membership(layer, MESH)
+    n = MESH.n_nodes
+    pop = np.full(n, 100.0)
+    surplus = np.full(n, 5000.0)
+    w = make_world(MESH, features={"polities": layer})
+    init = {"population": pop, "food": surplus * 2, "surplus": surplus}
+    lv = herding(0.6, 0.2)
+
+    def rows(**kw: Any) -> tuple[dict[str, Any], Any]:
+        sim = run(w, [PolitySystem(PolityParams(**kw))], {**init, "livelihoods": lv})
+        return {r["polity"]: r for r in sim.recorder.rows("polity")}, sim
+
+    off, sim_off = rows()
+    assert "herders" not in off["polity:w"]
+    assert "military_grain" not in sim_off.state  # nothing written when off
+    on, sim = rows(herder_mobilization=0.1)
+    wid = feature_id("polity", "w")
+    x = np.asarray(MESH.nodes)[:, 0]
+    h_w = m.totals(np.where(x < 50_000.0, 60.0, 0.0))[wid]
+    s_w, p_w = m.totals(surplus)[wid], m.totals(pop)[wid]
+    west = on["polity:w"]
+    assert west["herders"] == pytest.approx(h_w)
+    settled = min(0.1 * s_w / 1000.0, 0.01 * (p_w - h_w))
+    assert west["herder_soldiers"] == pytest.approx(0.1 * h_w)
+    assert west["soldiers"] == pytest.approx(settled + 0.1 * h_w)
+    assert west["military_strength"] == pytest.approx(2.0 * west["soldiers"])
+    assert west["military_grain"] == pytest.approx(1000.0 * settled)
+    assert west["military_grain"] + west["grain_exported"] == pytest.approx(s_w)
+    assert sim.state["military_grain"].value[wid] == pytest.approx(west["military_grain"])
+    # the east's herders (a fifth of the farm labour) are villagers who keep livestock
+    h_e0 = m.totals(np.where(x < 50_000.0, 60.0, 0.0))[feature_id("polity", "e")]
+    assert on["polity:e"]["herders"] == pytest.approx(h_e0)  # only the west's (shared nodes)
+    # with threshold 0 every herder counts
+    all_, _ = rows(herder_mobilization=0.1, herder_threshold=0.0)
+    h_e = m.totals(np.where(x < 50_000.0, 60.0, 20.0))[feature_id("polity", "e")]
+    assert all_["polity:e"]["herders"] == pytest.approx(h_e)
+    # the settled soldiers of the off run are the same formula with no herders
+    assert off["polity:w"]["soldiers"] == pytest.approx(min(0.1 * s_w / 1000.0, 0.01 * p_w))
+
+
+def test_herder_mobilisation_without_livelihoods_counts_no_herders() -> None:
+    layer = two_polities()
+    n = MESH.n_nodes
+    surplus = np.full(n, 5000.0)
+    w = make_world(MESH, features={"polities": layer})
+    init = {"population": np.full(n, 100.0), "food": surplus * 2, "surplus": surplus}
+    base = run(w, [PolitySystem()], init)
+    on = run(w, [PolitySystem(PolityParams(herder_mobilization=0.1))], init)
+    a = {r["polity"]: r["soldiers"] for r in base.recorder.rows("polity")}
+    b = {r["polity"]: (r["soldiers"], r["herders"]) for r in on.recorder.rows("polity")}
+    for k, s in a.items():
+        assert b[k] == (s, 0.0)
+
+
+def test_herder_threshold_is_a_share() -> None:
+    with pytest.raises(ValueError, match="herder_threshold"):
+        PolityParams(herder_threshold=1.5)

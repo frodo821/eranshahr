@@ -24,6 +24,7 @@ __all__ = [
     "HARVEST",
     "LABOUR_SHARES",
     "LIVELIHOODS",
+    "MILITARY_GRAIN",
     "MILITARY_STRENGTH",
     "MODEL_WARS",
     "POLITIES",
@@ -78,6 +79,12 @@ HARVEST: Final = "harvest"
 """The drivers of this year's harvest (:class:`~eranshahr.systems.production.Harvest`)."""
 MILITARY_STRENGTH: Final = "military_strength"
 """Military strength by polity id (the polity system's last value)."""
+MILITARY_GRAIN: Final = "military_grain"
+"""The grain the soldiers of each polity cost, kg/yr, by polity id (the polity system's
+last value; written only with herder mobilisation, ``PolityParams.herder_mobilization``:
+herders' soldiers live off their herds and cost no grain, so the pay is no longer
+``soldier_cost`` times the soldiers). Without it readers take ``soldier_cost`` times the
+soldiers."""
 WAR_PRESSURE: Final = "war_pressure"
 """War intensity felt at each node, 0..1, ``(N,)``."""
 WARS_ENDED: Final = "wars_ended"

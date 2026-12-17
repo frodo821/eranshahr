@@ -8,6 +8,7 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
     uv run python scripts/g6_run.py --timing        # one member each, historical and model
     uv run python scripts/g6_run.py --analyse-only
     uv run python scripts/g6_run.py --variant a --out data/cache/runs/g6-dist-a --fig g6da
+    uv run python scripts/g6_run.py --variant ab+herd --out data/cache/runs/g6-herd --fig g6h
 
 1. **Timing** (``--timing``): in one process, seed 0 of ``WorldHistorical`` (G5), of
    ``WorldModelled`` without the distance fixes (``g6-r4``'s model) and with them (G6),
@@ -37,7 +38,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (ROOT, ROOT / "scripts"):  # the `scenarios` package and the sibling scripts
@@ -67,6 +68,7 @@ from scenarios.world import WorldMembers, world_inputs  # noqa: E402
 from scenarios.world_borders import WorldHistorical, _land, world_history  # noqa: E402
 from scenarios.world_model import (  # noqa: E402
     BRANCH,
+    WORLD_HERDER_PARAMS,
     WORLD_ONSET_PARAMS,
     WorldModelled,
     world_model_params,
@@ -92,32 +94,58 @@ CAP_YEARS = float(P.onset_max_years)  # type: ignore[arg-type]
 FIG = "g6"
 
 
-class WorldModelledFront(WorldModelled):
+class WorldModelledDistance(WorldModelled):
+    """G6 fix 1 (a)+(b), no herder mobilisation: the model of ``runs/g6-dist-ab``."""
+
+    herder_params: ClassVar[Mapping[str, Any]] = {}
+
+
+class WorldModelledFront(WorldModelledDistance):
     """G6 fix 1(a) alone: the peace's balance at the front (``runs/g6-dist-a``)."""
 
     model_params = world_model_params(supply_integration=False)
 
 
-class WorldModelledSupply(WorldModelled):
+class WorldModelledSupply(WorldModelledDistance):
     """G6 fix 1(b) alone: supply bases that grow with the years held (``runs/g6-dist-b``)."""
 
     model_params = world_model_params(front_balance=False)
 
 
-class WorldModelledNoDistance(WorldModelled):
+class WorldModelledNoDistance(WorldModelledDistance):
     """Neither distance fix: the model of ``runs/g6-r4``."""
 
     model_params = world_model_params(False, False)
 
 
+class WorldModelledHerdFed(WorldModelled):
+    """G6 fix 2, the logistics alone (``runs/g6-feed``): the herders' soldiers are fed by
+    their herds (no grain) but mobilised at the settled share (``mobilization`` 0.01)."""
+
+    herder_params: ClassVar[Mapping[str, Any]] = {
+        **WORLD_HERDER_PARAMS,
+        "herder_mobilization": 0.01,
+    }
+
+
+class WorldModelledAllHerders(WorldModelled):
+    """G6 fix 2 with every herder counted (``herder_threshold`` 0; owner decision, §14.8)."""
+
+    herder_params: ClassVar[Mapping[str, Any]] = {**WORLD_HERDER_PARAMS, "herder_threshold": 0.0}
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
-    "ab": WorldModelled,
+    "ab": WorldModelledDistance,
     "a": WorldModelledFront,
     "b": WorldModelledSupply,
     "none": WorldModelledNoDistance,
+    "ab+herd": WorldModelled,
+    "ab+feed": WorldModelledHerdFed,
+    "ab+herd0": WorldModelledAllHerders,
 }
-"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11);
-``ab`` is :class:`WorldModelled`'s default."""
+"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11)
+and herder mobilisation (G6 fix 2, §14); ``ab+herd`` is :class:`WorldModelled`'s
+default, ``ab`` the model of ``runs/g6-dist-ab``."""
 
 
 def say_factory(t0: float) -> Callable[[str], None]:
@@ -1347,7 +1375,7 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
     inputs = world_inputs()
     world_history(inputs)
     out: dict[str, Any] = {"inputs_and_units_s": time.perf_counter() - t}
-    for cls in (WorldHistorical, WorldModelledNoDistance, WorldModelled) * 2:
+    for cls in (WorldHistorical, WorldModelledNoDistance, WorldModelledDistance, WorldModelled) * 2:
         sim = simulate(inputs, cls, seed=0)
         t = time.perf_counter()
         sim.run()
@@ -1363,6 +1391,8 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
     out["ratio_member"] = (mo + out["inputs_and_units_s"]) / (h + out["inputs_and_units_s"])
     nd = min(r["wall_s"] for r in out["WorldModelledNoDistance"])
     out["ratio_run_no_distance"] = nd / h
+    dist = min(r["wall_s"] for r in out["WorldModelledDistance"])
+    out["ratio_run_no_herders"] = dist / h
     return out
 
 
@@ -1374,8 +1404,8 @@ def main() -> int:
     ap.add_argument("--analyse-only", action="store_true")
     ap.add_argument("--timing", action="store_true", help="only the timing of one member each")
     ap.add_argument("--fig", default=FIG, help="prefix of the figures (keeps an earlier run's)")
-    ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab",
-                    help="the distance fixes: ab (default), a, b, none (the g6-r4 model)")  # fmt: skip
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab+herd",
+                    help="ab+herd (default: WorldModelled), ab+feed, ab+herd0; ab (g6-rev-ab), a, b, none (g6-rev-none)")  # fmt: skip
     args = ap.parse_args()
     globals()["FIG"] = args.fig
     paths = DataPaths.default()

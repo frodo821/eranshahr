@@ -1259,6 +1259,12 @@ Modal の実行器は別パッケージのプラグイン（gmsh と同じく `p
   - **所有者の決定**（推奨つき、`docs/g6-expansion-diagnosis.md` §12.4）：A. 分岐の年の単位を統合済みに（推奨：そのまま）、
     B. 開戦の項も前線で（推奨：切のまま）、C. τ_I = 25 年（推奨：そのまま。感度は別に）、D. `WorldModelled` の既定に (a)+(b)
     （推奨：このまま入れ、遊牧の動員の後で読み直す）。
+- **直し方 2「遊牧の動員」（2026-12-17、ブランチ `g6-herders`、未マージ。設計は `docs/g6-expansion-diagnosis.md` §14、
+  16 メンバーの評価 §15）**：診断の §9 の候補 1。牧民（G4 の生計の `pastoral`＋`transhumant` の労働、牧畜が農の労働の
+  半分以上のノード）の μ_h = 0.1【仮置】が兵で、家畜で養われ国の穀物を使わない（`PolityParams.herder_mobilization`・
+  `herder_threshold`。既定は切、`WorldModelled` だけ入：`WORLD_HERDER_PARAMS`）。境界のモデルの財政の疲れは政体の系が書く
+  給与 `military_grain` を読む。1 メンバーの目安で漢：匈奴の兵は 1 : 440 → 1 : 19。地域 4 つと G5 はビット単位で**同じ**。
+  評価は `p2-space` のレビューの直しの後に rebase してから。
 
 #### もっともらしさの検査表（G6）
 
