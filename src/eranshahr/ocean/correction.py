@@ -90,6 +90,32 @@ class Correction:
         """Largest ``|Q . n|`` (m/s) on a coast fragment after the correction (C-1)."""
         return float(np.abs(self.coast_qn).max()) if self.coast_qn.size else 0.0
 
+    def component_gradient(self) -> tuple[FloatArray, FloatArray]:
+        """A cell-level estimate of the correction ``grad phi`` (east, north; m/s) per
+        component: per axis, the length-weighted mean of the face gradients on its faces
+        normal to that axis (openings on either side, and coast fragments whose gradient
+        is ``-Q0 . n`` along their normal). Zero on an axis with no such face. For
+        diagnostics (correction against distance from the coast), not for routing."""
+        g = self.grid
+        op = g.openings
+        grad = (self.phi[op.j] - self.phi[op.i]) / op.dist
+        coast_g = self.coast_qn - self.coast_q0n
+        out = []
+        for axis in (0, 1):
+            sel = op.axis == axis
+            w = op.width[sel]
+            num = np.zeros(g.n)
+            den = np.zeros(g.n)
+            for side in (op.i[sel], op.j[sel]):
+                num += np.bincount(side, weights=w * grad[sel], minlength=g.n)
+                den += np.bincount(side, weights=w, minlength=g.n)
+            nrm = g.coast.normal[:, axis]
+            cl = g.coast.length * np.abs(nrm)
+            num += np.bincount(g.coast.comp, weights=cl * coast_g * np.sign(nrm), minlength=g.n)
+            den += np.bincount(g.coast.comp, weights=cl, minlength=g.n)
+            out.append(np.where(den > 0, num / np.where(den > 0, den, 1.0), 0.0))
+        return out[0], out[1]
+
     def checks(self) -> dict[str, Any]:
         """C-1 numbers and the size of the correction."""
         corr = self.opening_qn - self.opening_q0n

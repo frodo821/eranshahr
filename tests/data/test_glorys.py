@@ -172,7 +172,11 @@ def test_source_contract_and_licence(tmp_path: Path) -> None:
     src = get_source("glorys12")
     assert isinstance(src, Glorys12Climatology)
     assert src.version == "202311"
-    assert GLORYS_LICENCE.redistribution is Redistribution.RESTRICTED
+    assert GLORYS_LICENCE.redistribution is Redistribution.ATTRIBUTION
+    assert (
+        "Generated using E.U. Copernicus Marine Service Information" in GLORYS_LICENCE.attribution
+    )
+    assert "Lellouche" in GLORYS_LICENCE.citation
     assert "10.48670/moi-00021" in GLORYS_LICENCE.citation
     paths = DataPaths.under(tmp_path)
     with pytest.raises(ManualDownloadRequired) as info:
@@ -224,3 +228,27 @@ def test_real_bab_el_mandeb_subset() -> None:
     assert into_red_sea[cur.index(12)] > 0.2
     assert into_red_sea[cur.index(7)] < -0.2
     assert into_red_sea[cur.index(8)] < -0.2
+
+
+@pytest.mark.data
+def test_real_strait_connectivity_by_sea_level() -> None:
+    """ETOPO 2022 15": the Red Sea stays connected to the Gulf of Aden down to -120 m
+    on the original grid, while 15' block means of the same terrain close it."""
+    from eranshahr.data.sources import Etopo2022
+    from eranshahr.data.sources.base import load_raster
+    from eranshahr.ocean.domain import Surface, block_mean_sea, sea_domain
+
+    paths = DataPaths.default()
+    wide = (32.0, 8.0, 52.0, 30.0)
+    files = Etopo2022().required_files(paths, bbox=wide)
+    if not all(p.is_file() for p in files):
+        pytest.skip("ETOPO 15s tiles for 32-52 E, 8-30 N missing")
+    r = load_raster(Etopo2022().extract(paths, "elevation", wide))
+    z = np.asarray(r.values, dtype=np.float64).reshape(r.grid.ny, r.grid.nx)
+    seed, red = (50.0, 13.0), (38.0, 20.0)
+    rj, ri = int((red[1] - 8.0) / r.grid.dlat), int((red[0] - 32.0) / r.grid.dlon)
+    for level in (0.0, -120.0):
+        assert sea_domain(r.grid, z, level, seed).surface[rj, ri] == Surface.SEA
+    assert sea_domain(r.grid, z, -150.0, seed).surface[rj, ri] == Surface.LAKE
+    coarse = block_mean_sea(r.grid, z, -120.0, seed, 60)
+    assert coarse.surface[rj // 60, ri // 60] != Surface.SEA

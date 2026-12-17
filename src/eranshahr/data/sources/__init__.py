@@ -11,7 +11,7 @@ name                  source
 ``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region;
                       any of the 9 regions)
 ``glorys12``          :class:`~.glorys.Glorys12Climatology` (GLORYS12V1 monthly climatology of
-                      currents, Copernicus Marine; CLI subsets, licence to be confirmed)
+                      currents, Copernicus Marine; CLI subsets; attribution)
 ``grwl``              :class:`~.grwl.Grwl` (GRWL v01.01 river widths)
 ``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land,
                       lakes)

@@ -29,11 +29,11 @@ the nearest to 15 m is 15.81 m), maps the time axis to calendar months by its va
 :class:`~eranshahr.ocean.reference.MonthlyCurrents` (NaN where missing).
 :func:`read_currents` reads a file directly (no cache).
 
-Licence: Copernicus Marine Service licence (free and open use with the credit
-"Generated using E.U. Copernicus Marine Service Information"); the exact terms of
-redistribution of derived data are **to be confirmed** (要確認: the licence page could not
-be read from here), so the class is ``restricted`` until then: nothing derived is
-committed or shared.
+Licence: the Copernicus Marine Licence Agreement, no restriction other than the credit
+(class ``attribution``; confirmed by the project owner on 2026-12-18): the credit line
+:data:`GLORYS_CREDIT` (``GLORYS_CREDIT_MODIFIED`` for derived fields), the product DOI
+and the scientific reference (Lellouche et al. 2021), all in :data:`GLORYS_LICENCE`. The
+data still stay out of git (repository rule).
 """
 
 from __future__ import annotations
@@ -61,6 +61,8 @@ from eranshahr.ocean.reference import MonthlyCurrents
 __all__ = [
     "DEFAULT_DEPTH",
     "GLORYS_CLIMATOLOGY_PERIOD",
+    "GLORYS_CREDIT",
+    "GLORYS_CREDIT_MODIFIED",
     "GLORYS_DATASET_ID",
     "GLORYS_DOI_URL",
     "GLORYS_LICENCE",
@@ -82,23 +84,35 @@ spans 1993-01-01 .. 2016-01-31, December 1993-12-01 .. 2016-12-31)."""
 DEFAULT_DEPTH: Final = 15.0
 """Target depth (m) of the default level: the drogue centre of the drifter climatologies."""
 
+GLORYS_CREDIT: Final = "Generated using E.U. Copernicus Marine Service Information"
+"""Credit line of the Copernicus Marine Licence Agreement for products used as they are."""
+GLORYS_CREDIT_MODIFIED: Final = "Contains modified Copernicus Marine Service information"
+"""Credit line for derived fields (e.g. the coast-corrected flows of :mod:`eranshahr.ocean`)."""
+
 GLORYS_LICENCE: Final = Licence(
     spdx="LicenseRef-Copernicus-Marine",
-    attribution="Generated using E.U. Copernicus Marine Service Information; "
-    "https://doi.org/10.48670/moi-00021",
+    attribution=(
+        f"{GLORYS_CREDIT}; https://doi.org/10.48670/moi-00021 (derived fields: "
+        f"{GLORYS_CREDIT_MODIFIED})"
+    ),
     citation=(
-        "Global Ocean Physics Reanalysis (GLOBAL_MULTIYEAR_PHY_001_030), dataset "
-        "cmems_mod_glo_phy_my_0.083deg-climatology_P1M-m, version 202311. E.U. Copernicus "
-        "Marine Service Information (CMEMS), Marine Data Store, doi:10.48670/moi-00021. "
+        "E.U. Copernicus Marine Service Information (CMEMS): Global Ocean Physics "
+        "Reanalysis, GLOBAL_MULTIYEAR_PHY_001_030, dataset "
+        "cmems_mod_glo_phy_my_0.083deg-climatology_P1M-m, version 202311. Marine Data "
+        "Store, doi:10.48670/moi-00021. "
         "Lellouche, J.-M., et al. (2021): The Copernicus Global 1/12° Oceanic and Sea Ice "
         "GLORYS12 Reanalysis. Front. Earth Sci. 9:698876, doi:10.3389/feart.2021.698876"
     ),
-    redistribution=Redistribution.RESTRICTED,
+    redistribution=Redistribution.ATTRIBUTION,
     url="https://marine.copernicus.eu/user-corner/service-commitments-and-licence",
     notes=(
-        "Copernicus Marine Service licence: free and open use with the credit above. "
-        "Redistribution terms for derived data not yet confirmed (the licence page is "
-        "behind a script wall): treated as restricted, local use only, until checked."
+        "Copernicus Marine Licence Agreement: no restriction other than the credit "
+        "(confirmed by the project owner, 2026-12-18). Three elements: the credit line, "
+        "the product DOI and the scientific reference (Lellouche et al. 2021). The file "
+        "metadata gives the credit as 'E.U. Copernicus Marine Service Information "
+        "(CMEMS)'; the exact 'Generated using' / 'Contains modified' wording is from the "
+        "licence agreement as recalled, not read here. Raw and derived data stay out of git "
+        "(repository rule)."
     ),
 )
 
@@ -136,9 +150,18 @@ GLORYS_SUBSETS: Final = {
         1756352,
         "fbe82b189aa033f551b45eef2a4b369ba1d1d739ae13b1593b6d806fea078969",
     ),
+    "bab-el-mandeb-wide": GlorysSubset(
+        "bab-el-mandeb-wide",
+        (39.5, 9.5, 48.5, 18.5),
+        (15.0, 16.0),
+        "glorys12-clim_202311_uo-vo_39.5-48.5E_9.5-18.5N_15.8m.nc",
+        597928,
+        "ef4bc99e588dcb2e02c700d089afaad1ed92492081d5fec691d23d0302c99382",
+    ),
 }
-"""Known subsets (downloaded 2026-12-18 with copernicusmarine 2.3.0: 49 x 49 cells,
-15 levels 0.49 .. 29.44 m, 12 months)."""
+"""Known subsets (downloaded 2026-12-18 with copernicusmarine 2.3.0, 12 months each):
+``bab-el-mandeb`` 49 x 49 cells, 15 levels 0.49 .. 29.44 m; ``bab-el-mandeb-wide``
+109 x 109 cells, the 15.81 m level only."""
 
 
 _TIME_UNITS = re.compile(
