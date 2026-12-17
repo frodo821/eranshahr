@@ -186,3 +186,24 @@ def test_world_modelled_plague_on_the_timeline() -> None:
     assert g5 == old
     with pytest.raises(ValueError, match="plague"):
         WorldModelled(inp, plague="nowhere")
+
+
+def test_world_inputs_respect_explicit_paths(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """The default inputs, then another data root in the same process: not the cached
+    inputs (docs/p6-borders.md §13.26 4; the review's reproduction)."""
+    from scenarios import world
+
+    monkeypatch.setattr(world, "_INPUTS", {})
+    original = world.world_inputs()
+    from eranshahr.data import DataPaths
+
+    custom = DataPaths.under(tmp_path / "other")
+
+    def missing(config, paths, **kw):  # type: ignore[no-untyped-def]
+        assert paths == custom
+        raise FileNotFoundError(str(paths.raw))
+
+    monkeypatch.setattr(world, "build_world_area", missing)
+    assert original is world.world_inputs()
+    with pytest.raises(FileNotFoundError, match="other/raw"):
+        world.world_inputs(paths=custom)

@@ -38,6 +38,25 @@ written from the start when the border state is not one unit per polity (P6 runs
 from the first occupation on (so a run whose units are the P4 faces stays identical to
 P4). Without occupied units nothing changes.
 
+**Herder mobilisation** (``herder_mobilization`` ``μ_h``, off by default; G6 fix 2,
+``docs/g6-expansion-diagnosis.md`` §14): a herding people's soldiers are its men who can
+ride and shoot, mounted on their own horses and fed by their own herds (Shiji 110: "every
+man strong enough to draw a bow is an armoured horseman"; "they eat the meat of their
+herds and drink their milk"): they cost the state no grain. The herders ``H_p`` are the
+herding labour (the livelihoods ``herders``, ``pastoral`` and ``transhumant``: whole households) of
+the nodes where herding is at least ``herder_threshold`` of the farm labour (a herding
+community, not the villagers of a farming node who keep some livestock; Khazanov's
+predominance of pastoralism)::
+
+    soldiers_p = min(grain_p / soldier_cost, mobilization * (population_p - H_p))
+                 + μ_h * H_p
+    military_grain_p = soldier_cost * (the first term)
+
+The table gets the columns ``herders`` and ``herder_soldiers``, and the system writes
+``military_grain`` (by polity) for the border model's fiscal weariness (the pay is no longer
+``soldier_cost`` times the soldiers). Without the livelihoods in the state ``H_p`` = 0.
+Off (``None``): the formula above with ``H_p`` = 0, nothing written.
+
 **``grain_exported`` under ``state_grain = "elite"``** (the global runs, ``docs/global.md``
 §4.4, G5 decision 2026-12-17): nothing leaves the mesh there; the column is the polity's
 surplus not spent on soldiers or lost to occupation, and production feeds that grain to
@@ -81,6 +100,8 @@ from eranshahr.state.borders import UNOWNED, frontier_edges
 from eranshahr.state.polity import War, frontier_distance
 from eranshahr.systems.common import (
     FOOD,
+    LIVELIHOODS,
+    MILITARY_GRAIN,
     MILITARY_STRENGTH,
     MODEL_WARS,
     POLITIES,
@@ -111,6 +132,39 @@ class PolityParams:
     """``e_occ`` (P6d): the share of an occupied unit's surplus its occupier collects
     (``docs/p6-borders.md`` §6.4; an assumption: the occupier holds the towns and roads,
     not the whole countryside). Only units whose controller is not their owner."""
+    herder_mobilization: Param | None = None
+    """``μ_h`` (G6 fix 2): the share of the herding persons that are soldiers fed by their
+    herds, not by the state's grain (module docstring). ``None``: off (every soldier is paid
+    in grain, the P4-G6 fix 1 rule). The global model mode's 0.1 (【仮置】: the order of the
+    one steppe muster with a credible count, Chinggis Khan's 95 thousands of 1206 out of a
+    people of 0.7-1 million, 要確認; the Shiji's "every man who can draw a bow" is the upper
+    bound, about a quarter; ``docs/g6-expansion-diagnosis.md`` §14.1)."""
+    herders: tuple[str, ...] = ("pastoral", "transhumant")
+    """The herding livelihoods (``herder_mobilization``)."""
+    herder_threshold: float = 0.5
+    """The share of a node's farm labour in the herding livelihoods from which its herders
+    count as a herding community (``herder_mobilization``; 0.5: herding predominates,
+    Khazanov 1984's criterion of pastoral nomadism, the cut itself 【仮置】). 0: every herder."""
+
+    herding_record: float | None = None
+    """Diagnostic (G-6, ``docs/evaluation-criteria.md`` §3): the ``polity`` table gets the
+    column ``herding`` every year (the herding labour of the nodes where it is at least
+    ``herding_record_share`` of the farm labour, capped at the population: the criteria's
+    herders, the same whatever ``herder_mobilization``), and in this year the table
+    ``herding_nodes`` (per node with herding labour: ``herding`` and ``farm`` labour). The
+    livelihoods are those the system reads (lagged). ``None``: off, nothing recorded; the
+    run is the same either way."""
+    herding_record_share: float = 0.5
+    """The criteria's herding node (``herding_record``): herding labour at least this share
+    of the farm labour (``docs/evaluation-criteria.md`` G-6)."""
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.herder_threshold <= 1.0:
+            raise ValueError(f"herder_threshold must be in [0, 1], got {self.herder_threshold}")
+        if not 0.0 <= self.herding_record_share <= 1.0:
+            raise ValueError(
+                f"herding_record_share must be in [0, 1], got {self.herding_record_share}"
+            )
 
 
 @dataclass(frozen=True)
@@ -128,7 +182,9 @@ class WarParams:
 class PolitySystem(System):
     """Taxes, armies and war pressure (see the module docstring)."""
 
-    tables = MappingProxyType({"polity": TableSpec(("t", "polity"))})
+    tables = MappingProxyType(
+        {"polity": TableSpec(("t", "polity")), "herding_nodes": TableSpec(("t", "node"))}
+    )
 
     def __init__(self, params: PolityParams | None = None, *, name: str = "polity"):
         self.params = params or PolityParams()
@@ -136,6 +192,11 @@ class PolitySystem(System):
         self.inputs = (POPULATION, FOOD, SURPLUS)
         self.optional = (TRADE_INCOME, WAR_PRESSURE, POLITY_STATE)
         self.outputs = (MILITARY_STRENGTH,)
+        if self.params.herder_mobilization is not None:
+            self.optional = (*self.optional, LIVELIHOODS)
+            self.outputs = (*self.outputs, MILITARY_GRAIN)
+        elif self.params.herding_record is not None:
+            self.optional = (*self.optional, LIVELIHOODS)
         self.after = ("war",)
         self.step = 1.0
         self._loss_column = False
@@ -209,6 +270,30 @@ class PolitySystem(System):
 
         return totals
 
+    def _herding(self, ctx: SystemContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Each node's herding labour (the ``herders`` livelihoods) and farm labour
+        (persons); zeros without the livelihoods."""
+        if LIVELIHOODS not in ctx.state:
+            z = np.zeros(ctx.mesh.n_nodes)
+            return z, z
+        lv = ctx.state[LIVELIHOODS]
+        rows = [lv.names.index(n) for n in self.params.herders if n in lv.names]
+        labour = np.asarray(lv.labour, dtype=np.float64)
+        farm = labour.sum(axis=0)
+        if not rows:
+            return np.zeros(labour.shape[1]), farm
+        return labour[rows].sum(axis=0), farm
+
+    def _herders(self, ctx: SystemContext, threshold: float | None = None) -> NDArray[np.float64]:
+        """The herders of each node (``herder_mobilization``): the herding labour of the
+        nodes where it is at least ``threshold`` (default ``herder_threshold``) of the farm
+        labour, persons."""
+        herd, farm = self._herding(ctx)
+        cut = self.params.herder_threshold if threshold is None else threshold
+        share = np.divide(herd, farm, out=np.zeros_like(herd), where=farm > 0)
+        out: NDArray[np.float64] = np.where((herd > 0) & (share >= cut), herd, 0.0)
+        return out
+
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         m = membership(ctx, self.params.layer)
         if m is None:
@@ -255,16 +340,36 @@ class PolitySystem(System):
             self._loss_column = bool(occupied) or any(
                 len(state.units_of(p)) != 1 for p in state.active
             )
+        herders: Mapping[FeatureId, float] | None = None
+        mu_h = 0.0
+        if self.params.herder_mobilization is not None:
+            herders = m.totals(self._herders(ctx))
+            mu_h = param(self.params.herder_mobilization)
+        herding: Mapping[FeatureId, float] | None = None
+        rec = self.params.herding_record
+        if rec is not None:
+            herding = m.totals(self._herders(ctx, self.params.herding_record_share))
+            if abs(ctx.t - rec) < 1e-9:
+                herd, farm = self._herding(ctx)
+                for k in np.flatnonzero(herd > 0).tolist():
+                    ctx.record("herding_nodes", node=k, herding=herd[k], farm=farm[k])
         strength: dict[FeatureId, float] = {}
+        pay: dict[FeatureId, float] = {}
         for f in m.ids:
             grain = m.property(f, "tax_rate") * taxable[f]
             dues = m.property(f, "trade_tax_rate") * trade[f]
             cost = m.property(f, "soldier_cost")
+            h = 0.0 if herders is None else min(float(herders[f]), float(pop[f]))
             soldiers = min(
                 grain / cost if cost > 0 else 0.0,
-                m.property(f, "mobilization") * pop[f],
+                m.property(f, "mobilization") * (pop[f] - h),  # pop - 0.0 is pop exactly
             )
             military_grain = soldiers * cost
+            pay[f] = military_grain
+            herder_soldiers = 0.0
+            if herders is not None:  # fed by their herds: no grain (module docstring)
+                herder_soldiers = mu_h * h
+                soldiers += herder_soldiers
             strength[f] = m.property(f, "military_quality") * soldiers
             ctx.record(
                 "polity",
@@ -282,8 +387,13 @@ class PolitySystem(System):
                 at_war=at_war[f],
                 **({} if external is None else {"external_strength": external[f]}),
                 **({"grain_occupation_loss": loss[f]} if self._loss_column else {}),
+                **({} if herders is None else {"herders": h, "herder_soldiers": herder_soldiers}),
+                **({} if herding is None else {"herding": min(float(herding[f]), float(pop[f]))}),
             )
-        return {MILITARY_STRENGTH: MappingProxyType(strength)}
+        out: dict[str, Any] = {MILITARY_STRENGTH: MappingProxyType(strength)}
+        if herders is not None:
+            out[MILITARY_GRAIN] = MappingProxyType(pay)
+        return out
 
 
 class WarSystem(System):

@@ -8,6 +8,7 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
     uv run python scripts/g6_run.py --timing        # one member each, historical and model
     uv run python scripts/g6_run.py --analyse-only
     uv run python scripts/g6_run.py --variant a --out data/cache/runs/g6-dist-a --fig g6da
+    uv run python scripts/g6_run.py --variant ab+herd --out data/cache/runs/g6-herd --fig g6h
 
 1. **Timing** (``--timing``): in one process, seed 0 of ``WorldHistorical`` (G5), of
    ``WorldModelled`` without the distance fixes (``g6-r4``'s model) and with them (G6),
@@ -22,7 +23,7 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
 4. Figures ``data/cache/figures/<fig>_*.png`` (and ``<fig>_polities.mp4``; ``--fig``, default
    ``g6``: the first runs' figures; ``g6r4`` for ``runs/g6-r4``).
 
-Writes ``summary.json`` to ``--out``.
+Writes ``summary.json`` to ``--out`` (``--analyse-only --summary-out PATH``: to PATH instead).
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (ROOT, ROOT / "scripts"):  # the `scenarios` package and the sibling scripts
@@ -52,6 +53,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 
+import criteria as cr  # noqa: E402
 from eranshahr.analysis import Ensemble, run_ensemble  # noqa: E402
 from eranshahr.data import DataPaths  # noqa: E402
 from eranshahr.data.landmask import land_fraction_raster  # noqa: E402
@@ -67,6 +69,7 @@ from scenarios.world import WorldMembers, world_inputs  # noqa: E402
 from scenarios.world_borders import WorldHistorical, _land, world_history  # noqa: E402
 from scenarios.world_model import (  # noqa: E402
     BRANCH,
+    WORLD_HERDER_PARAMS,
     WORLD_ONSET_PARAMS,
     WorldModelled,
     world_model_params,
@@ -82,42 +85,71 @@ NEAR_EAST = (25.0, 65.0, 20.0, 45.0)
 Anatolia and Egypt's edge): a war is in the Near East if both sides' land then lies
 mostly inside."""
 WINDOWS = ((1, 50), (50, 100), (100, 150), (150, 200))
-ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "open")
+ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "stopped", "open")
 END_COLOURS = {
     "information": "#2980b9", "costs": "#27ae60", "collapse": "#c0392b", "weariness": "#8e44ad",
-    "cap": "#7f8c8d", "merged": "#f39c12", "open": "#d5d8dc",
+    "cap": "#7f8c8d", "merged": "#f39c12", "stopped": "#2c3e50", "open": "#d5d8dc",
 }  # fmt: skip
 P = BorderModelParams(**WORLD_ONSET_PARAMS)
 CAP_YEARS = float(P.onset_max_years)  # type: ignore[arg-type]
 FIG = "g6"
+FIGURES = True
+MOBILIZATION = 0.01  # PolityParams.mobilization (every scenario here)
+SOLDIER_COST = 1500.0  # PolityParams.soldier_cost, kg of grain a year
 
 
-class WorldModelledFront(WorldModelled):
+class WorldModelledDistance(WorldModelled):
+    """G6 fix 1 (a)+(b), no herder mobilisation: the model of ``runs/g6-dist-ab``."""
+
+    herder_params: ClassVar[Mapping[str, Any]] = {}
+
+
+class WorldModelledFront(WorldModelledDistance):
     """G6 fix 1(a) alone: the peace's balance at the front (``runs/g6-dist-a``)."""
 
     model_params = world_model_params(supply_integration=False)
 
 
-class WorldModelledSupply(WorldModelled):
+class WorldModelledSupply(WorldModelledDistance):
     """G6 fix 1(b) alone: supply bases that grow with the years held (``runs/g6-dist-b``)."""
 
     model_params = world_model_params(front_balance=False)
 
 
-class WorldModelledNoDistance(WorldModelled):
+class WorldModelledNoDistance(WorldModelledDistance):
     """Neither distance fix: the model of ``runs/g6-r4``."""
 
     model_params = world_model_params(False, False)
 
 
+class WorldModelledHerdFed(WorldModelled):
+    """G6 fix 2, the logistics alone (``runs/g6-feed``): the herders' soldiers are fed by
+    their herds (no grain) but mobilised at the settled share (``mobilization`` 0.01)."""
+
+    herder_params: ClassVar[Mapping[str, Any]] = {
+        **WORLD_HERDER_PARAMS,
+        "herder_mobilization": 0.01,
+    }
+
+
+class WorldModelledAllHerders(WorldModelled):
+    """G6 fix 2 with every herder counted (``herder_threshold`` 0; owner decision, §14.8)."""
+
+    herder_params: ClassVar[Mapping[str, Any]] = {**WORLD_HERDER_PARAMS, "herder_threshold": 0.0}
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
-    "ab": WorldModelled,
+    "ab": WorldModelledDistance,
     "a": WorldModelledFront,
     "b": WorldModelledSupply,
     "none": WorldModelledNoDistance,
+    "ab+herd": WorldModelled,
+    "ab+feed": WorldModelledHerdFed,
+    "ab+herd0": WorldModelledAllHerders,
 }
-"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11);
-``ab`` is :class:`WorldModelled`'s default."""
+"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11)
+and herder mobilisation (G6 fix 2, §14); ``ab+herd`` is :class:`WorldModelled`'s
+default, ``ab`` the model of ``runs/g6-dist-ab``."""
 
 
 def say_factory(t0: float) -> Callable[[str], None]:
@@ -249,10 +281,12 @@ class Spell:
     name: str
     sides: frozenset[str]
     start: float
-    end: float  # T1 + 1 if open
+    end: float  # T1 + 1 if open; the stop if a side ended first (how "stopped")
     kind: str  # onset, renewal, civil
     how: str
     initiator: str = ""
+    parent: str = ""  # civil wars: the polity the rebels seceded from (also a rebel or not)
+    stop: str = ""  # stopped wars: the side gone and why (the war_stopped event)
 
 
 @dataclass
@@ -269,6 +303,7 @@ class Member:
     capitals: int
     events: Counter[str] = field(default_factory=Counter)
     cessions: list[tuple[float, str, str, str, str]] = field(default_factory=list)
+    events_list: list[Any] = field(default_factory=list)
 
 
 def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Member:
@@ -282,29 +317,48 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
         owner[i, j] = codes.setdefault(o, len(codes))
         controller[i, j] = codes.setdefault(c, len(codes))
     treaties: dict[str, Any] = {}
+    stopped: dict[str, Any] = {}
     merged: set[str] = set()
     init: dict[str, str] = {}
     for ev in evs:
         s = str(ev.summary)
         if ev.kind == "treaty":
             treaties[s.split("peace ending ", 1)[1].split(": ", 1)[0]] = ev
+        elif ev.kind == "war_stopped":
+            stopped.setdefault(s.split(" stops: ", 1)[0], ev)
         elif ev.kind == "war_merged":
             merged.add(s.split(" goes on as ", 1)[0])
         elif ev.kind == "war" and ev.system == "borders" and "(onset" in s:
             nm, rest = s.split(": ", 1)
             init[nm] = rest.split(" against ", 1)[0]
+
+    def ending(nm: str, open_end: float) -> tuple[float, str, str]:
+        """A war's end, how it ended and, if stopped, why: a war a side's end stopped
+        ends there (runs before docs/p6-borders.md §13.26 1 still record a peace at the
+        nominal end after the stop: it is not counted)."""
+        tr, st = treaties.get(nm), stopped.get(nm)
+        if st is not None and (tr is None or float(st.t) < float(tr.t)):
+            why = next((str(c.detail) for c in st.causes if str(c.name).endswith(" gone")), "")
+            return float(st.t), "stopped", why
+        if tr is not None:
+            return float(tr.t), {"end": "cap"}.get(driver(tr), driver(tr)), ""
+        return open_end, "open", ""
+
     spells: list[Spell] = []
     for nm, sides, a, e, is_onset in wars(evs):
-        tr = treaties.get(nm)
-        how = (
-            {"end": "cap"}.get(driver(tr), driver(tr))
-            if tr is not None
-            else ("merged" if nm in merged else "open")
-        )
-        end = float(tr.t) if tr is not None else (e if nm in merged else T1 + 1.0)
+        end, how, why = ending(nm, T1 + 1.0)
+        if how == "open" and nm in merged:
+            end, how = e, "merged"
         spells.append(
             Spell(
-                nm, sides, float(a), end, "onset" if is_onset else "renewal", how, init.get(nm, "")
+                nm,
+                sides,
+                float(a),
+                end,
+                "onset" if is_onset else "renewal",
+                how,
+                init.get(nm, ""),
+                stop=why,
             )
         )
     secessions = joins = crises = capitals = 0
@@ -312,12 +366,13 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
         s = str(ev.summary)
         if ev.kind == "secession" and " secede as " in s:
             secessions += 1
-            parent = str(ev.region).split("|")[0]
+            # the parent from the summary ("n units of <parent> secede as <rebels> ..."):
+            # the event's region is the rebels only
+            parent = s.split(" units of ", 1)[1].split(" secede as ", 1)[0]
             rb = s.split(" secede as ", 1)[1].split(" ", 1)[0]
-            tr = treaties.get(f"civil war {rb}")
-            how = {"end": "cap"}.get(driver(tr), driver(tr)) if tr is not None else "open"
-            spells.append(Spell(f"civil war {rb}", frozenset((parent, rb)), float(ev.t),
-                                float(tr.t) if tr is not None else T1 + 1.0, "civil", how))  # fmt: skip
+            end, how, why = ending(f"civil war {rb}", T1 + 1.0)
+            spells.append(Spell(f"civil war {rb}", frozenset((parent, rb)), float(ev.t), end,
+                                "civil", how, parent=parent, stop=why))  # fmt: skip
         elif ev.kind == "secession":
             joins += 1
         elif ev.kind == "succession_crisis":
@@ -326,11 +381,10 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
             capitals += 1
     onset = {k: np.asarray(v) for k, v in ens.table(seed, "war_onset").to_pydict().items()}
     rows: dict[tuple[float, str], dict[str, Any]] = {}
-    for r in (
-        ens.table(seed, "polity")
-        .select(["t", "polity", "population", "soldiers", "military_strength", "at_war"])
-        .to_pylist()
-    ):
+    pt = ens.table(seed, "polity")
+    cols = ["t", "polity", "population", "soldiers", "military_strength", "at_war", "tax"]
+    cols += [c for c in ("herders", "herder_soldiers") if c in pt.column_names]
+    for r in pt.select(cols).to_pylist():
         rows[(float(r["t"]), str(r["polity"]))] = r
     cess = ens.table(seed, "cessions")
     cl: list[tuple[float, str, str, str, str]] = []
@@ -340,10 +394,28 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
             zip(c["t"], c["war"], c["unit"], c["owner_before"], c["owner_after"], strict=True)
         )
     return Member(seed, owner, controller, spells, onset, rows, crises, secessions, joins, capitals,
-                  Counter(ev.kind for ev in evs), cl)  # fmt: skip
+                  Counter(ev.kind for ev in evs), cl, evs)  # fmt: skip
 
 
 # ----------------------------------------------------------------------------- statistics
+
+
+def by_pair(ws: Sequence[Spell]) -> dict[frozenset[str], list[Spell]]:
+    """A member's wars per pair, each pair's in the order of their starts."""
+    by: dict[frozenset[str], list[Spell]] = defaultdict(list)
+    for w in sorted(ws, key=lambda w: w.start):
+        by[w.sides].append(w)
+    return by
+
+
+def peace_spells(ws: Sequence[Spell]) -> list[float]:
+    """The peace spells of a member: per pair, from one war's end to the pair's next."""
+    return [
+        y.start - x.end
+        for pw in by_pair(ws).values()
+        for x, y in itertools.pairwise(pw)
+        if x.how != "open"
+    ]
 
 
 def polity_counts(
@@ -504,6 +576,23 @@ def onset_terms(
     }  # fmt: skip
 
 
+def cap_binding(rows: Mapping[tuple[float, str], Mapping[str, Any]]) -> tuple[float, float]:
+    """The share of a member's polity-years (from the branch, people > 0) whose settled
+    soldiers reach the settled cap, ``soldiers - herder_soldiers >= mobilization ·
+    (population - herders)`` (the current model; without the herder columns: all
+    soldiers and people), and the share whose grain soldiers would reach the cap of the
+    rule before herder mobilisation, ``tax / soldier_cost >= mobilization · population``
+    (review 2026-12-18, 4)."""
+    now, old = [], []
+    for (t, _), r in rows.items():
+        if t < BRANCH or r["population"] <= 0:
+            continue
+        h, hs = r.get("herders") or 0.0, r.get("herder_soldiers") or 0.0
+        now.append(r["soldiers"] - hs >= MOBILIZATION * (r["population"] - h) * (1 - 1e-6))
+        old.append(r["tax"] / SOLDIER_COST >= MOBILIZATION * r["population"] * (1 - 1e-6))
+    return (float(np.mean(now)), float(np.mean(old))) if now else (math.nan, math.nan)
+
+
 # ----------------------------------------------------------------------------- analysis
 
 
@@ -578,13 +667,8 @@ def analyse(
     peace: list[float] = []
     pair_wars: list[int] = []
     for ws in inter:
-        by: dict[frozenset[str], list[Spell]] = defaultdict(list)
-        for w in ws:
-            by[w.sides].append(w)
-        for pw in by.values():
-            pw.sort(key=lambda w: w.start)
-            pair_wars.append(len(pw))
-            peace += [y.start - x.end for x, y in itertools.pairwise(pw) if x.how != "open"]
+        peace += peace_spells(ws)
+        pair_wars += [len(pw) for pw in by_pair(ws).values()]
     term = Counter(w.how for ws in inter for w in ws)
     nt = sum(term.values())
     by_dur: dict[str, Counter[str]] = defaultdict(Counter)
@@ -676,7 +760,8 @@ def analyse(
         "model_100_200": spread([turnover(m.owner, geo.land, none, 100, 200)["net"] for m in members]),
         "model_ever_1_101": spread([turnover(m.owner, geo.land, none, 1, 101)["ever"] for m in members]),
         "model_ever_100_200": spread([turnover(m.owner, geo.land, none, 100, 200)["ever"] for m in members]),
-        "timeline_0_100": turnover(tlm, geo.land, none, 0, 100), "timeline_100_200": turnover(tlm, geo.land, none, 100, 200),
+        "timeline_1_101": turnover(tlm, geo.land, none, 1, 101), "timeline_100_200": turnover(tlm, geo.land, none, 100, 200),
+        "timeline_0_100": turnover(tlm, geo.land, none, 0, 100),  # the pair reported before 2026-12-18
         "cessions_per_member": spread([len(m.cessions) for m in members]),
     }  # fmt: skip
     pops = [
@@ -684,14 +769,12 @@ def analyse(
         for m in members
     ]
     pops_all = [x for v in pops for x in v]
-    capped = []
-    for m in members:
-        prow = [r for (t, _), r in m.polity_rows.items() if t >= BRANCH and r["population"] > 0]
-        capped.append(np.mean([r["soldiers"] >= 0.01 * r["population"] * (1 - 1e-6) for r in prow]))
+    capped = [cap_binding(m.polity_rows) for m in members]
     summary["population"] = {
         "per_polity_200_quantiles": q(pops_all), "max_200": spread([max(v) for v in pops if v]),
         "over_10M_200": spread([sum(x > 1e7 for x in v) for v in pops]),
-        "mobilisation_cap_binding_share": spread(capped),
+        "mobilisation_cap_binding_share": spread([c[0] for c in capped]),
+        "mobilisation_cap_binding_share_old_rule": spread([c[1] for c in capped]),
     }  # fmt: skip
 
     # -- checks: flicker, the date line, the poles, water -----------------------------------
@@ -717,7 +800,31 @@ def analyse(
                 sea_wars.append(
                     (m.seed, w.name, sorted({frozenset(x) for x in touch}, key=str)[:3])
                 )
+    # Z-2 (docs/evaluation-criteria.md): both camps' land contact the year before each onset
+    # and renewal (the check above sees only the wars whose sides touch at the start)
+    col = {u: k for k, u in enumerate(geo.ids)}
+    pairs_ = sorted(
+        {(min(col[a], col[b]), max(col[a], col[b])) for a, bs in geo.adj.items() for b in bs}
+    )
+    ia = np.array([x for x, _ in pairs_], dtype=np.intp)
+    ib = np.array([y for _, y in pairs_], dtype=np.intp)
+    sea = np.array([frozenset((geo.ids[x], geo.ids[y])) in geo.sea_pairs for x, y in pairs_])
+    rel = [(str(r.a), str(r.b), float(r.start), float(r.end) if r.end is not None else math.inf)
+           for r in hist.relations if r.kind == "client"]  # fmt: skip
+    audit: list[tuple[int, cr.WarStart, str]] = []
+    for m in members:
+        for st in cr.war_starts(m.events_list, lambda ev, k: getattr(ev, k)):
+            if st.t < BRANCH:
+                continue
+            heads = cr.heads_at(codes, rel, st.t)
+            camp_a = {codes[p] for p in cr.camp(st.a, heads) if p in codes}
+            camp_b = {codes[p] for p in cr.camp(st.b, heads) if p in codes}
+            row = m.controller[int(st.t - T0) - 1]
+            audit.append((m.seed, st, cr.contact(row, camp_a, camp_b, ia, ib, sea)))
+    contact = cr.audit_summary(audit, [m.seed for m in members])
     summary["checks"] = {
+        "war_contact_audit": {k: v for k, v in contact.items() if k != "judgment"}
+        | {"members_with_wars_without_land_contact": contact["judgment"]["members_with"]},
         "flicker_reverted_share": spread([f["share"] for f in fl]), "flicker_changes": spread([f["changes"] for f in fl]),
         "units_changing_owner_6_or_more": spread([f["units_changing_6_or_more"] for f in fl]),
         "dateline_units": [geo.ids[k] for k in dl], "dateline_units_ever_owned": sum(ever_owned(int(k)) for k in dl),
@@ -780,18 +887,13 @@ def analyse(
     summary["members"]["icc_war_length"] = icc(
         [[w.end - w.start for w in ws if w.how != "open"] for ws in inter]
     )
-    summary["members"]["icc_peace_length"] = icc(
-        [
-            [
-                b.start - a.end
-                for a, b in itertools.pairwise(sorted(ws, key=lambda w: w.start))
-                if a.sides == b.sides
-            ]
-            for ws in inter
-        ]
-    )
-    # divergence: share of owned land whose owner differs between two members
-    w_land = geo.land / geo.land.sum()
+    # the peace spells of each member as in the peace-length distribution above: per pair,
+    # from one war's end to the pair's next war (not consecutive wars of the whole list)
+    summary["members"]["icc_peace_length"] = icc([peace_spells(ws) for ws in inter])
+    # divergence: of the land some polity owned at year 1 (the same map in every member),
+    # the share whose owner differs between two members (docs/global.md §6 G6)
+    held1 = members[0].owner[int(BRANCH - T0)] != none
+    w_land = np.where(held1, geo.land, 0.0) / geo.land[held1].sum()
     div = np.zeros(len(YEARS))
     pairs_ = list(itertools.combinations(range(len(members)), 2))
     for i, j in pairs_:
@@ -800,6 +902,7 @@ def analyse(
         str(int(y)): float(div[int(y)] / max(1, len(pairs_)))
         for y in (1, 10, 25, 50, 100, 150, 200)
     }
+    summary["members"]["owner_disagreement_of"] = "land owned at year 1"
 
     # -- the Near East against the regional ModelledOnset ----------------------------------------
     ne_spells: list[Spell] = []
@@ -822,7 +925,7 @@ def analyse(
         c
         for m, cs in zip(members, civil, strict=True)
         for c in cs
-        if in_box(side_centre(m, geo, codes, sorted(c.sides, key=rebel)[0], c.start), NEAR_EAST)
+        if in_box(side_centre(m, geo, codes, c.parent, c.start), NEAR_EAST)
     ]
     ne_terms = onset_terms(
         members,
@@ -878,6 +981,8 @@ def analyse(
     # -- figures ---------------------------------------------------------------------------------
     rep = int(np.argsort([c[0][-1] for c in counts])[len(counts) // 2])
     summary["representative_member"] = members[rep].seed
+    if not FIGURES:
+        return summary
     made = figures(figs, inputs, units, hist, geo, members, codes, codes_r, none, rep, counts, tl_count,
                    ar, tl_area, big, inter, civil, lengths, peace, by_dur, on, stn, reg, summary, say)  # fmt: skip
     summary["figures"] = made
@@ -1316,7 +1421,7 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
     inputs = world_inputs()
     world_history(inputs)
     out: dict[str, Any] = {"inputs_and_units_s": time.perf_counter() - t}
-    for cls in (WorldHistorical, WorldModelledNoDistance, WorldModelled) * 2:
+    for cls in (WorldHistorical, WorldModelledNoDistance, WorldModelledDistance, WorldModelled) * 2:
         sim = simulate(inputs, cls, seed=0)
         t = time.perf_counter()
         sim.run()
@@ -1332,6 +1437,8 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
     out["ratio_member"] = (mo + out["inputs_and_units_s"]) / (h + out["inputs_and_units_s"])
     nd = min(r["wall_s"] for r in out["WorldModelledNoDistance"])
     out["ratio_run_no_distance"] = nd / h
+    dist = min(r["wall_s"] for r in out["WorldModelledDistance"])
+    out["ratio_run_no_herders"] = dist / h
     return out
 
 
@@ -1343,8 +1450,15 @@ def main() -> int:
     ap.add_argument("--analyse-only", action="store_true")
     ap.add_argument("--timing", action="store_true", help="only the timing of one member each")
     ap.add_argument("--fig", default=FIG, help="prefix of the figures (keeps an earlier run's)")
-    ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab",
-                    help="the distance fixes: ab (default), a, b, none (the g6-r4 model)")  # fmt: skip
+    ap.add_argument(
+        "--summary-out",
+        type=Path,
+        default=None,
+        help="with --analyse-only: write the summary here (keeps the run's summary.json)",
+    )
+    ap.add_argument("--no-figures", action="store_true", help="the numbers only")  # fmt: skip
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab+herd",
+                    help="ab+herd (default: WorldModelled), ab+feed, ab+herd0; ab (g6-rev-ab), a, b, none (g6-rev-none)")  # fmt: skip
     args = ap.parse_args()
     globals()["FIG"] = args.fig
     paths = DataPaths.default()
@@ -1376,6 +1490,10 @@ def main() -> int:
         summary["ensemble"] = {"members": args.n, "workers": args.workers, "variant": args.variant,
                                "wall_seconds": time.perf_counter() - t, "member_seconds": secs}  # fmt: skip
         summary_path.write_text(json.dumps(summary, indent=1, default=str))
+    if args.summary_out is not None:
+        summary_path = args.summary_out
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+    globals()["FIGURES"] = not args.no_figures
     summary = analyse(out, figs, say, summary)
     summary_path.write_text(json.dumps(summary, indent=1, default=str))
     say(f"wrote {summary_path}")

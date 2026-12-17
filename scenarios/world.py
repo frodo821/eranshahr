@@ -86,6 +86,7 @@ __all__ = [
     "WorldBaseline",
     "WorldInputs",
     "WorldMembers",
+    "data_key",
     "simulate",
     "world_inputs",
 ]
@@ -106,6 +107,9 @@ class WorldInputs:
     """Cache keys of the inputs (the identity of an ensemble)."""
     ranges: str = "rules"
     """``"rules"`` (polygons and climate rules) or ``"boxes"`` (the first ranges)."""
+    paths: DataPaths | None = None
+    """The data directories the inputs were read from (the historical timeline is read
+    from the same)."""
 
 
 def summer_rain_layer(area: WorldArea) -> MeshFieldLayer:
@@ -164,7 +168,14 @@ def city_sites(area: WorldArea, paths: DataPaths) -> tuple[SiteLayer, str]:
     )
 
 
-_INPUTS: dict[tuple[str | None, WorldAreaConfig, WaterParams, str], WorldInputs] = {}
+_INPUTS: dict[tuple[str, str, WorldAreaConfig, WaterParams, str], WorldInputs] = {}
+
+
+def data_key(paths: DataPaths) -> tuple[str, str]:
+    """The resolved raw and cache directories (part of the per-process caches' keys)."""
+    return str(paths.raw.resolve()), str(paths.cache.resolve())
+
+
 RANGES: Final = ("rules", "boxes")
 
 
@@ -176,14 +187,15 @@ def world_inputs(
     data: str | None = None,
     ranges: str = "rules",
 ) -> WorldInputs:
-    """The study area and G4's inputs, built from the cache once per process."""
+    """The study area and G4's inputs, built from the cache once per process and data
+    directories (``paths``, else ``data``'s, else the default; resolved)."""
     water = water or WaterParams()
     if ranges not in RANGES:
         raise ValueError(f"ranges must be one of {RANGES}, got {ranges!r}")
-    key = (data, config, water, ranges)
+    paths = paths or (DataPaths.default() if data is None else DataPaths.under(data))
+    key = (*data_key(paths), config, water, ranges)
     if key in _INPUTS:
         return _INPUTS[key]
-    paths = paths or (DataPaths.default() if data is None else DataPaths.under(data))
     area = build_world_area(config, paths, missing="skip")
     products = build_global_products(paths, config.data_config(), missing="skip").products
     mesh = area.mesh
@@ -210,7 +222,7 @@ def world_inputs(
         "crops": [r.source for r in presence.ranges],
         "ranges": ranges,
     }
-    out = WorldInputs(area, tuple(extra), cities, keys, ranges)
+    out = WorldInputs(area, tuple(extra), cities, keys, ranges, paths)
     _INPUTS[key] = out
     return out
 
@@ -239,6 +251,12 @@ class WorldBaseline(Scenario):
 
     def __init__(self, inputs: WorldInputs | None = None) -> None:
         self.inputs = inputs
+
+    @classmethod
+    def input_keys(cls, inputs: WorldInputs) -> dict[str, Any]:
+        """The identity of the data the scenario reads besides ``inputs.keys`` (an
+        ensemble's ``inputs``; the historical modes add the timeline's)."""
+        return {}
 
     def layers(self, base: LayerSet, p: Params) -> LayerSet:
         layers = super().layers(base, p)
@@ -341,7 +359,8 @@ class WorldMembers:
         )
 
     def inputs(self) -> dict[str, Any]:
-        return dict(world_inputs(data=self.data, ranges=self.ranges).keys)
+        inputs = world_inputs(data=self.data, ranges=self.ranges)
+        return {**inputs.keys, **self.scenario.input_keys(inputs)}
 
     def describe(self) -> dict[str, Any]:
         cls = self.scenario

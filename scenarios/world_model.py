@@ -20,6 +20,9 @@ node-set units, 0-200 CE.
 - **distance** (:data:`WORLD_DISTANCE_PARAMS`, G6 fix 1): the peace's balance at the
   front and supply bases that grow with the years held (off in the regional scenarios;
   :func:`world_model_params` chooses each);
+- **herders** (:data:`WORLD_HERDER_PARAMS`, G6 fix 2): a herding people's soldiers are a
+  share of its herders, fed by their herds and not by the state's grain
+  (``PolityParams.herder_mobilization``; off in the regional scenarios and in G5);
 - **parameters** (:data:`WORLD_ONSET_PARAMS`): the regional ``ONSET_PARAMS``
   (``scenarios.sasanian_borders``) unchanged (``h_0`` = 0.01, weariness off, no fitting),
   except the two entries that are data of the Sasanian region: ``onset_history`` (the
@@ -86,6 +89,7 @@ __all__ = [
     "PLAGUE_MODES",
     "WORLD_CAPITALS",
     "WORLD_DISTANCE_PARAMS",
+    "WORLD_HERDER_PARAMS",
     "WORLD_ONSET_PARAMS",
     "WorldCapital",
     "WorldModelled",
@@ -386,6 +390,19 @@ scenarios keep the P6d.2 rules); each can be turned off alone
 (:func:`world_model_params`)."""
 
 
+WORLD_HERDER_PARAMS: Final[Mapping[str, Any]] = {
+    "herder_mobilization": 0.1,
+    "herder_threshold": 0.5,
+}
+"""G6 fix 2, herder mobilisation (``docs/g6-expansion-diagnosis.md`` §14): the polity
+system's ``PolityParams`` overrides of :class:`WorldModelled`. A tenth of the herders of
+the herding communities (nodes where herding is at least half the farm labour) are
+soldiers mounted and fed by their herds (【仮置】 0.1: the order of Chinggis Khan's muster of
+1206; the Shiji's "every man who can draw a bow" is the upper bound, about a quarter). Off
+in the regional scenarios and in G5 (``PolityParams()``); ``WorldModelled.herder_params``
+chooses (``{}``: off)."""
+
+
 def world_model_params(
     front_balance: bool = True, supply_integration: bool = True, **kw: Any
 ) -> BorderModelParams:
@@ -466,6 +483,13 @@ class WorldModelled(WorldHistorical):
     ``ModelledOnset``'s)."""
     war_loss_table: ClassVar[bool] = True
     """The war system's ``war_losses`` diagnostic table (the run is the same either way)."""
+    herder_params: ClassVar[Mapping[str, Any]] = WORLD_HERDER_PARAMS
+    """``PolityParams`` overrides of the polity system (:data:`WORLD_HERDER_PARAMS`; ``{}``:
+    every soldier paid in grain, the model of ``runs/g6-dist-ab``)."""
+    herding_record: ClassVar[bool] = True
+    """The evaluation's G-6 observation (``PolityParams.herding_record`` at the branch): the
+    herding nodes of the branch year and each polity's herders, whatever the herder
+    mobilisation (a diagnostic; the run is the same either way)."""
 
     def __init__(
         self,
@@ -541,6 +565,10 @@ class WorldModelled(WorldHistorical):
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = super().system_params(p)
         sp["war"] = WarParams(loss_table=type(self).war_loss_table)
+        if type(self).herder_params:
+            sp["polity"] = dataclasses.replace(sp["polity"], **type(self).herder_params)
+        if type(self).herding_record:  # G-6's observation (the run is the same either way)
+            sp["polity"] = dataclasses.replace(sp["polity"], herding_record=self.branch_year)
         if self.plague == "timeline" and self.inputs is not None:
             d = sp["demography"]
             if any(s.polities == (ROME,) for s in d.shocks):

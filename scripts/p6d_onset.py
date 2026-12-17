@@ -24,6 +24,7 @@ import math
 import re
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -77,22 +78,50 @@ HISTORY = {  # survey §7.2 (Dodgeon & Lieu 1991; Greatrex & Lieu 2002; counts �
 }
 
 
+END_REASONS = ("treaty", "merged", "stopped")
+"""How a war's end is recorded, in the order that wins a tie (a peace in the year of the
+stop is the peace; ``docs/evaluation-criteria.md`` G-9, L-5)."""
+
+
+def war_ends(evs: Sequence[Any]) -> dict[str, tuple[float, str, Any]]:
+    """Each war's end: the first of its peace (``treaty``), its merge into a hook
+    (``war_merged``) and its stop (``war_stopped``: a side is no longer a polity of the run,
+    ``docs/p6-borders.md`` §13.26 1; emitted by the war system or the border model, the
+    first counts): ``{name: (t, reason, event)}``. Runs before the stop fix still record a
+    peace at the nominal end after the stop: the stop is the end."""
+    seen: dict[str, dict[str, tuple[float, Any]]] = defaultdict(dict)
+    for ev in evs:
+        s = str(ev.summary)
+        if ev.kind == "treaty":
+            name, why = s.split("peace ending ", 1)[1].split(": ", 1)[0], "treaty"
+        elif ev.kind == "war_merged":
+            name, why = s.split(" goes on as ", 1)[0], "merged"
+        elif ev.kind == "war_stopped":
+            name, why = s.split(" stops: ", 1)[0], "stopped"
+        else:
+            continue
+        if why not in seen[name] or float(ev.t) < seen[name][why][0]:
+            seen[name][why] = (float(ev.t), ev)
+    out = {}
+    for name, d in seen.items():
+        why = min(d, key=lambda k: (d[k][0], END_REASONS.index(k)))
+        out[name] = (d[why][0], why, d[why][1])
+    return out
+
+
 def wars(evs: Sequence[Any]) -> list[tuple[str, frozenset[str], float, float, bool]]:
     """The border model's own wars of a member (renewed truces and onsets; the hooks
-    are not logged by the border model): (name, sides, start, end, onset)."""
+    are not logged by the border model): (name, sides, start, end, onset); the end is the
+    first of the peace, the merge and the stop (:func:`war_ends`), ``T1`` if none."""
     starts: dict[str, tuple[frozenset[str], float, bool]] = {}
-    ends: dict[str, float] = {}
     for ev in evs:
         if ev.kind == "war" and ev.system == "borders":
             name = str(ev.summary).split(": ", 1)[0]
             sides = frozenset(str(ev.region).split("|"))
             starts[name] = (sides, ev.t, "(onset" in str(ev.summary))
-        elif ev.kind == "treaty":
-            ends[str(ev.summary).split("peace ending ", 1)[1].split(": ", 1)[0]] = ev.t
-        elif ev.kind == "war_merged":
-            ends[str(ev.summary).split(" goes on as ", 1)[0]] = ev.t
+    ends = war_ends(evs)
     return sorted(
-        ((n, s, t0, ends.get(n, T1), o) for n, (s, t0, o) in starts.items()),
+        ((n, s, t0, ends[n][0] if n in ends else T1, o) for n, (s, t0, o) in starts.items()),
         key=lambda x: x[2],
     )
 

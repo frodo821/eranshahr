@@ -45,6 +45,8 @@ from eranshahr.systems import (
     PolitySystem,
     TradeParams,
     TradeSystem,
+    WarParams,
+    WarSystem,
 )
 from eranshahr.systems.border_model import (
     capture_probability,
@@ -1018,7 +1020,8 @@ class _Shaken(BorderModel):
 
 def test_rebels_stand_when_their_parent_has_ended() -> None:
     """Regression: "rebels reunited" gave the units to a parent that had ended in another
-    war (ValueError)."""
+    war (ValueError). Since §13.26 1 a civil war whose parent ended stops then (no peace
+    at its nominal end): the rebels stand."""
     war = War("e-w", 1.0, 2.0, (E, W))
     p = NoArmies(
         wars=(war,),
@@ -1030,8 +1033,12 @@ def test_rebels_stand_when_their_parent_has_ended() -> None:
     )
     sim = go([_Shaken(p), PolitySystem()], state(east=1e9), years=12.0, seed=5)
     assert any(e.region == str(W) for e in events(sim, "polity_ended"))
+    ended = min(e.t for e in events(sim, "polity_ended") if e.region == str(W))
+    stopped = [e for e in events(sim, "war_stopped") if "civil war polity:w-" in e.summary]
+    assert stopped
+    assert all(e.t == ended and e.system == "borders" for e in stopped)
     civil = [e for e in events(sim, "treaty") if "civil war polity:w-" in e.summary]
-    assert civil
+    assert all(e.t <= ended for e in civil)
     assert all("rebels reunited" not in causes_of(e) for e in civil)
 
 
@@ -1363,7 +1370,8 @@ def renewals(sim: Any) -> list[Any]:
 
 def test_a_truce_can_fail_and_the_renewed_war_is_the_model_s() -> None:
     war = War("w-e", 1.0, 3.0, (W, E))
-    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0)
+    # one occupation at most: both sides keep land, so their camps touch (§13.27)
+    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0, max_occupations=1)
     sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
     (first, *_) = renewals(sim)
     treaties = events(sim, "treaty")
@@ -1424,7 +1432,13 @@ def test_a_renewed_war_brings_war_pressure() -> None:
 def test_a_hook_that_starts_during_a_renewal_takes_it_over() -> None:
     w1 = War("w1", 1.0, 2.0, (W, E))
     w2 = War("w2", 5.0, 9.0, (W, E))
-    p = NoArmies(wars=(w1, w2), renewal_hazard=50.0, renewal_decay_years=1e6, peace_hazard=0.0)
+    p = NoArmies(
+        wars=(w1, w2),
+        renewal_hazard=50.0,
+        renewal_decay_years=1e6,
+        peace_hazard=0.0,
+        max_occupations=1,
+    )
     sim = go([BorderModel(p)], state(west=1e3, east=5e3), years=10.0)
     (merged,) = events(sim, "war_merged")
     assert merged.t == 5.0
@@ -1438,6 +1452,53 @@ def test_a_hook_that_starts_during_a_renewal_takes_it_over() -> None:
     assert name not in treaties
     assert "w2" in treaties
     assert sim.state["wars_ended"].value[name] == 5.0
+
+
+def test_a_truce_fails_only_while_the_camps_touch() -> None:
+    # §13.27: the east takes every unit of the (external) west; the two camps no longer
+    # touch, so the truce is never drawn, though it stays and ages (a row a year)
+    war = War("w-e", 1.0, 3.0, (W, E))
+    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0)
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
+    assert not renewals(sim)
+    rows = sim.recorder.rows("war_renewal")
+    assert [r["t"] for r in rows] == [float(t) for t in range(4, 12)]
+    assert {r["contact"] for r in rows} == {"none"}
+    assert all(math.isnan(r["draw"]) and not r["started"] for r in rows)
+    # in contact: the draw is the keyed one, recorded with the contact of the decision
+    p1 = replace(p, max_occupations=1)
+    sim1 = go([BorderModel(p1)], state(west=1e3, east=1e3), years=12.0)
+    first = renewals(sim1)[0]
+    row = next(r for r in sim1.recorder.rows("war_renewal") if r["started"])
+    assert row["t"] == first.t
+    assert row["contact"] == "land"
+    assert causes_of(first)["draw"] == row["draw"]
+    assert next(c.detail for c in first.causes if c.name == "contact") == "land"
+
+
+def test_contact_of_two_camps() -> None:
+    # R, a client of E, holds the east: W touches R directly and E's camp through it
+    own = {NW: W, SW: W, NE: R, SE: R}
+    recs = {x: PolityRecord(x, PROPS) for x in (W, E, R)}
+    st = PolityState(layer(), own, own, recs, relations=(Relation("client", R, E, 0.0),))
+    bm = BorderModel(NoArmies())
+    assert bm._contact(st, 1.0, W, R) == "land"
+    assert bm._contact(st, 1.0, W, E) == "vassal"
+    assert bm._contact(st, 1.0, R, E) == "same camp"
+    # the relation over: E holds nothing and touches no one
+    assert bm._contact(st, 5.0, W, E) == "vassal"  # (the cached year 1 is not reused)
+    late = PolityState(layer(), own, own, recs, relations=(Relation("client", R, E, 0.0, 2.0),))
+    assert bm._contact(late, 3.0, W, E) == "none"
+    assert bm._contact(late, 3.0, W, R) == "land"
+
+
+def test_onset_rows_record_the_contact() -> None:
+    sim = go([BorderModel(onset())], state(west=1e3, east=1e3), years=6.0)
+    rows = onset_rows(sim)
+    assert rows
+    assert {r["contact"] for r in rows} <= {"land", "vassal"}
+    for e in onsets(sim):
+        assert next(c.detail for c in e.causes if c.name == "contact") in ("land", "vassal")
 
 
 def war_of(treaty: Any) -> str:
@@ -2229,3 +2290,178 @@ def test_the_distance_settings_need_what_reads_them() -> None:
     with pytest.raises(ValueError, match="onset_front_balance"):
         BorderModelParams(onset_front_balance=True)
     BorderModelParams(onset=True, onset_front_balance=True)
+
+
+# -- the second implementation review (docs/p6-borders.md §13.26) ------------------------
+
+
+class _NeCost(BorderModel):
+    """Records each year W's internal route cost at NE's node while W holds NE."""
+
+    seen: dict[float, float]
+
+    def model_changes(self, ctx: Any, state: PolityState) -> list[BorderChange]:
+        out = super().model_changes(ctx, state)
+        if state.controller[NE] == W:
+            self.seen[ctx.t] = float(
+                self._cost(ctx, state, W, "internal")[self._places(ctx, state).node[NE]]
+            )
+        return out
+
+
+@pytest.fixture(scope="module")
+def two_wars_on_e() -> tuple[Any, _NeCost]:
+    """External W and R both fight E (W's war ends at 1, R's runs to 6). E cedes its
+    last unit NE to W in the peace of 1 (SE is R's): E ends, and R's war with it stops."""
+    owner = {NW: W, SW: W, NE: E, SE: R}
+    records = {}
+    for pol in (W, R, E):
+        ext = pol != E
+        props = {**PROPS, "external_strength": 1000.0} if ext else PROPS
+        records[pol] = PolityRecord(pol, props, external=ext)
+    borders = PolityState(layer(), owner, owner, records)
+    wars = (War("w-e", 0, 1, (W, E)), War("r-e", 0, 6, (R, E)))
+    p = BorderModelParams(
+        wars=wars,
+        cohesion=False,
+        peace_hazard=0,
+        march_range=1.0,
+        peace_hazard_form="information",
+        supply_integration=True,
+        lambda_logistics=10_000.0,
+        integration_years=25.0,
+        onset=True,
+    )
+    model = _NeCost(p)
+    model.seen = {}
+    sim = go([model, WarSystem(WarParams(wars=wars))], borders, years=7.0)
+    assert owners(sim)[1][NE] == (W, W)
+    assert [(e.t, e.region) for e in events(sim, "polity_ended")] == [(1.0, E)]
+    return sim, model
+
+
+def test_a_war_stops_for_the_border_model_when_a_side_ends(two_wars_on_e: Any) -> None:
+    sim, _ = two_wars_on_e
+    stops = events(sim, "war_stopped")
+    # one stop, the border model's, the year E ended; the war system sees it ended there
+    assert [(e.t, e.system, e.summary.split(" stops: ")[0]) for e in stops] == [
+        (1.0, "borders", "r-e")
+    ]
+    assert "ended in 1" in stops[0].causes[0].detail
+    # no peace at the nominal end (6) of the stopped war
+    assert not [e for e in events(sim, "treaty") if "peace ending r-e:" in e.summary]
+
+
+def test_a_stopped_war_is_no_second_front(two_wars_on_e: Any) -> None:
+    sim, _ = two_wars_on_e
+    rows = [r for r in sim.recorder.rows("war_onset") if r["t"] >= 2.0 and R in (r["a"], r["b"])]
+    assert rows
+    for r in rows:
+        s = "a" if r["a"] == R else "b"
+        assert r[f"weakness_{s}"] == pytest.approx(1.0 - r[f"fitness_{s}"])
+
+
+def test_a_unit_ceded_in_a_model_peace_is_held_from_that_year(two_wars_on_e: Any) -> None:
+    _, model = two_wars_on_e
+    lam, tau = 10_000.0, 25.0
+    # NE ceded to W in 1: in 2 it has been held a year (κ = 1 - e^{-1/25})
+    assert model.seen[2.0] == pytest.approx(-lam * math.log(-math.expm1(-1.0 / tau)), rel=1e-9)
+    assert model.seen[3.0] == pytest.approx(-lam * math.log(-math.expm1(-2.0 / tau)), rel=1e-9)
+
+
+def test_an_occupation_ceded_to_its_occupier_keeps_its_years() -> None:
+    """W occupies NE in a campaign of the model, the peace of 3 cedes it to W: the
+    years held count from the occupation's year, not from the next or the cession."""
+
+    def costs(war_end: float) -> dict[float, float]:
+        borders = state(west=1e9)
+        wars = (War("w-e", 0, war_end, (W, E), outcome="a"),)
+        p = NoArmies(
+            wars=wars,
+            cohesion=False,
+            exhaustion=False,
+            bargaining=False,
+            outcomes=True,
+            max_occupations=1,
+            supply_integration=True,
+            lambda_logistics=10_000.0,
+        )
+        m = _NeCost(p)
+        m.seen = {}
+        sim = go([m], borders, years=6.0)
+        taken = min(t for t, o in owners(sim).items() if o[NE] == (E, W))
+        assert owners(sim)[war_end][NE] == (W, W)  # ceded
+        assert min(m.seen) == taken + 1  # seen from the state at the start of a year
+        return {t - taken: c for t, c in m.seen.items()}
+
+    lam, tau = 10_000.0, 25.0
+    held = costs(3.0)
+    for a in (1.0, 2.0, 3.0, 4.0, 5.0):  # occupied, then ceded: the years held go on
+        assert held[a] == pytest.approx(-lam * math.log(-math.expm1(-a / tau)), rel=1e-9)
+
+
+def test_returning_the_last_occupation_ends_a_landless_polity() -> None:
+    owner = {NW: W, SW: W, NE: E, SE: R}
+    records = {k: PolityRecord(k, PROPS) for k in (W, E, R)}
+    controller = {**owner, NE: W, SE: E}
+    borders = PolityState(layer(), owner, controller, records, occupied_since={NE: -1.0, SE: -1.0})
+    wars = (
+        War("w-e", 0, 1, (W, E), outcome="a"),
+        War("r-e", 0, 2, (R, E), outcome="status_quo"),
+    )
+    p = BorderModelParams(wars=wars, cohesion=False, outcomes=True, march_range=1.0)
+    sim = go([BorderModel(p)], borders, years=4.0)
+    assert owners(sim)[1][NE] == (W, W)
+    assert owners(sim)[1][SE] == (R, E)  # E owns nothing, holds SE
+    assert owners(sim)[2][SE] == (R, R)  # the peace gives SE back: E holds nothing
+    assert [(e.t, e.region) for e in events(sim, "polity_ended")] == [(2.0, E)]
+
+
+def test_losing_the_last_occupation_to_a_reconquest_ends_the_occupier() -> None:
+    """E owns nothing and holds only R's SE; R takes it back in their war: E ends then,
+    and its other war stops."""
+    owner = {NW: W, SW: W, NE: R, SE: R}
+    records = {
+        W: PolityRecord(W, PROPS),
+        E: PolityRecord(E, PROPS),
+        R: PolityRecord(R, {**PROPS, "external_strength": 1e9}, external=True),
+    }
+    controller = {**owner, SE: E}
+    borders = PolityState(layer(), owner, controller, records, occupied_since={SE: -1.0})
+    wars = (War("r-e", 0, 9, (R, E)), War("w-e", 0, 9, (W, E)))
+    p = NoArmies(wars=wars, cohesion=False, exhaustion=False, bargaining=False)
+    sim = go([BorderModel(p)], borders, years=5.0)
+    retaken = min(t for t, o in owners(sim).items() if o[SE] == (R, R))
+    assert [(e.t, e.region) for e in events(sim, "polity_ended")] == [(retaken, E)]
+    stops = {e.summary.split(" stops: ")[0]: e.t for e in events(sim, "war_stopped")}
+    assert stops == {"r-e": retaken, "w-e": retaken}
+    assert not events(sim, "treaty")
+
+
+def test_herders_soldiers_cost_no_fiscal_burden() -> None:
+    """G6 fix 2 (``docs/g6-expansion-diagnosis.md`` §14): the fiscal weariness is the
+    soldiers' pay the polity system writes (``military_grain``), not ``soldier_cost``
+    times the soldiers: a people of herders, whose soldiers live off their herds, pays
+    nothing for its field army."""
+    from types import SimpleNamespace
+
+    from eranshahr.systems import PolityParams
+
+    war = War("w-e", 1.0, 5.0, (W, E))
+    p = BorderModelParams(
+        wars=(war,), bargaining=False, cohesion=False, peace_hazard=0.0, fiscal_field=True
+    )
+    herds = SimpleNamespace(names=("pastoral",), labour=np.full((1, MESH.n_nodes), 100.0))
+    burden = []
+    for herders in (None, 0.1):
+        polity = PolitySystem(PolityParams(herder_mobilization=herders))
+        start = state()
+        sim = run(
+            make_world(MESH), [BorderModel(p), polity], {**init(start), "livelihoods": herds},
+            years=2.0,
+        )  # fmt: skip
+        burden.append(exhaustion_rows(sim)[1.0, str(W)]["burden"])
+        soldiers = {r["polity"]: r["soldiers"] for r in sim.recorder.rows("polity")}
+        assert soldiers[str(W)] > 0
+    assert burden[0] > 0
+    assert burden[1] == 0.0

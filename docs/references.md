@@ -530,6 +530,24 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - Webb, K. (2007). The continued importance of geographic distance and Boulding's loss of strength gradient. *Comparative
   Strategy*, 26(4), 295–310. https://doi.org/10.1080/01495930701598607 — 引用箇所: `docs/g6-expansion-diagnosis.md` §11.1.
 
+### G6 の遊牧の動員（2026-12-17。書籍に DOI は無く、Crossref には書評だけ：照合した）
+
+`docs/g6-expansion-diagnosis.md` §14（牧民の兵は家畜で養われ、動員の割合は牧民の人口から）の形と値の目安。合わせ込みには
+使わない。史料（『史記』巻 110、『漢書』巻 48）は下の「史料」の項。Di Cosmo 2002 は下の「二次文献」の項。
+
+- Barfield, T. J. (1989). *The Perilous Frontier: Nomadic Empires and China*. Basil Blackwell. DOI なし（Crossref には書評だけ：
+  10.2307/2076180 ほか） — 外の辺境の戦略（襲撃と脅しで贈与・交易を引き出し、中国を保持しない）。頁と匈奴の人口・兵の数は
+  **要確認**。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §14.1, §14.4.
+- Khazanov, A. M. (1984). *Nomads and the Outside World*. Cambridge University Press（2nd ed. 1994, University of Wisconsin Press）。
+  DOI なし（Crossref には書評だけ：10.2307/2802414 ほか） — 遊牧の定義（移動する粗放な牧畜が主）、牧民の軍。頁は**要確認**。
+  — 引用箇所: `docs/g6-expansion-diagnosis.md` §14.1, §14.3; `polity.py`（`herder_threshold`）.
+- May, T. (2007). *The Mongol Art of War: Chinggis Khan and the Mongol Military System*. Westholme. DOI なし（Crossref には書評
+  だけ：10.4000/emscat.1916 ほか） — 1206 年の 95 の千戸（約 9.5 万）が信頼できる唯一の兵の数（二次の紹介から。**要確認**）。
+  — 引用箇所: `docs/g6-expansion-diagnosis.md` §14.1; `polity.py`・`world_model.py`（`herder_mobilization` 0.1）.
+- Sinor, D. (1972). Horse and pasture in Inner Asian history. *Oriens Extremus*, 19, 171–183（頁は**要確認**）。Sinor, *Inner Asia
+  and its Contacts with Medieval Europe*（Variorum, 1977）II に再録。DOI なし。 — 牧草が草原の軍の大きさと農耕地での作戦を
+  限る。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §14.1, §14.4.
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
@@ -578,6 +596,9 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 
 - 司馬遷『史記』（*Shiji*）巻 110 匈奴列伝；班固『漢書』巻 28 地理志（京兆尹、長安）、巻 94 匈奴伝、巻 96 西域伝（大月氏の監氏城、
   烏孫の赤谷城）。中華書局の標点本。 — 引用箇所: `scenarios/world_model.py`（`WORLD_CAPITALS`）.
+  巻 110 の「士力能毌弓，盡爲甲騎」「控弦之士三十餘萬」「匈奴人眾不能當漢之一郡」「秋，馬肥」、前 119 年の「粟馬發十萬騎…糧重不與焉」と、
+  『漢書』巻 48 賈誼伝の「竊料匈奴之衆不過漢一大縣」は 2026-12-17 に維基文庫（點校本）で照合した。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §14.1–14.2; `polity.py`（herder mobilisation）.
 - 金富軾『三国史記』（*Samguk sagi*）巻 13 高句麗本紀（卒本、3 年の国内への遷都）。 — 引用箇所: 同上.
 - *Mahāvaṃsa* 10（アヌラーダプラの建設）. Geiger, W. (trans.) (1912). *The Mahāvaṃsa or the Great Chronicle of Ceylon*. Pali
   Text Society. — 引用箇所: 同上.
@@ -681,7 +702,8 @@ Pleiades に無いもの・位置の無いものは遺跡の位置を使った�
 - Coningham, R. A. E. (1999). *Anuradhapura: The British-Sri Lankan Excavations at Anuradhapura Salgaha Watta 2*, vol. I. BAR
   International Series. https://doi.org/10.30861/9781841710365 （**要確認**：首都の記述の頁）。
 - Di Cosmo, N. (2002). *Ancient China and Its Enemies: The Rise of Nomadic Power in East Asian History*. Cambridge University
-  Press. https://doi.org/10.1017/CBO9780511511967 — 匈奴の単于の庭と龍城の集会（位置は不明）。
+  Press. https://doi.org/10.1017/CBO9780511511967 — 匈奴の単于の庭と龍城の集会（位置は不明）。5 章 "Those who draw the bow"
+  （pp. 161–205）：匈奴の国の軍の組織（論旨。数の扱いは**要確認**）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §14.1.
 - Edwards, D. N. (2004). *The Nubian Past: An Archaeology of the Sudan*. Routledge. https://doi.org/10.4324/9780203482766
   — メロエ。
 - Hulsewé, A. F. P., & Loewe, M. A. N. (1979). *China in Central Asia: The Early Stage, 125 B.C.–A.D. 23*. Brill.
