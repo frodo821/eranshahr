@@ -54,6 +54,7 @@ from eranshahr.systems.border_model import (
     supply_costs,
     supply_costs_from,
 )
+from eranshahr.systems.common import unit_shares
 
 
 def NoArmies(**kw: Any) -> BorderModelParams:  # noqa: N802
@@ -2538,3 +2539,158 @@ def test_new_land_over_the_holding_capacity_goes_back_or_breaks_away() -> None:
     # off: kept
     sim = go([_Ceded(bargain())], state(owner=own), years=2.0)
     assert owners(sim)[1.0][str(NW)] == (str(E), str(E))
+
+
+# -- candidate 4, first half: holding capacity in soldiers (docs/g6-expansion-diagnosis.md §18)
+
+
+def test_the_holding_conditions_need_holding_capacity() -> None:
+    for name in ("holding_resistance", "holding_supply_order", "holding_mobilization"):
+        with pytest.raises(ValueError, match=name):
+            BorderModelParams(**{name: True})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="holding_record"):
+        BorderModelParams(holding_record=True)
+    with pytest.raises(ValueError, match="holding_soldier_share"):
+        BorderModelParams(holding_capacity=True, holding_soldier_share=0.2)
+    BorderModelParams(holding_capacity=True, holding_resistance=True, holding_soldier_share=0.2)
+
+
+def _holding_rows(sim: Any) -> dict[str, dict[str, Any]]:
+    """The last ``holding_units`` row of each unit."""
+    return {r["unit"]: r for r in sim.recorder.rows("holding_units")}
+
+
+def test_the_holding_record_changes_nothing() -> None:
+    own = {NW: E, SW: W, NE: E, SE: E}
+    p = bargain(holding_capacity=True, holding_rate=0.5)
+    plain = go([_Ceded(p)], state(owner=own), years=4.0)
+    rec = go([_Ceded(replace(p, holding_record=True))], state(owner=own), years=4.0)
+    assert owners(plain) == owners(rec)
+    assert [e.summary for e in plain.log.events] == [e.summary for e in rec.log.events]
+    assert not plain.recorder.rows("holding_units")
+    rows = rec.recorder.rows("holding_units")
+    assert rows
+    assert rows[0]["unit"] == str(NW)
+    assert rows[0]["kappa"] == pytest.approx(0.0)
+    assert 0 < rows[0]["risk"] < 1  # no strength: overload 1, 1 - exp(-0.5)
+    assert rows[0]["risk"] == pytest.approx(-math.expm1(-0.5))
+    assert rec.recorder.rows("holding")[0]["load"] > 0
+
+
+def test_the_load_in_soldiers_weighs_the_herders() -> None:
+    """``holding_resistance``: ``R = μ_s (P - H) + μ_h H``; without herders the load is
+    ``μ_s`` times the people's and the overload the same; herders weigh ``μ_h / μ_s``."""
+    own = {NW: E, SW: W, NE: E, SE: E}
+    p = bargain(holding_capacity=True, holding_rate=1e6, holding_record=True)
+    people = go([_Ceded(p)], state(owner=own), years=2.0)
+    soldiers = go([_Ceded(replace(p, holding_resistance=True))], state(owner=own), years=2.0)
+    (a,) = events(people, "holding_loss")
+    (b,) = events(soldiers, "holding_loss")
+    ca, cb = causes_of(a), causes_of(b)
+    assert cb["holding load"] == pytest.approx(0.01 * ca["holding load"])
+    assert cb["overload"] == pytest.approx(ca["overload"])
+    assert owners(people) == owners(soldiers)
+    # half of every node's people herders, a tenth of them under arms
+    n = MESH.n_nodes
+    mob = {"herders": np.full(n, 50.0), "mu_h": 0.1}
+    world = make_world(MESH)
+    sim = run(
+        world,
+        [_Ceded(replace(p, holding_resistance=True))],
+        {**init(state(owner=own)), "mobilizable": mob},
+        years=2.0,
+    )
+    (c,) = events(sim, "holding_loss")
+    ratio = (0.01 * 50.0 + 0.1 * 50.0) / (0.01 * 100.0)
+    assert causes_of(c)["holding load"] == pytest.approx(ratio * cb["holding load"])
+
+
+class _CededTwo(BorderModel):
+    """E holds SE and SW as if a peace ceded them from W in year 0: SE next to E's core NE,
+    SW beyond it."""
+
+    def _reset(self) -> None:
+        super()._reset()
+        self._acquired = {SE: (E, W, "w-e"), SW: (E, W, "w-e")}
+
+    def _update_holdings(self, state: Any, t: float) -> None:
+        super()._update_holdings(state, t)
+        for u in (SE, SW):
+            rec = self._held_since.get(u)
+            if rec is not None and rec[0] == E and math.isinf(rec[1]):
+                self._held_since[u] = (E, 0.0)
+
+
+def test_the_supply_order_loses_the_far_units_first() -> None:
+    """``holding_supply_order``: the capacity covers the units cheapest to supply first;
+    the near unit is kept, the far one carries the uncovered load."""
+    own = {NW: W, SW: E, NE: E, SE: E}
+    p = bargain(
+        holding_capacity=True,
+        holding_rate=0.5,
+        holding_record=True,
+        supply_integration=True,
+        holding_supply_order=True,
+    )
+    probe = go([_CededTwo(p)], state(owner=own), years=2.0)
+    rows = {r["unit"]: r for r in probe.recorder.rows("holding_units") if r["t"] == 0.0}
+    near, far = rows[str(SE)], rows[str(SW)]
+    assert near["cost"] < far["cost"]
+    # the capacity (r_g g S, 10 people a soldier) covers the near unit and half the far
+    cap = near["load"] + 0.5 * far["load"]
+    world = make_world(MESH)
+    sim = run(
+        world,
+        [_CededTwo(p)],
+        {**init(state(owner=own)), "military_strength": {str(E): cap / 10.0}},
+        years=2.0,
+    )
+    rows = {r["unit"]: r for r in sim.recorder.rows("holding_units") if r["t"] == 0.0}
+    assert rows[str(SE)]["risk"] == 0.0
+    w_far = 1.0 - rows[str(SW)]["kappa"]
+    assert rows[str(SW)]["risk"] == pytest.approx(-math.expm1(-0.5 * w_far * 0.5))
+    # the uniform rule puts both at the same overload
+    sim = run(
+        world,
+        [_CededTwo(replace(p, holding_supply_order=False))],
+        {**init(state(owner=own)), "military_strength": {str(E): cap / 10.0}},
+        years=2.0,
+    )
+    rows = {r["unit"]: r for r in sim.recorder.rows("holding_units") if r["t"] == 0.0}
+    assert rows[str(SE)]["risk"] > 0
+    assert rows[str(SW)]["risk"] > 0
+
+
+def test_new_land_is_raised_as_far_as_it_is_integrated() -> None:
+    """``holding_mobilization`` writes ``κ`` on the new land's nodes (1 elsewhere); the
+    polity system with ``integrated_mobilization`` raises those people at ``κ``."""
+    own = {NW: E, SW: W, NE: E, SE: E}
+    p = bargain(holding_capacity=True, holding_mobilization=True)
+    sim = go([_Ceded(p)], state(owner=own), years=3.0)
+    w = np.asarray(sim.state["mobilization_weight"].value)
+    st = state(owner=own)
+    shares = unit_shares(st.units, MESH).shares
+    kappa = -math.expm1(-2.0 / 25.0)  # held from 0, the weights of year 2
+    deficit = np.array([1.0 - kappa if u == NW else 0.0 for u in st.units.ids])
+    assert np.allclose(w, 1.0 - shares.T @ deficit)
+    assert w.min() == pytest.approx(kappa)
+    # the polity system: the manpower cap over the weighted people (grain not binding)
+    half = np.where(np.arange(MESH.n_nodes) % 2 == 0, 0.5, 1.0)
+    world = make_world(MESH)
+    rich = {**init(state()), "surplus": np.full(MESH.n_nodes, 1e6)}
+    soldiers = {}
+    for on in (False, True):
+        sim = run(
+            world,
+            [HistoricalBorders(()), PolitySystem(PolityParams(integrated_mobilization=on))],
+            {**rich, "mobilization_weight": half},
+            years=1.0,
+        )
+        soldiers[on] = {r["polity"]: r["soldiers"] for r in sim.recorder.rows("polity")}
+    st = state()
+    shares = unit_shares(st.units, MESH).shares
+    for pol in (W, E):
+        mine = np.array([1.0 if st.owner[u] == pol else 0.0 for u in st.units.ids])
+        node_share = np.asarray(shares.T @ mine).reshape(-1)
+        expect = float((node_share * half).sum() / node_share.sum())
+        assert soldiers[True][str(pol)] / soldiers[False][str(pol)] == pytest.approx(expect)

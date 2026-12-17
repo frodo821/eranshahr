@@ -162,6 +162,8 @@ from eranshahr.systems.common import (
     FOOD_RATIO,
     MILITARY_GRAIN,
     MILITARY_STRENGTH,
+    MOBILIZABLE,
+    MOBILIZATION_WEIGHT,
     MODEL_WARS,
     POLITIES,
     POPULATION,
@@ -759,6 +761,50 @@ class BorderModelParams(BorderParams):
     holding_rate: Param = 0.2
     """``h`` (per year): the hazard of losing a new unit at full overload
     (``holding_capacity``; 0.2: about five years). 【仮置】 no direct measure."""
+    holding_resistance: bool = False
+    """Holding capacity in soldiers (candidate 4, first half, condition B1 of
+    ``docs/g6-expansion-diagnosis.md`` §18; needs ``holding_capacity``): the load is the
+    potential resistance of the new land, ``L = Σ (1 - κ_u) R_u / φ_u`` with ``R_u =
+    μ_s (P_u - H_u) + μ_h H_u`` (soldier-equivalents: ``μ_s`` the holder's
+    ``mobilization``, ``H_u`` the unit's herders and ``μ_h`` their share under arms, as
+    the polity system raises its own soldiers; state ``mobilizable``, written by the polity
+    system with ``PolityParams.mobilizable``, else ``H_u`` = 0), against ``C = g_s S``
+    (``g_s`` = ``holding_soldier_share``). Off: people against ``r_g g S`` (the rule of
+    candidate 8 (3))."""
+    holding_soldier_share: Param = 0.1
+    """``g_s``: the soldiers a polity can set against the potential resistance of its new
+    land, per soldier it has (``holding_resistance``). 【仮置】 0.1 = the garrison share
+    ``g`` (0.2) over a force ratio of 2 garrison soldiers per potential resister:
+    Quinlivan 1995's 20 per 1,000 people of contested land against the model's ``μ_s`` =
+    1 % of the settled people under arms. With no herders the overload is then the same
+    as the people rule's (``L/C`` unchanged); the herders weigh ``μ_h / μ_s`` (10) times
+    as much per person."""
+    holding_supply_order: bool = False
+    """The units lost depend on how hard they are to supply (condition B2/B3, needs
+    ``holding_capacity``): the garrison capacity ``C`` covers the new units in the order
+    of their supply cost ``c_u`` (the route cost from the polity's supply sources, as
+    ``φ_u``; ties by unit), each taking its load ``ℓ_u = (1 - κ_u) X_u / φ_u``; the share
+    of a unit's load left uncovered, ``f_u = clip((Σ_{v ≤ u} ℓ_v - C) / ℓ_u, 0, 1)``, sets
+    its hazard: lost with probability ``1 - exp(-h (1 - κ_u) f_u dt)``. The uncovered load
+    ``Σ f_u ℓ_u = max(0, L - C)`` is that of the uniform rule (``e L``); the units out of
+    reach of any source (``φ_u = 0``) come last, wholly uncovered, and no longer overload
+    the rest. Off: each new unit at ``1 - exp(-h e (1 - κ_u) dt)``, ``e = 1 - C/L`` (with
+    ``φ_u`` floored at 1e-12)."""
+    holding_mobilization: bool = False
+    """New land is raised only as far as it is integrated (condition B4, needs
+    ``holding_capacity``): the state ``mobilization_weight`` is ``κ_u`` on the nodes of the
+    units ceded to their holder by an interstate peace (those ``holding_capacity`` tracks)
+    and 1 elsewhere; the polity system with ``PolityParams.integrated_mobilization`` raises
+    ``κ_u R_u`` there (the conqueror's available soldiers; the rest, ``(1 - κ_u) R_u``, is
+    the resistance the load counts), so no person counts for both. The surplus is still
+    taxed whole (the tax efficiency of new land is candidate 4's second half)."""
+    holding_record: bool = False
+    """Diagnostic (needs ``holding_capacity``): the tables ``holding`` (per polity and
+    year with new land: load, capacity, units, units out of reach) and ``holding_units``
+    (per new unit and year: age, ``κ``, supply cost from the polity's sources and from its
+    capital alone in units of ``λ``, people, the measure of the load, its load, the hazard,
+    lost). The run is the same either way (one more route search per polity with new land
+    and year)."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -939,7 +985,22 @@ class BorderModelParams(BorderParams):
                 "needs cession_people_cap or holding_capacity",
                 ("holding_people_per_soldier", "holding_garrison_share"),
             ),
-            (not self.holding_capacity, "needs holding_capacity", ("holding_rate",)),
+            (
+                not self.holding_capacity,
+                "needs holding_capacity",
+                (
+                    "holding_rate",
+                    "holding_resistance",
+                    "holding_supply_order",
+                    "holding_mobilization",
+                    "holding_record",
+                ),
+            ),
+            (
+                not self.holding_resistance,
+                "needs holding_resistance",
+                ("holding_soldier_share",),
+            ),
         )
         out = []
         for idle, why, names in groups:
@@ -1220,6 +1281,8 @@ class BorderModel(HistoricalBorders):
             "war_onset": TableSpec(("t", "a", "b")),
             "war_renewal": TableSpec(("t", "a", "b")),
             "cessions": TableSpec(("t", "war", "unit"), values=()),
+            "holding": TableSpec(("t", "polity")),
+            "holding_units": TableSpec(("t", "unit")),
         }
     )
 
@@ -1249,7 +1312,11 @@ class BorderModel(HistoricalBorders):
         self.optional = (MILITARY_STRENGTH, SURPLUS, POPULATION, MILITARY_GRAIN)
         if self.params.onset:  # the food term reads production's food ratio
             self.optional = (*self.optional, FOOD_RATIO)
+        if self.params.holding_resistance:  # the herders the polity system raises
+            self.optional = (*self.optional, MOBILIZABLE)
         self.outputs = (*self.outputs, WARS_ENDED, MODEL_WARS)
+        if self.params.holding_mobilization:
+            self.outputs = (*self.outputs, MOBILIZATION_WEIGHT)
         self._reset()
 
     def _reset(self) -> None:
@@ -1332,6 +1399,9 @@ class BorderModel(HistoricalBorders):
         self._acquired: dict[FeatureId, tuple[FeatureId, FeatureId, str]] = {}
         """``holding_capacity``: each unit an interstate peace ceded, by unit: (receiver,
         the polity that ceded it, the war); valid while the receiver owns it."""
+        self._mob_weight: NDArray[np.float64] | None = None
+        """``holding_mobilization``: the year's ``mobilization_weight`` (published by
+        :meth:`run`)."""
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -1358,12 +1428,18 @@ class BorderModel(HistoricalBorders):
         self._start = (
             p.start if p.start is not None else (p.until if p.until is not None else ctx.t)
         )
-        return {**out, WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
+        init: dict[str, Any] = {WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
+        if p.holding_mobilization:  # nothing ceded yet: every node raised whole
+            init[MOBILIZATION_WEIGHT] = np.ones(ctx.mesh.n_nodes)
+        return {**out, **init}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         before, started = len(self._ended_early), len(self._model_wars())
         out = super().run(ctx)
         extra: dict[str, Any] = {}
+        if self.params.holding_mobilization and self._mob_weight is not None:
+            extra[MOBILIZATION_WEIGHT] = self._mob_weight
+            self._mob_weight = None
         if len(self._ended_early) != before:
             extra[WARS_ENDED] = MappingProxyType(dict(self._ended_early))
         if len(self._model_wars()) != started:
@@ -1708,6 +1784,8 @@ class BorderModel(HistoricalBorders):
                 work = apply(work, lost)
                 work = self._losses(ctx, before, work, apply, ())
                 self._update_capitals(ctx, work)
+            if self.params.holding_mobilization:
+                self._mob_weight = self._mobilization_weight(ctx, work)
         if informed and self.params.table:
             self._record_beliefs(ctx, work)
         if param(self.params.drift_speed) > 0:
@@ -3411,21 +3489,71 @@ class BorderModel(HistoricalBorders):
         per = np.asarray(unit_shares(state.units, ctx.mesh).shares @ mass).reshape(-1)
         return dict(zip(state.units.ids, per.tolist(), strict=True))
 
+    def _holding_measure(
+        self, ctx: SystemContext, state: PolityState
+    ) -> tuple[dict[FeatureId, float], dict[FeatureId, float]]:
+        """The units' people and, with ``holding_resistance``, their potential resistance
+        ``R_u = μ_s (P_u - H_u) + μ_h H_u`` (soldier-equivalents; ``μ_s`` the controller's
+        ``mobilization``; ``H_u`` and ``μ_h`` from the state ``mobilizable``, else none)."""
+        people = self._unit_totals(ctx, state, POPULATION)
+        if not self.params.holding_resistance:
+            return people, people
+        herders: dict[FeatureId, float] = {}
+        mu_h = 0.0
+        mob = ctx.state.get(MOBILIZABLE)
+        if mob is not None:
+            mu_h = float(mob["mu_h"])
+            h = np.asarray(mob["herders"], dtype=np.float64)
+            per = np.asarray(unit_shares(state.units, ctx.mesh).shares @ h).reshape(-1)
+            herders = dict(zip(state.units.ids, per.tolist(), strict=True))
+        out: dict[FeatureId, float] = {}
+        for u, pop in people.items():
+            c = state.controller[u]
+            if c == UNOWNED:
+                continue
+            h_u = min(herders.get(u, 0.0), pop)
+            out[u] = state.property(c, "mobilization") * (pop - h_u) + mu_h * h_u
+        return people, out
+
+    def _mobilization_weight(self, ctx: SystemContext, state: PolityState) -> NDArray[np.float64]:
+        """``holding_mobilization``: per node, ``κ_u`` on the units an interstate peace
+        ceded to the polity that still owns and controls them, else 1."""
+        tau = param(self.params.integration_years)
+        t = ctx.t
+        deficit = np.zeros(len(state.units.ids))
+        index = {u: k for k, u in enumerate(state.units.ids)}
+        for u, (to, _, _) in self._acquired.items():
+            k = index.get(u)
+            if k is None or state.owner.get(u) != to or state.controller[u] != to:
+                continue
+            rec = self._held_since.get(u)
+            age = t - rec[1] if rec is not None and rec[0] == to else 0.0
+            deficit[k] = math.exp(-age / tau) if math.isfinite(age) else 0.0  # 1 - κ
+        shares = unit_shares(state.units, ctx.mesh).shares
+        out: NDArray[np.float64] = 1.0 - np.asarray(shares.T @ deficit).reshape(-1)
+        return out
+
     def _holding(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
         """G6 fix 3 (3), ``holding_capacity``: the units a polity cannot keep this year
         (see the parameter): each over-capacity polity's new units are lost by keyed draws,
         back to the polity that ceded them if it is active and next to them, else as new
-        polities by connected group (no civil war). A ``holding_loss`` event per polity."""
+        polities by connected group (no civil war). A ``holding_loss`` event per polity.
+        ``holding_resistance`` measures the load in soldiers, ``holding_supply_order``
+        spreads the hazard by supply cost (the parameters); ``holding_record`` writes the
+        ``holding`` tables."""
         p = self.params
         t, dt = ctx.t, ctx.dt
         lam, tau = param(p.lambda_logistics), param(p.integration_years)
         r_g, g = param(p.holding_people_per_soldier), param(p.holding_garrison_share)
         rate = param(p.holding_rate)
+        soldiers = p.holding_resistance
+        ordered = p.holding_supply_order
+        record = p.holding_record and self.params.table
         for u in [u for u, (to, _, _) in self._acquired.items() if state.owner.get(u) != to]:
             del self._acquired[u]  # retaken, seceded or ceded again since
         if not self._acquired:
             return None
-        people = self._unit_totals(ctx, state, POPULATION)
+        people, measure = self._holding_measure(ctx, state)
         strength = self._strengths(ctx)
         places = self._places(ctx, state)
         adj = state.units.adjacency()
@@ -3449,24 +3577,57 @@ class BorderModel(HistoricalBorders):
                 continue
             cost = self._cost(ctx, state, pol, "internal")
             load = 0.0
+            terms: list[tuple[FeatureId, float, float, float]] = []  # (u, 1 - κ, c, ℓ)
             for u, w_ in new:
                 c = float(cost[places.node[u]])
                 phi = math.exp(-c / lam) if math.isfinite(c) else 0.0
-                load += w_ * people.get(u, 0.0) / max(phi, 1e-12)
-            cap = r_g * g * strength.get(pol, 0.0)
-            if not load > cap:
-                continue
-            over = 1.0 - cap / load
-            own = [
-                u for u in state.units.ids if state.owner[u] == pol and state.controller[u] == pol
-            ]
-            leaving = [
-                u
-                for u, w_ in new
-                if float(ctx.substream("holding", str(pol), f"{t:g}", str(u)).random())
-                < -math.expm1(-rate * over * w_ * dt)
-            ]
-            if not leaving or len(leaving) >= len(own):
+                term = w_ * measure.get(u, 0.0) / max(phi, 1e-12)
+                if not ordered or math.isfinite(c):
+                    load += term
+                terms.append((u, w_, c, term))
+            cap = (
+                param(p.holding_soldier_share) * strength.get(pol, 0.0)
+                if soldiers
+                else r_g * g * strength.get(pol, 0.0)
+            )
+            if ordered:  # the garrison covers the units cheapest to supply first
+                risk: dict[FeatureId, float] = {}
+                left = cap
+                for u, w_, c, term in sorted(terms, key=lambda x: (x[2], str(x[0]))):
+                    if not math.isfinite(c):
+                        f_u = 1.0
+                    elif term > 0:
+                        f_u = min(1.0, max(0.0, (term - left) / term))
+                        left = max(0.0, left - term)
+                    else:
+                        f_u = 0.0
+                    risk[u] = -math.expm1(-rate * w_ * f_u * dt)
+                over = 1.0 - cap / load if load > cap else 0.0
+                at_risk = any(r > 0 for r in risk.values())
+            else:
+                over = 1.0 - cap / load if load > cap else 0.0
+                risk = {u: -math.expm1(-rate * over * w_ * dt) for u, w_, _, _ in terms}
+                at_risk = load > cap
+            leaving: list[FeatureId] = []
+            if at_risk:
+                own = [
+                    u
+                    for u in state.units.ids
+                    if state.owner[u] == pol and state.controller[u] == pol
+                ]
+                leaving = [
+                    u
+                    for u, _, _, _ in terms
+                    if float(ctx.substream("holding", str(pol), f"{t:g}", str(u)).random())
+                    < risk[u]
+                ]
+                if len(leaving) >= len(own):
+                    leaving = []
+            if record:
+                self._record_holding(
+                    ctx, state, pol, terms, people, measure, risk, load, cap, set(leaving)
+                )
+            if not leaving:
                 continue
             back: dict[FeatureId, list[FeatureId]] = {}
             free: list[FeatureId] = []
@@ -3507,8 +3668,17 @@ class BorderModel(HistoricalBorders):
                 unit="units",
                 region=str(pol),
                 causes=(
-                    Cause("holding load", load, "people", detail="sum (1-kappa) P / phi"),
-                    Cause("holding capacity", cap, "people", detail="r_g g S"),
+                    *(
+                        (
+                            Cause("holding load", load, "soldiers", detail="sum (1-kappa) R / phi"),
+                            Cause("holding capacity", cap, "soldiers", detail="g_s S"),
+                        )
+                        if soldiers
+                        else (
+                            Cause("holding load", load, "people", detail="sum (1-kappa) P / phi"),
+                            Cause("holding capacity", cap, "people", detail="r_g g S"),
+                        )
+                    ),
                     Cause("overload", over),
                     Cause("holding_rate", rate, "per year"),
                     *(Cause(f"back to {gv}", float(len(us)), "units") for gv, us in back.items()),
@@ -3524,6 +3694,65 @@ class BorderModel(HistoricalBorders):
             "secession",
             detail="holding capacity",
         )
+
+    def _record_holding(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        pol: FeatureId,
+        terms: Sequence[tuple[FeatureId, float, float, float]],
+        people: Mapping[FeatureId, float],
+        measure: Mapping[FeatureId, float],
+        risk: Mapping[FeatureId, float],
+        load: float,
+        cap: float,
+        lost: set[FeatureId],
+    ) -> None:
+        """``holding_record``: the ``holding`` row of ``pol`` and the ``holding_units`` rows
+        of its new units (no draw; the supply cost from the capital alone is one more route
+        search, for the diagnostics of ``supply_integration``)."""
+        lam, tau = param(self.params.lambda_logistics), param(self.params.integration_years)
+        places = self._places(ctx, state)
+        seat = self._seat.get(pol) if self.params.capital else None
+        if seat is None or state.controller.get(seat) != pol:
+            capital = state.polities[pol].capital
+            seat = next(
+                (
+                    u
+                    for u in state.units.ids
+                    if state.controller[u] == pol
+                    and capital is not None
+                    and any(c == capital for c, _ in places.cities[u])
+                ),
+                None,
+            )
+        alone = supply_costs(ctx.graph, [places.node[seat]]) if seat is not None else None
+        out = sum(1 for _, _, c, _ in terms if not math.isfinite(c))
+        ctx.record(
+            "holding",
+            polity=str(pol),
+            load=load,
+            capacity=cap,
+            units=len(terms),
+            unreachable=out,
+            lost=len(lost),
+        )
+        for u, w_, c, term in terms:
+            ca = float(alone[places.node[u]]) if alone is not None else math.nan
+            ctx.record(
+                "holding_units",
+                unit=str(u),
+                polity=str(pol),
+                age=-tau * math.log(w_),
+                kappa=1.0 - w_,
+                cost=c / lam,
+                cost_capital=ca / lam,
+                people=people.get(u, 0.0),
+                measure=measure.get(u, 0.0),
+                load=term,
+                risk=risk.get(u, 0.0),
+                lost=u in lost,
+            )
 
     def _held_elsewhere(self, u: FeatureId, w: War) -> bool:
         """Whether ``u`` is occupied in a war other than ``w`` (that war's peace or

@@ -103,6 +103,8 @@ from eranshahr.systems.common import (
     LIVELIHOODS,
     MILITARY_GRAIN,
     MILITARY_STRENGTH,
+    MOBILIZABLE,
+    MOBILIZATION_WEIGHT,
     MODEL_WARS,
     POLITIES,
     POLITY_STATE,
@@ -145,6 +147,20 @@ class PolityParams:
     """The share of a node's farm labour in the herding livelihoods from which its herders
     count as a herding community (``herder_mobilization``; 0.5: herding predominates,
     Khazanov 1984's criterion of pastoral nomadism, the cut itself 【仮置】). 0: every herder."""
+
+    mobilizable: bool = False
+    """Write the state ``mobilizable`` (each node's herders at ``herder_threshold`` and
+    ``μ_h``; zeros and 0 without herder mobilisation) for the border model's potential
+    resistance (``BorderModelParams.holding_resistance``). The run is the same either way
+    unless that reads it."""
+    integrated_mobilization: bool = False
+    """Raise new land only as far as it is integrated (``BorderModelParams.
+    holding_mobilization``, condition B4 of ``docs/g6-expansion-diagnosis.md`` §18): with
+    the state ``mobilization_weight`` ``w`` (per node, ``κ_u`` on new land, 1 elsewhere),
+    ``soldiers_p = min(grain_p / soldier_cost, mobilization * Σ w (P - H)) + μ_h Σ w H``:
+    the people and herders of new land count at ``κ_u`` toward the soldiers (the grain, the
+    tax, stays whole: candidate 4's tax efficiency would weigh it by the same ``w``).
+    Without the state (before the border model's first year), ``w`` = 1."""
 
     herding_record: float | None = None
     """Diagnostic (G-6, ``docs/evaluation-criteria.md`` §3): the ``polity`` table gets the
@@ -197,6 +213,12 @@ class PolitySystem(System):
             self.outputs = (*self.outputs, MILITARY_GRAIN)
         elif self.params.herding_record is not None:
             self.optional = (*self.optional, LIVELIHOODS)
+        if self.params.mobilizable:
+            if LIVELIHOODS not in self.optional:
+                self.optional = (*self.optional, LIVELIHOODS)
+            self.outputs = (*self.outputs, MOBILIZABLE)
+        if self.params.integrated_mobilization:
+            self.optional = (*self.optional, MOBILIZATION_WEIGHT)
         self.after = ("war",)
         self.step = 1.0
         self._loss_column = False
@@ -342,9 +364,18 @@ class PolitySystem(System):
             )
         herders: Mapping[FeatureId, float] | None = None
         mu_h = 0.0
+        node_herders: NDArray[np.float64] | None = None
         if self.params.herder_mobilization is not None:
-            herders = m.totals(self._herders(ctx))
+            node_herders = self._herders(ctx)
+            herders = m.totals(node_herders)
             mu_h = param(self.params.herder_mobilization)
+        raised_pop: Mapping[FeatureId, float] = pop
+        raised_herders = herders
+        if self.params.integrated_mobilization and MOBILIZATION_WEIGHT in ctx.state:
+            w = np.asarray(ctx.state[MOBILIZATION_WEIGHT], dtype=np.float64)
+            raised_pop = m.totals(w * np.asarray(ctx.state[POPULATION], dtype=np.float64))
+            if node_herders is not None:
+                raised_herders = m.totals(w * node_herders)
         herding: Mapping[FeatureId, float] | None = None
         rec = self.params.herding_record
         if rec is not None:
@@ -360,15 +391,20 @@ class PolitySystem(System):
             dues = m.property(f, "trade_tax_rate") * trade[f]
             cost = m.property(f, "soldier_cost")
             h = 0.0 if herders is None else min(float(herders[f]), float(pop[f]))
+            if raised_pop is pop:
+                h_r, pop_r = h, pop[f]
+            else:  # integrated_mobilization: new land raised at κ
+                pop_r = float(raised_pop[f])
+                h_r = 0.0 if raised_herders is None else min(float(raised_herders[f]), pop_r)
             soldiers = min(
                 grain / cost if cost > 0 else 0.0,
-                m.property(f, "mobilization") * (pop[f] - h),  # pop - 0.0 is pop exactly
+                m.property(f, "mobilization") * (pop_r - h_r),  # pop - 0.0 is pop exactly
             )
             military_grain = soldiers * cost
             pay[f] = military_grain
             herder_soldiers = 0.0
             if herders is not None:  # fed by their herds: no grain (module docstring)
-                herder_soldiers = mu_h * h
+                herder_soldiers = mu_h * h_r
                 soldiers += herder_soldiers
             strength[f] = m.property(f, "military_quality") * soldiers
             ctx.record(
@@ -393,6 +429,15 @@ class PolitySystem(System):
         out: dict[str, Any] = {MILITARY_STRENGTH: MappingProxyType(strength)}
         if herders is not None:
             out[MILITARY_GRAIN] = MappingProxyType(pay)
+        if self.params.mobilizable:
+            out[MOBILIZABLE] = MappingProxyType(
+                {
+                    "herders": node_herders
+                    if node_herders is not None
+                    else np.zeros(ctx.mesh.n_nodes),
+                    "mu_h": mu_h,
+                }
+            )
         return out
 
 

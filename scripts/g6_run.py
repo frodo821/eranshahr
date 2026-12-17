@@ -163,7 +163,54 @@ class WorldModelledHolding(WorldModelled):
     model_params = world_model_params(holding_capacity=True)
 
 
+HOLD = {"holding_capacity": True, "holding_record": True}
+"""Candidate 8 (3) with the holding tables (a diagnostic: the run is the same either way)."""
+RAISED = {**WORLD_HERDER_PARAMS, "mobilizable": True}
+"""The polity system writes the herders it raises (the potential resistance's ``H``)."""
+
+
+class WorldModelledHoldBase(WorldModelled):
+    """Holding capacity, the baseline of ``docs/g6-expansion-diagnosis.md`` §18: candidate 8
+    (3) as ``runs/g6-ces-hold``, with the holding tables."""
+
+    model_params = world_model_params(**HOLD)
+
+
+class WorldModelledHoldB1(WorldModelled):
+    """B1: the load in potential resistance, the capacity in soldiers."""
+
+    model_params = world_model_params(**HOLD, holding_resistance=True)
+    herder_params: ClassVar[Mapping[str, Any]] = RAISED
+
+
+class WorldModelledHoldB2(WorldModelled):
+    """B2: the load in people (as now), the units lost by supply cost."""
+
+    model_params = world_model_params(**HOLD, holding_supply_order=True)
+
+
+class WorldModelledHoldB3(WorldModelled):
+    """B3: B1 and B2."""
+
+    model_params = world_model_params(**HOLD, holding_resistance=True, holding_supply_order=True)
+    herder_params: ClassVar[Mapping[str, Any]] = RAISED
+
+
+class WorldModelledHoldB4(WorldModelled):
+    """B4: B3, and new land raised only as far as it is integrated."""
+
+    model_params = world_model_params(
+        **HOLD, holding_resistance=True, holding_supply_order=True, holding_mobilization=True
+    )
+    herder_params: ClassVar[Mapping[str, Any]] = {**RAISED, "integrated_mobilization": True}
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
+    "hold-base": WorldModelledHoldBase,
+    "hold-b1": WorldModelledHoldB1,
+    "hold-b2": WorldModelledHoldB2,
+    "hold-b3": WorldModelledHoldB3,
+    "hold-b4": WorldModelledHoldB4,
     "ab+herd+area": WorldModelledAreaCap,
     "ab+herd+people": WorldModelledPeopleCap,
     "ab+herd+hold": WorldModelledHolding,
@@ -1473,6 +1520,7 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=16)
+    ap.add_argument("--first-seed", type=int, default=0, help="seeds first-seed .. first-seed+n-1")
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--analyse-only", action="store_true")
@@ -1512,10 +1560,10 @@ def main() -> int:
             say(f"member {seed} done in {s:.1f}s")
 
         t = time.perf_counter()
-        run_ensemble(
-            factory, range(args.n), out / "members", workers=args.workers, progress=progress
-        )
-        summary["ensemble"] = {"members": args.n, "workers": args.workers, "variant": args.variant,
+        seeds = range(args.first_seed, args.first_seed + args.n)
+        run_ensemble(factory, seeds, out / "members", workers=args.workers, progress=progress)
+        summary["ensemble"] = {"members": args.n, "first_seed": args.first_seed,
+                               "workers": args.workers, "variant": args.variant,
                                "wall_seconds": time.perf_counter() - t, "member_seconds": secs}  # fmt: skip
         summary_path.write_text(json.dumps(summary, indent=1, default=str))
     if args.summary_out is not None:
