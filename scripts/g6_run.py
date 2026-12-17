@@ -4,7 +4,7 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
 0-200 CE. Nothing is fitted: history is one draw, the run asks whether anything is
 *obviously wrong* (the plausibility checklist of ``docs/global.md`` §6 G6).
 
-    uv run python scripts/g6_run.py [--n 16] [--workers 5] [--out data/cache/runs/g6-r3]
+    uv run python scripts/g6_run.py [--n 16] [--workers 5] [--out data/cache/runs/g6-r4] [--fig g6r4]
     uv run python scripts/g6_run.py --timing        # one member each, historical and model
     uv run python scripts/g6_run.py --analyse-only
 
@@ -17,7 +17,8 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
    (flicker, caps, the date line, the poles, water), the Near East against the regional
    ``ModelledOnset`` distributions (``runs/p6d_dist2/dist.json``), and the polities' areas
    against the G5 timeline (supporting only).
-4. Figures ``data/cache/figures/g6_*.png`` (and ``g6_polities.mp4``).
+4. Figures ``data/cache/figures/<fig>_*.png`` (and ``<fig>_polities.mp4``; ``--fig``, default
+   ``g6``: the first runs' figures; ``g6r4`` for ``runs/g6-r4``).
 
 Writes ``summary.json`` to ``--out``.
 """
@@ -1304,9 +1305,11 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--analyse-only", action="store_true")
     ap.add_argument("--timing", action="store_true", help="only the timing of one member each")
+    ap.add_argument("--fig", default=FIG, help="prefix of the figures (keeps an earlier run's)")
     args = ap.parse_args()
+    globals()["FIG"] = args.fig
     paths = DataPaths.default()
-    out = args.out or paths.cache_dir("runs", "g6-r3")
+    out = args.out or paths.cache_dir("runs", "g6-r4")
     out.mkdir(parents=True, exist_ok=True)
     figs = paths.cache_dir("figures")
     figs.mkdir(parents=True, exist_ok=True)

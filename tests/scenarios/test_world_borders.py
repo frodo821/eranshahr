@@ -1,6 +1,7 @@
 """The global historical mode (G5) on the real data: the units, the Cliopatria timeline of
 0-200 CE (every name mapped, the curated events covering units, the replay exact at every
-break) and a few years of the run with polities on top of the economy."""
+break) and a few years of the run with polities on top of the economy; the model mode
+(G6): the capitals at the branch and the Antonine plague on the timeline's Rome."""
 
 from __future__ import annotations
 
@@ -99,3 +100,89 @@ def test_world_modelled_short_run() -> None:
     bad = dataclasses.replace(WorldModelled.model_params, whole_polity_shares=True)
     with pytest.raises(ValueError, match="closed"):
         WorldModelled(inp, model=bad).border_params(None)  # type: ignore[arg-type]
+    # the listed capitals are taken up at the branch where the polity holds the seat's
+    # unit; elsewhere skipped, and the polity takes its most populous unit
+    seats = WorldModelled(inp).capital_units()
+    at = {
+        e.region: e.summary
+        for e in sim.log.query(kind="capital")
+        if e.t == 1.0 and "most populous" not in e.summary
+    }
+    skipped = {e.region for e in sim.log.query(kind="capital_skipped") if e.t == 1.0}
+    for pol, u in seats.items():
+        assert (str(pol) in skipped) != (hist[u] == pol)
+        if hist[u] == pol:
+            assert f"at {u} " in at[str(pol)]
+    assert skipped == {
+        "polity:goguryeo",
+        "polity:thracian_kingdom",
+        "polity:kingdom_of_axum",
+        "polity:hadhramaut",
+        "polity:early_pandyas",
+    }
+
+
+def test_world_capitals_table() -> None:
+    """One seat per polity, in range, each with a source; resolved to land units, those
+    of the large polities held by them at the branch; ``capitals=()`` adds none."""
+    from scenarios.world import world_inputs
+    from scenarios.world_model import BRANCH, WORLD_CAPITALS, WorldModelled
+
+    polities = [c.polity for c in WORLD_CAPITALS]
+    assert len(set(polities)) == len(polities)
+    for c in WORLD_CAPITALS:
+        assert str(c.polity).startswith("polity:")
+        assert -180 <= c.lon <= 180
+        assert -90 <= c.lat <= 90
+        assert c.source
+    inp = world_inputs()
+    w = WorldModelled(inp)
+    seats = w.capital_units()
+    units = w.history().units
+    own = w.history().timeline.owner_at(BRANCH)
+    assert set(seats) == set(polities)
+    for u in seats.values():
+        assert not units.properties(u).get("water")
+    for slug in (
+        "roman_empire",
+        "han_dynasty",
+        "parthian_empire",
+        "xiongnu",
+        "satavahana_dynasty",
+        "indo_scythians",
+        "yuezhi",
+        "kingdom_of_armenia",
+    ):
+        pol = f"polity:{slug}"
+        assert str(own[seats[pol]]) == pol  # type: ignore[index]
+    m = w.border_params(None)  # type: ignore[arg-type]
+    assert {(p, u) for p, u, _ in m.capitals} == set(seats.items())
+    assert {t for _, _, t in m.capitals} == {BRANCH}
+    assert WorldModelled(inp, capitals=()).border_params(None).capitals == ()  # type: ignore[arg-type]
+
+
+def test_world_modelled_plague_on_the_timeline() -> None:
+    """The Antonine plague of the model mode strikes the timeline's Roman Empire of 165
+    (fixed nodes); ``plague="model"`` keeps G5's rule (the model's Rome); G5 unchanged."""
+    from scenarios.world import world_inputs
+    from scenarios.world_borders import ROME, WorldHistorical
+    from scenarios.world_model import PLAGUE_MAP_YEAR, WorldModelled, timeline_nodes
+
+    inp = world_inputs()
+    p = {"antonine_mortality": 0.1}
+    w = WorldModelled(inp)
+    (shock,) = w.system_params(p)["demography"].shocks
+    h = w.history()
+    nodes = timeline_nodes(h.units, h.timeline, ROME, PLAGUE_MAP_YEAR)
+    assert shock.polities == ()
+    assert shock.nodes == tuple(nodes.tolist())
+    rome = [u for u, o in h.timeline.owner_at(165.0).items() if o == ROME]
+    assert len(nodes) == sum(len(h.units.nodes_of(u)) for u in rome) > 100
+    (old,) = WorldModelled(inp, plague="model").system_params(p)["demography"].shocks
+    assert old.polities == (ROME,)
+    assert old.nodes == ()
+    assert old.rate == shock.rate
+    (g5,) = WorldHistorical(inp).system_params(p)["demography"].shocks
+    assert g5 == old
+    with pytest.raises(ValueError, match="plague"):
+        WorldModelled(inp, plague="nowhere")

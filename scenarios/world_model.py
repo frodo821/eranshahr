@@ -25,15 +25,25 @@ node-set units, 0-200 CE.
   is whole. :meth:`WorldModelled.border_params` refuses ``external``, ``entries``,
   ``gateways`` and ``whole_polity_shares``; :func:`~scenarios.world_borders.records`
   already refuses the ``external_strength`` property;
-- **capitals**: none is given (【仮置】 :data:`WORLD_CAPITALS` empty): every polity takes
-  its most populous unit it owns and holds (the model's rule for a polity without a
-  capital, §13.21), and moves it when it loses it;
+- **capitals** (:data:`WORLD_CAPITALS`, owner's decision 5 of G6): the historical seats
+  of the polities of the 1 CE map (Rome, Chang'an, Ctesiphon, ...; longitude and latitude
+  with sources, scenario data, not fitted), each resolved to the land unit of the nearest
+  land node (:func:`capital_units`; most seats are not among the Reba cities) and given
+  to the model from the branch (``BorderModelParams.capitals``). A polity that does not
+  hold its seat's unit at the branch (the map gives it to another polity or to none)
+  takes no capital from the table (a ``capital_skipped`` event) and, like a polity
+  without an entry, takes its most populous unit it owns and holds (the model's rule,
+  §13.21); a lost capital moves the same way. ``WorldModelled(capitals=())``: none (the
+  first G6 run);
 - **wars' pressure**: the war system turns the model's wars (onsets, renewals, civil wars)
   into deaths and flight near the frontier (``WarSystem``, the regional mechanism); no war
   hook is given after the branch (no scripted war or conquest);
-- **boundary inputs**: the Antonine plague (165-180, in the units the Roman Empire holds
-  each year, as G5; in the model mode that is the model's Rome) stays. Trade stays off
-  (G5 owner's decision 5).
+- **boundary inputs**: the Antonine plague (165-180, the G5 prior of its mortality) hits
+  the nodes of the units the *timeline* gives the Roman Empire in 165
+  (:data:`PLAGUE_MAP_YEAR`), whoever holds them in the model (owner's decision 6 of G6:
+  the boundary input independent of the model's borders). ``WorldModelled(plague=
+  "model")``: the units the model's Rome holds each year (G5's rule, the first G6 run;
+  nothing once the model's Rome has fallen). Trade stays off (G5 owner's decision 5).
 
 Not modelled (the scope of the regional model): wars into unowned land (``polity:none``:
 the land Cliopatria leaves to no polity stays unowned; polities are born only of
@@ -48,24 +58,36 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
+import numpy as np
+from numpy.typing import NDArray
+
 from eranshahr.data import DataPaths
+from eranshahr.data.borders import Timeline
 from eranshahr.engine.system import System
-from eranshahr.features.ids import FeatureId
+from eranshahr.features.ids import FeatureId, feature_id
+from eranshahr.features.node_units import NodeUnits
 from eranshahr.scenario.dsl import Params
+from eranshahr.space.sphere import lonlat_to_unit
 from eranshahr.state.borders import Suppression
 from eranshahr.systems import BorderModel, BorderModelParams, PolitySystem, WarParams, WarSystem
 from scenarios.sasanian_borders import ONSET_PARAMS
 from scenarios.world import WorldBaseline, WorldInputs
-from scenarios.world_borders import UnitParams, WorldHistorical
+from scenarios.world_borders import ANTONINE_SPAN, ROME, UnitParams, WorldHistorical
 
 __all__ = [
     "BRANCH",
+    "PLAGUE_MAP_YEAR",
+    "PLAGUE_MODES",
     "WORLD_CAPITALS",
     "WORLD_ONSET_PARAMS",
+    "WorldCapital",
     "WorldModelled",
     "WorldModelledNoWarPressure",
+    "capital_units",
+    "timeline_nodes",
 ]
 
 BRANCH: Final = 1.0
@@ -73,32 +95,335 @@ BRANCH: Final = 1.0
 timeline's first break is 0 (``docs/global.md`` §1.2). Override with
 ``WorldModelled(branch=...)``."""
 
-WORLD_CAPITALS: Final[tuple[tuple[FeatureId, FeatureId, float], ...]] = ()
-"""【仮置】 The capitals at the branch (``BorderModelParams.capitals``): none. Every polity
-takes its most populous unit it owns and holds (the model's rule, §13.21). A list of the
-historical seats (Rome, Chang'an, Ctesiphon, ...) as Reba city ids is scenario data to
-add (owner's decision)."""
+
+@dataclass(frozen=True)
+class WorldCapital:
+    """A polity's seat at the branch (scenario data): the polity, the seat's name, its
+    longitude and latitude (degrees; the Pleiades representative point where Pleiades has
+    the place), the source, and a note (the alternatives; 【仮置】 or 要確認 where the
+    seat at 1 CE is uncertain)."""
+
+    polity: FeatureId
+    name: str
+    lon: float
+    lat: float
+    source: str
+    note: str = ""
+
+
+def _p(slug: str) -> FeatureId:
+    return feature_id("polity", slug)
+
+
+WORLD_CAPITALS: Final[tuple[WorldCapital, ...]] = (
+    WorldCapital(
+        ROME,
+        "Roma",
+        12.4917,
+        41.8899,
+        "Pleiades 423025; Talbert (ed.) 2000, Barrington Atlas",
+    ),
+    WorldCapital(
+        _p("han_dynasty"),
+        "Chang'an",
+        108.88,
+        34.31,
+        "Hanshu 28A (Dili zhi, Jingzhao yin); Bielenstein 1980, The Bureaucracy of Han "
+        "Times; Twitchett & Loewe (eds.) 1986, The Cambridge History of China 1 (the Han "
+        "city's ruins north-west of Xi'an, 要確認 the point)",
+        "the Western Han's capital (202 BCE - 23 CE); the Eastern Han moved to Luoyang in 25: "
+        "not scripted (after the branch the moves are the model's)",
+    ),
+    WorldCapital(
+        _p("parthian_empire"),
+        "Ctesiphon",
+        44.5812,
+        33.0947,
+        "Pleiades 893976; Strabo 16.1.16 (the Parthian kings' winter residence); "
+        "Bivar 1983, in The Cambridge History of Iran 3(1)",
+        "【仮置】 the Arsacid court moved between residences: Ctesiphon (winter), Ecbatana "
+        "(summer, Pleiades 903021), earlier Hecatompylos and Mithradatkert/Nisa; Ctesiphon "
+        "is the main seat of the 1st century",
+    ),
+    WorldCapital(
+        _p("xiongnu"),
+        "Longcheng (approx.)",
+        102.8,
+        47.2,
+        "Shiji 110 and Hanshu 94A (the chanyu's assembly at Longcheng in the fifth month); "
+        "Di Cosmo 2002, Ancient China and Its Enemies",
+        "【仮置】 location unknown: a point in the upper Orkhon valley (Arkhangai, the core of "
+        "the Xiongnu elite cemeteries, Gol Mod and Noyon Uul), ±1°; the chanyu's court moved "
+        "seasonally",
+    ),
+    WorldCapital(
+        _p("satavahana_dynasty"),
+        "Pratishthana (Paithan)",
+        75.3854,
+        19.4680,
+        "Pleiades 50192 (Paithana); Ptolemy, Geography 7.1 (Baithana, royal seat of "
+        "Siroptolemaios); Thapar 2002, Early India",
+        "要確認 for 1 CE: Ptolemy's notice is of the 2nd century; the early Satavahana seat "
+        "is debated (Junnar, Dhanyakataka/Amaravati later)",
+    ),
+    WorldCapital(
+        _p("indo_scythians"),
+        "Mathura",
+        77.6788,
+        27.4835,
+        "Pleiades 59931 (Methora); the Mathura Lion Capital (satraps Rajuvula and Sodasa, "
+        "c. 1 CE); Thapar 2002, Early India",
+        "【仮置】 the Indo-Scythian kings (Azes) ruled from Taxila (Sirkap) until Gondophares "
+        "took it (c. 20-46); the 1 CE map already gives Taxila to the Indo-Parthians, so the "
+        "seat of the map's Indo-Scythian lands is the satraps' Mathura",
+    ),
+    WorldCapital(
+        _p("indo_parthians"),
+        "Taxila (Sirkap)",
+        72.8152,
+        33.7457,
+        "Pleiades 60083; Marshall 1951, Taxila; Thapar 2002, Early India",
+        "【仮置】 Gondophares I (c. 19-46) held Taxila (the Takht-i-Bahi inscription); before "
+        "him the Indo-Parthian seat lay in Sistan/Arachosia (unlocated)",
+    ),
+    WorldCapital(
+        _p("yuezhi"),
+        "Bactra (approx. Jianshi)",
+        66.9011,
+        36.7679,
+        "Pleiades 961886 (Bactra/Zariaspa); Hanshu 96A (the Da Yuezhi king at Jianshi "
+        "cheng); Hulsewé & Loewe 1979, China in Central Asia",
+        "【仮置】 the identification of Jianshi (Hou Hanshu: Lanshi) is debated: Bactra, or "
+        "Dalverzin Tepe / Khalchayan north of the Oxus",
+    ),
+    WorldCapital(
+        _p("himyarite_kingdom"),
+        "Zafar",
+        44.40,
+        14.21,
+        "Periplus Maris Erythraei 23 (Saphar the metropolis, Charibael's seat); Casson 1989, "
+        "The Periplus Maris Erythraei",
+    ),
+    WorldCapital(
+        _p("kingdom_of_kush"),
+        "Meroe",
+        33.7119,
+        16.9369,
+        "Pleiades 805630; Edwards 2004, The Nubian Past",
+    ),
+    WorldCapital(
+        _p("kingdom_of_armenia"),
+        "Artaxata",
+        44.5752,
+        39.8819,
+        "Pleiades 874361; Strabo 11.14.6; Garsoïan 1997, in Hovannisian (ed.), The Armenian "
+        "People from Ancient to Modern Times 1",
+    ),
+    WorldCapital(
+        _p("wusun"),
+        "Chigu (approx.)",
+        78.4,
+        42.4,
+        "Hanshu 96B (the Kunmi's seat at Chigu, the Red Valley city); Hulsewé & Loewe 1979, "
+        "China in Central Asia",
+        "【仮置】 location unknown: a point east of Lake Issyk-Kul (Karakol), ±1°",
+    ),
+    WorldCapital(
+        _p("goguryeo"),
+        "Jolbon (Wunü Shan)",
+        125.41,
+        41.32,
+        "Samguk sagi 13 (Goguryeo bongi: Jolbon, then Gungnae from 3 CE); Barnes 2001, State "
+        "Formation in Korea (要確認)",
+        "要確認: the move to Gungnae (Ji'an, 126.18 E, 41.13 N) is dated 3 CE; not scripted",
+    ),
+    WorldCapital(
+        _p("thracian_kingdom"),
+        "Bizye",
+        27.7653,
+        41.5727,
+        "Pleiades 511190; Strabo 7 fr. 48; Sullivan 1990, Near Eastern Royalty and Rome (要確認)",
+        "要確認: the seat of the Sapaean-Astaean kings (Rhoemetalces I)",
+    ),
+    WorldCapital(
+        _p("zapotec_civilization"),
+        "Monte Albán",
+        -96.767,
+        17.044,
+        "Marcus & Flannery 1996, Zapotec Civilization",
+    ),
+    WorldCapital(
+        _p("mauretania"),
+        "Iol Caesarea",
+        2.1918,
+        36.6071,
+        "Pleiades 295279; Roller 2003, The World of Juba II and Kleopatra Selene",
+        "Volubilis was a second, western royal centre",
+    ),
+    WorldCapital(
+        _p("kingdom_of_cappadocia"),
+        "Mazaka (Caesarea)",
+        35.4744,
+        38.7264,
+        "Pleiades 629035; Strabo 12.2.7-9",
+    ),
+    WorldCapital(
+        _p("kingdom_of_axum"),
+        "Aksum",
+        38.72,
+        14.13,
+        "Periplus Maris Erythraei 4 (the metropolis of the Axomites); Phillipson 1998, "
+        "Ancient Ethiopia",
+        "要確認 for 1 CE: the Periplus is of the mid-1st century",
+    ),
+    WorldCapital(
+        _p("kingdom_of_pontus"),
+        "Kabeira (Sebaste)",
+        37.0201,
+        40.5892,
+        "Pleiades 857177; Strabo 12.3.31 (Pythodoris' royal residence)",
+        "要確認: Amaseia was the older royal city",
+    ),
+    WorldCapital(
+        _p("caucasian_albania"),
+        "Kabalaka",
+        47.8458,
+        40.9814,
+        "Pleiades 863768 (Chabala); Pliny, Natural History 6.29",
+    ),
+    WorldCapital(
+        _p("hadhramaut"),
+        "Shabwa",
+        47.01,
+        15.37,
+        "Pliny, Natural History 6.155 (Sabota); Periplus Maris Erythraei 27; Pleiades 906027 "
+        "(Sabbatha, unlocated; the point is the excavated site)",
+    ),
+    WorldCapital(
+        _p("anuradhapura"),
+        "Anuradhapura",
+        80.40,
+        8.35,
+        "Mahavamsa 10; Coningham 1999, Anuradhapura 1 (要確認)",
+    ),
+    WorldCapital(
+        _p("cimmerian_bosporus"),
+        "Panticapaeum",
+        36.4686,
+        45.3510,
+        "Pleiades 854719; Strabo 7.4.4",
+    ),
+    WorldCapital(
+        _p("indo_greeks"),
+        "Sagala",
+        74.5415,
+        32.2382,
+        "Pleiades 59812 (Euthymedeia/Sangala); Milindapañha 1 (Menander's capital); "
+        "Narain 1957, The Indo-Greeks",
+        "【仮置】 the last Indo-Greek kings (Strato II, to c. 10 CE) are placed in eastern "
+        "Punjab; their seat is not attested",
+    ),
+    WorldCapital(
+        _p("judea"),
+        "Jerusalem",
+        35.2350,
+        31.7772,
+        "Pleiades 687928; Josephus, Jewish Antiquities 17",
+    ),
+    WorldCapital(
+        _p("early_cholas"),
+        "Uraiyur",
+        78.6796,
+        10.6873,
+        "Pleiades 50020 (Orthoura); Ptolemy, Geography 7.1 (royal seat of Sora)",
+        "Kaveripattinam (Puhar) was the Chola port",
+    ),
+    WorldCapital(
+        _p("early_pandyas"),
+        "Madurai",
+        78.1225,
+        9.9084,
+        "Pleiades 50138 (Modoura); Ptolemy, Geography 7.1 (royal seat of Pandion)",
+    ),
+)
+"""The capitals at the branch (owner's decision 5 of G6): the seats of the polities of the
+1 CE map, from the branch (:class:`WorldModelled` resolves each to a unit with
+:func:`capital_units`). 27 of the map's 28 polities: the Maya city-states have no single
+seat and take their most populous unit. The seats of the Indo-Scythians, the
+Indo-Parthians, the Yuezhi, the Xiongnu, the Wusun, the Parthians and the Indo-Greeks are
+【仮置】 (see each note and ``docs/global.md`` G6). Later moves are the model's (no
+historical move after the branch is scripted)."""
+
 
 WORLD_ONSET_PARAMS: Final[Mapping[str, Any]] = {
     **ONSET_PARAMS,
     "onset_history": (),
-    "capitals": WORLD_CAPITALS,
+    "capitals": (),
 }
 """The border model's parameters on the globe: the regional ``ONSET_PARAMS`` (onset with
 ``h_0`` = 0.01, information peace hazard, collapse only when losing, material exhaustion
 recovering in 7 years without a war-year term, field share 0.2 with winter quarters,
 civil-war pressure, capitals; weariness of each war off) with its two pieces of Sasanian
-data emptied: no wars before the branch (the pairs' rivalry ``R`` starts at 0) and no
-listed capitals (:data:`WORLD_CAPITALS`). Not re-tuned."""
+data emptied: no wars before the branch (the pairs' rivalry ``R`` starts at 0) and none
+of the Sasanian capitals (the globe's, :data:`WORLD_CAPITALS`, need the units:
+:class:`WorldModelled` resolves them and adds them to these). Not re-tuned."""
+
+PLAGUE_MAP_YEAR: Final = ANTONINE_SPAN[0]
+"""The year of the timeline whose Roman Empire the Antonine plague hits in the model mode
+(165, its first year; ``WorldModelled(plague="timeline")``, the default)."""
+
+PLAGUE_MODES: Final = ("timeline", "model")
+"""Where the Antonine plague strikes in the model mode: ``"timeline"``, the nodes of the
+units the timeline gives the Roman Empire in :data:`PLAGUE_MAP_YEAR` (owner's decision 6
+of G6); ``"model"``, the units the model's Rome holds each year (G5's rule; the first G6
+run)."""
+
+
+def capital_units(
+    units: NodeUnits, node_xyz: NDArray[np.float64], capitals: Sequence[WorldCapital]
+) -> dict[FeatureId, FeatureId]:
+    """Each capital's unit (by polity): the unit of the land node nearest its longitude
+    and latitude (great circle; the nodes of water units are skipped: at 100 km the node
+    nearest a coastal seat, as Rome's or Panticapaeum's, can be a sea node). ``node_xyz``:
+    the mesh's nodes on the unit sphere. ``ValueError`` for two capitals of one polity."""
+    out: dict[FeatureId, FeatureId] = {}
+    if not capitals:
+        return out
+    land = np.concatenate(
+        [units.nodes_of(f) for f in units.ids if not units.properties(f).get("water")]
+    )
+    xyz = np.asarray(node_xyz, dtype=np.float64)[land]
+    pts = np.asarray(lonlat_to_unit(np.array([[c.lon, c.lat] for c in capitals])))
+    nearest = land[np.argmax(pts @ xyz.T, axis=1)]
+    for c, n in zip(capitals, nearest.tolist(), strict=True):
+        if c.polity in out:
+            raise ValueError(f"two capitals for {c.polity}")
+        out[c.polity] = units.ids[int(units.labels[n])]
+    return out
+
+
+def timeline_nodes(
+    units: NodeUnits, timeline: Timeline, polity: FeatureId, t: float
+) -> NDArray[np.intp]:
+    """The nodes of the units ``timeline`` gives ``polity`` at ``t`` (ascending)."""
+    held = [u for u, p in timeline.owner_at(t).items() if p == polity]
+    if not held:
+        return np.zeros(0, dtype=np.intp)
+    return np.sort(np.concatenate([units.nodes_of(u) for u in held])).astype(np.intp)
 
 
 class WorldModelled(WorldHistorical):
     """The global model mode (module docstring). ``branch``: the branch year (default
     :data:`BRANCH`); ``model``: the border model's parameters (default
-    :data:`WORLD_ONSET_PARAMS`); the other arguments as :class:`WorldHistorical`."""
+    :data:`WORLD_ONSET_PARAMS`); ``capitals``: the seats at the branch (default
+    :data:`WORLD_CAPITALS`; ``()`` for none), added to ``model.capitals`` (if
+    ``model.capital``); ``plague``: one of :data:`PLAGUE_MODES` (default ``"timeline"``);
+    the other arguments as :class:`WorldHistorical`."""
 
     branch: ClassVar[float] = BRANCH
     model_params: ClassVar[BorderModelParams] = BorderModelParams(**WORLD_ONSET_PARAMS)
+    world_capitals: ClassVar[tuple[WorldCapital, ...]] = WORLD_CAPITALS
+    plague_mode: ClassVar[str] = "timeline"
     war_pressure: ClassVar[bool] = True
     """The war system turns the model's wars into deaths and flight (the regional
     ``ModelledOnset``'s)."""
@@ -111,6 +436,8 @@ class WorldModelled(WorldHistorical):
         *,
         branch: float | None = None,
         model: BorderModelParams | None = None,
+        capitals: Sequence[WorldCapital] | None = None,
+        plague: str | None = None,
         units: UnitParams | None = None,
         suppress: Sequence[str | Suppression] = (),
         properties: Mapping[FeatureId, Mapping[str, float]] | None = None,
@@ -130,9 +457,20 @@ class WorldModelled(WorldHistorical):
         )
         self.branch_year = b
         self.model = model if model is not None else type(self).model_params
+        self.capitals = tuple(type(self).world_capitals if capitals is None else capitals)
+        self.plague = type(self).plague_mode if plague is None else plague
+        if self.plague not in PLAGUE_MODES:
+            raise ValueError(f"plague must be one of {PLAGUE_MODES}, got {self.plague!r}")
+
+    def capital_units(self) -> dict[FeatureId, FeatureId]:
+        """Each listed capital's unit (:func:`capital_units`), by polity."""
+        if self.inputs is None:
+            raise ValueError("the capitals' units need the world inputs")
+        return capital_units(self.history().units, self.inputs.area.mesh.nodes, self.capitals)
 
     def border_params(self, p: Params) -> BorderModelParams:
-        """The model's parameters; ``ValueError`` if they bring polities from outside the
+        """The model's parameters, with the capitals (their units, from the branch) and
+        the start at the branch; ``ValueError`` if they bring polities from outside the
         map (the globe is closed, ``docs/global.md`` §4.6 4) or war hooks (no scripted war
         after the branch)."""
         m = self.model
@@ -152,11 +490,40 @@ class WorldModelled(WorldHistorical):
             )
         if m.wars:
             raise ValueError("no scripted war after the branch (BorderModelParams.wars)")
-        return m if m.start is not None else dataclasses.replace(m, start=self.branch_year)
+        change: dict[str, Any] = {}
+        if m.start is None:
+            change["start"] = self.branch_year
+        if self.capitals and m.capital and self.inputs is not None:
+            seats = self.capital_units()
+            change["capitals"] = (
+                *m.capitals,
+                *((pol, u, self.branch_year) for pol, u in seats.items()),
+            )
+        return dataclasses.replace(m, **change) if change else m
 
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = super().system_params(p)
         sp["war"] = WarParams(loss_table=type(self).war_loss_table)
+        if self.plague == "timeline" and self.inputs is not None:
+            d = sp["demography"]
+            if any(s.polities == (ROME,) for s in d.shocks):
+                h = self.history()
+                nodes = timeline_nodes(h.units, h.timeline, ROME, PLAGUE_MAP_YEAR)
+                sp["demography"] = dataclasses.replace(
+                    d,
+                    shocks=tuple(
+                        dataclasses.replace(
+                            s,
+                            polities=(),
+                            nodes=tuple(nodes.tolist()),
+                            detail=f"{s.detail}; in the timeline's Roman Empire of "
+                            f"{PLAGUE_MAP_YEAR:g} ({len(nodes)} nodes), whoever holds them",
+                        )
+                        if s.polities == (ROME,)
+                        else s
+                        for s in d.shocks
+                    ),
+                )
         return sp
 
     def systems(self, p: Params) -> Sequence[System | str]:

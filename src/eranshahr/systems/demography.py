@@ -9,8 +9,8 @@ war system (same year: it runs first):
    by stores and thinner rations); survivors ``s_f = exp(-μ_f d dt)``;
 2. **war**: ``s_w = exp(-μ_w w dt)``;
 3. **epidemics** (:class:`MortalityShock` hooks: a time window, an annual death rate and
-   a region or a set of polities): ``s_e = Π (1 - rate)^dt`` over active shocks covering
-   the node;
+   a region, a set of polities or fixed nodes): ``s_e = Π (1 - rate)^dt`` over active
+   shocks covering the node;
 4. **births and deaths** of the survivors ``P' = P s_f s_w s_e`` respond to food per
    person (:func:`vital_rates`)::
 
@@ -78,9 +78,11 @@ __all__ = ["DemographyParams", "DemographySystem", "MortalityShock", "vital_rate
 @dataclass(frozen=True)
 class MortalityShock:
     """An epidemic (or any mortality) hook: during ``[start, end)`` the nodes inside
-    ``region`` (or of the ``polities``; everywhere if neither) lose ``rate`` of their
-    population per year (a named polity that no longer exists, as in a model mode where
-    it fell, covers no node). ``detail`` cites the assumption."""
+    ``region`` (or of the ``polities``, or among ``nodes``; everywhere if none; the
+    intersection if several) lose ``rate`` of their population per year (a named polity
+    that no longer exists, as in a model mode where it fell, covers no node). ``nodes``:
+    fixed mesh nodes, whoever holds them (G6: the historical Roman Empire of a year).
+    ``detail`` cites the assumption."""
 
     name: str
     start: float
@@ -89,6 +91,7 @@ class MortalityShock:
     region: Region | None = None
     polities: tuple[FeatureId, ...] = ()
     detail: str = ""
+    nodes: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.start < self.end:
@@ -177,6 +180,10 @@ class DemographySystem(System):
                 for f in shock.polities:
                     if f in m.ids:  # a polity that no longer exists (model mode) has no nodes
                         sel[m.nodes_of(f)] = True
+                mask &= sel
+            if shock.nodes:
+                sel = np.zeros(n, dtype=bool)
+                sel[np.asarray(shock.nodes, dtype=np.intp)] = True
                 mask &= sel
             return mask
 

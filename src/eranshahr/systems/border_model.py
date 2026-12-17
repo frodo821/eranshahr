@@ -652,7 +652,9 @@ class BorderModelParams(BorderParams):
     Off: no capital (the record's ``capital``, unset in the scenarios)."""
     capitals: tuple[tuple[FeatureId, FeatureId, float], ...] = ()
     """``(polity, city, since)``: the capitals of the scenario (needs ``capital``); a later
-    entry of a polity replaces the earlier one at its date."""
+    entry of a polity replaces the earlier one at its date. ``city`` may also name a unit
+    of the run (``unit:...``) where the seat is not among the cities (the globe, G6: a
+    seat's unit resolved from its longitude and latitude)."""
     capital_loss_stress: Param = 0.0
     """Stress a polity takes in the year it loses its capital to another polity (§13.21;
     needs ``capital`` and ``cohesion``; 0: none). No literature value for a pre-modern
@@ -1809,6 +1811,7 @@ class BorderModel(HistoricalBorders):
         t = ctx.t
         places = self._places(ctx, state)
         unit_of = {c: u for u, cs in places.cities.items() for c, _ in cs}
+        unit_ids: set[FeatureId] | None = None
         due: dict[FeatureId, tuple[int, FeatureId]] = {}
         for k, (pol, city, since) in enumerate(self.params.capitals):
             if since <= t + 1e-9 and k not in self._seat_given:
@@ -1823,6 +1826,10 @@ class BorderModel(HistoricalBorders):
             if pol in due:
                 _, city = due[pol]
                 u = unit_of.get(city)
+                if u is None:  # a unit named as the seat (G6)
+                    if unit_ids is None:
+                        unit_ids = set(state.units.ids)
+                    u = city if city in unit_ids else None
                 if u is not None and u in held:
                     self._seat[pol] = u
                     self._mark_seat(state, u)
