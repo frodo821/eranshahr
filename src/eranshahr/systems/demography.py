@@ -79,7 +79,8 @@ __all__ = ["DemographyParams", "DemographySystem", "MortalityShock", "vital_rate
 class MortalityShock:
     """An epidemic (or any mortality) hook: during ``[start, end)`` the nodes inside
     ``region`` (or of the ``polities``; everywhere if neither) lose ``rate`` of their
-    population per year. ``detail`` cites the assumption."""
+    population per year (a named polity that no longer exists, as in a model mode where
+    it fell, covers no node). ``detail`` cites the assumption."""
 
     name: str
     start: float
@@ -174,7 +175,8 @@ class DemographySystem(System):
                     raise KeyError(f"shock {shock.name!r} names polities but there is no layer")
                 sel = np.zeros(n, dtype=bool)
                 for f in shock.polities:
-                    sel[m.nodes_of(f)] = True
+                    if f in m.ids:  # a polity that no longer exists (model mode) has no nodes
+                        sel[m.nodes_of(f)] = True
                 mask &= sel
             return mask
 

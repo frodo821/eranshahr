@@ -475,6 +475,37 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - Werner, S., & Yuen, A. (2005). Making and keeping peace. *International Organization*, 59(2), 261–292.
   https://doi.org/10.1017/S0020818305050095 — 引用箇所: `border_model.py:378, 387`.
 
+### G6 の時代の基準の率（2026-12-17 に Crossref で照合して足したもの）
+
+`docs/global.md` §6 G6 のもっともらしさの検査表で桁を比べる率。合わせ込みには使わない。
+
+- Arbesman, S. (2011). The life-spans of empires. *Historical Methods*, 44(3), 127–129.
+  https://doi.org/10.1080/01615440.2011.577733 — 帝国の寿命は指数分布、λ = 0.46/世紀（平均約 220 年）。 — 引用箇所:
+  `docs/global.md` §6 G6; `scripts/g6_run.py`.
+- Bremer, S. A. (1992). Dangerous dyads: conditions affecting the likelihood of interstate war, 1816–1965. *Journal of Conflict
+  Resolution*, 36(2), 309–341. https://doi.org/10.1177/0022002792036002005 — 隣接する対の戦争の始まり 0.0045/年。 — 引用箇所:
+  `docs/war-onset-survey.md` §2.6; `docs/global.md` §6 G6.
+- Ciliberti, L. (2025). On the life cycle of empires. *Cliodynamics*, 16(2). https://doi.org/10.21237/C7clio.53812
+  — 帝国の寿命の平均 298 年、中央値 210 年。 — 引用箇所: `docs/global.md` §6 G6.
+- Cioffi-Revilla, C., & Lai, D. (1995). War and politics in ancient China, 2700 B.C. to 722 B.C.: measurement and comparative
+  analysis. *Journal of Conflict Resolution*, 39(3), 467–494. https://doi.org/10.1177/0022002795039003004
+  — 古代中国の戦争の始まりの率は近代の約 1 割。 — 引用箇所: `docs/global.md` §6 G6.
+- Hoffman, P. T. (2012). Why was it Europeans who conquered the world? *Journal of Economic History*, 72(3), 601–633.
+  https://doi.org/10.1017/S0022050712000319 — 列強の戦争の年の割合（表 1・2：1550–1900 年に 23–71 %、中国 56 %）。 — 引用箇所:
+  `docs/global.md` §6 G6.
+- Levy, J. S. (1983). *War in the Modern Great Power System, 1495–1975*. University Press of Kentucky.
+  https://doi.org/10.2307/j.ctt130jjmm（DOI は 2014 年の電子版） — 引用箇所: `docs/global.md` §6 G6.
+- Sarkees, M. R., & Wayman, F. W. (2010). *Resort to War, 1816–2007*. CQ Press. https://doi.org/10.4135/9781608718276
+  — Correlates of War の国家間戦争 v4.0（95 の戦争。長さの中央値 5.3 か月、平均 13.7 か月：データ
+  `Inter-StateWarData_v4.0.csv` から 2026-12-17 に計算）。 — 引用箇所: `docs/global.md` §6 G6.
+- Taagepera, R. (1978). Size and duration of empires: growth-decline curves, 3000 to 600 B.C. *Social Science Research*, 7(2),
+  180–196. https://doi.org/10.1016/0049-089X(78)90010-8 — 引用箇所: `docs/global.md` §6 G6.
+- Taagepera, R. (1979). Size and duration of empires: growth-decline curves, 600 B.C. to 600 A.D. *Social Science History*,
+  3(3/4), 115–138. https://doi.org/10.2307/1170959 — 引用箇所: `docs/global.md` §6 G6.
+- Tir, J., Schafer, P., Diehl, P. F., & Goertz, G. (1998). Territorial changes, 1816–1996: procedures and data. *Conflict
+  Management and Peace Science*, 16(1), 89–97. https://doi.org/10.1177/073889429801600105 — 領土の移転 817 件（年に約 4.5）。
+  — 引用箇所: `docs/global.md` §6 G6.
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

@@ -16,6 +16,7 @@ identifier, not a display name.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 from collections.abc import Collection, Iterable
@@ -65,8 +66,10 @@ def feature_id(namespace: str, key: str | int) -> FeatureId:
     return FeatureId(f"{namespace}:{key}")
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def parse_id(text: str) -> FeatureId:
-    """Validate ``text`` as a feature ID (author-chosen or derived) and return it."""
+    """Validate ``text`` as a feature ID (author-chosen or derived) and return it
+    (memoised: a border state validates every unit's id at each change; G6 profile)."""
     namespace, sep, key = text.partition(":")
     if not sep:
         raise ValueError(f"invalid feature id {text!r}: expected '<namespace>:<key>'")

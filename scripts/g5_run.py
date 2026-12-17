@@ -135,7 +135,7 @@ def polity_table(path: Path) -> dict[tuple[float, str], dict[str, float]]:
 def components(units: Any, members: set[Any], through: set[Any]) -> list[set[Any]]:
     """Connected pieces of ``members`` over the unit adjacency, passing also through
     ``through`` (pieces reported without the ``through`` units)."""
-    adj = units.adjacency
+    adj = units.adjacency()
     allowed = members | through
     seen: set[Any] = set()
     out = []
