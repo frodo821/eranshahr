@@ -1370,7 +1370,8 @@ def renewals(sim: Any) -> list[Any]:
 
 def test_a_truce_can_fail_and_the_renewed_war_is_the_model_s() -> None:
     war = War("w-e", 1.0, 3.0, (W, E))
-    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0)
+    # one occupation at most: both sides keep land, so their camps touch (§13.27)
+    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0, max_occupations=1)
     sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
     (first, *_) = renewals(sim)
     treaties = events(sim, "treaty")
@@ -1431,7 +1432,13 @@ def test_a_renewed_war_brings_war_pressure() -> None:
 def test_a_hook_that_starts_during_a_renewal_takes_it_over() -> None:
     w1 = War("w1", 1.0, 2.0, (W, E))
     w2 = War("w2", 5.0, 9.0, (W, E))
-    p = NoArmies(wars=(w1, w2), renewal_hazard=50.0, renewal_decay_years=1e6, peace_hazard=0.0)
+    p = NoArmies(
+        wars=(w1, w2),
+        renewal_hazard=50.0,
+        renewal_decay_years=1e6,
+        peace_hazard=0.0,
+        max_occupations=1,
+    )
     sim = go([BorderModel(p)], state(west=1e3, east=5e3), years=10.0)
     (merged,) = events(sim, "war_merged")
     assert merged.t == 5.0
@@ -1445,6 +1452,53 @@ def test_a_hook_that_starts_during_a_renewal_takes_it_over() -> None:
     assert name not in treaties
     assert "w2" in treaties
     assert sim.state["wars_ended"].value[name] == 5.0
+
+
+def test_a_truce_fails_only_while_the_camps_touch() -> None:
+    # §13.27: the east takes every unit of the (external) west; the two camps no longer
+    # touch, so the truce is never drawn, though it stays and ages (a row a year)
+    war = War("w-e", 1.0, 3.0, (W, E))
+    p = NoArmies(wars=(war,), renewal_hazard=5.0, peace_hazard=0.0)
+    sim = go([BorderModel(p)], state(west=1e3, east=1e3), years=12.0)
+    assert not renewals(sim)
+    rows = sim.recorder.rows("war_renewal")
+    assert [r["t"] for r in rows] == [float(t) for t in range(4, 12)]
+    assert {r["contact"] for r in rows} == {"none"}
+    assert all(math.isnan(r["draw"]) and not r["started"] for r in rows)
+    # in contact: the draw is the keyed one, recorded with the contact of the decision
+    p1 = replace(p, max_occupations=1)
+    sim1 = go([BorderModel(p1)], state(west=1e3, east=1e3), years=12.0)
+    first = renewals(sim1)[0]
+    row = next(r for r in sim1.recorder.rows("war_renewal") if r["started"])
+    assert row["t"] == first.t
+    assert row["contact"] == "land"
+    assert causes_of(first)["draw"] == row["draw"]
+    assert next(c.detail for c in first.causes if c.name == "contact") == "land"
+
+
+def test_contact_of_two_camps() -> None:
+    # R, a client of E, holds the east: W touches R directly and E's camp through it
+    own = {NW: W, SW: W, NE: R, SE: R}
+    recs = {x: PolityRecord(x, PROPS) for x in (W, E, R)}
+    st = PolityState(layer(), own, own, recs, relations=(Relation("client", R, E, 0.0),))
+    bm = BorderModel(NoArmies())
+    assert bm._contact(st, 1.0, W, R) == "land"
+    assert bm._contact(st, 1.0, W, E) == "vassal"
+    assert bm._contact(st, 1.0, R, E) == "same camp"
+    # the relation over: E holds nothing and touches no one
+    assert bm._contact(st, 5.0, W, E) == "vassal"  # (the cached year 1 is not reused)
+    late = PolityState(layer(), own, own, recs, relations=(Relation("client", R, E, 0.0, 2.0),))
+    assert bm._contact(late, 3.0, W, E) == "none"
+    assert bm._contact(late, 3.0, W, R) == "land"
+
+
+def test_onset_rows_record_the_contact() -> None:
+    sim = go([BorderModel(onset())], state(west=1e3, east=1e3), years=6.0)
+    rows = onset_rows(sim)
+    assert rows
+    assert {r["contact"] for r in rows} <= {"land", "vassal"}
+    for e in onsets(sim):
+        assert next(c.detail for c in e.causes if c.name == "contact") in ("land", "vassal")
 
 
 def war_of(treaty: Any) -> str:

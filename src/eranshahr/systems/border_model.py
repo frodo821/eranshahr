@@ -101,7 +101,14 @@ With ``renewal`` (§13.15) a peace between polities leaves a truce, which fails 
 hazard that rises with the change in the balance of strength since the peace and with
 the share of the stake left unsettled and falls with time: a failed truce is a war of
 the model's own between the same sides (state ``model_wars``, which the war system turns
-into war pressure); a war hook that starts during it takes it over.
+into war pressure); a war hook that starts during it takes it over. A truce is drawn
+only in a year its two camps (each side with its clients, the onset's heads) touch over
+land, as the onset's neighbours do (``docs/p6-borders.md`` §13.27; land contact stands for
+military reach); in a year without contact the truce stays and keeps ageing. Each onset
+and renewal decision records the contact it saw: ``land`` (the two sides' own units
+touch, or a gateway's entry unit is the other side's), ``vassal`` (only through a client),
+``none`` or ``same camp`` (no draw; table ``war_renewal`` and the events' cause
+``contact``).
 
 All model changes have the source ``MODEL`` (``borders.model``) and empty names (they
 cannot be suppressed). Parameters are ``Param`` values drawn per run from
@@ -271,6 +278,10 @@ other alternatives of the literature (duration-dependent Weibull hazards, truce 
 renewal) are listed in ``docs/p6-borders.md`` §13.8."""
 
 _SOURCE = "borders.model"
+
+CONTACT: tuple[str, ...] = ("land", "vassal")
+"""The contacts of two camps at which a war can start or a truce fail (``docs/p6-borders.md``
+§13.27; :meth:`BorderModel._contact`)."""
 
 CESSION_PRIORITIES: tuple[str, ...] = ("possession", "older_war")
 """Which peace takes a unit that two peaces of the same year cede
@@ -1102,6 +1113,7 @@ class BorderModel(HistoricalBorders):
             "war_beliefs": TableSpec(("t", "war")),
             "armies": TableSpec(("t", "war", "side")),
             "war_onset": TableSpec(("t", "a", "b")),
+            "war_renewal": TableSpec(("t", "a", "b")),
             "cessions": TableSpec(("t", "war", "unit"), values=()),
         }
     )
@@ -1181,6 +1193,9 @@ class BorderModel(HistoricalBorders):
             [],
         )
         self._renew_h: dict[frozenset[FeatureId], float] = {}
+        self._fronts: tuple[Any, ...] | None = None
+        """The year's heads, frontier lengths and direct contacts (:meth:`_contacts`),
+        with the state and year they were computed for."""
         self._onset_ready = False
         self._onset_mean: dict[frozenset[FeatureId], float] = {}
         self._rivalry: dict[frozenset[FeatureId], tuple[float, float]] = {}
@@ -2409,6 +2424,23 @@ class BorderModel(HistoricalBorders):
                 continue
             if t <= tr.t + 1e-9:
                 continue
+            # no land contact between the two camps: no draw this year; the truce stays
+            # and keeps ageing (docs/p6-borders.md §13.27)
+            contact = self._contact(state, t, a, b)
+            if contact not in CONTACT:
+                if p.table:
+                    ctx.record(
+                        "war_renewal",
+                        a=str(a),
+                        b=str(b),
+                        war=tr.root,
+                        truce=tr.t,
+                        contact=contact,
+                        hazard=math.nan,
+                        draw=math.nan,
+                        started=False,
+                    )
+                continue
             pi = self._balance(ctx, state, a, b, strength, front=p.front_balance)
             shift = math.log(pi / (1.0 - pi)) - math.log(tr.balance / (1.0 - tr.balance))
             # the side the shift favours wants to revise (with no shift: the side the
@@ -2422,7 +2454,20 @@ class BorderModel(HistoricalBorders):
             )
             self._renew_h[key] = h
             draw = float(ctx.substream("renewal", tr.root, str(a), str(b), f"{t:g}").random())
-            if not draw < h * ctx.dt:
+            fired = draw < h * ctx.dt
+            if p.table:
+                ctx.record(
+                    "war_renewal",
+                    a=str(a),
+                    b=str(b),
+                    war=tr.root,
+                    truce=tr.t,
+                    contact=contact,
+                    hazard=h,
+                    draw=draw,
+                    started=fired,
+                )
+            if not fired:
                 continue
             del self._truces[key]
             w = replace(
@@ -2449,6 +2494,7 @@ class BorderModel(HistoricalBorders):
                     Cause("years since the peace", years, "years"),
                     Cause(f"fitness {rev}", self.fitness(rev)),
                     Cause("draw", draw, detail="keyed stream (renewal, root, a, b, year)"),
+                    Cause("contact", None, detail=contact),
                 ),
                 caused_by=[tr.event],
             )
@@ -2499,11 +2545,15 @@ class BorderModel(HistoricalBorders):
         return out
 
     def _frontiers(
-        self, state: PolityState, heads: Mapping[FeatureId, FeatureId]
+        self,
+        state: PolityState,
+        heads: Mapping[FeatureId, FeatureId],
+        direct: set[frozenset[FeatureId]] | None = None,
     ) -> dict[frozenset[FeatureId], float]:
         """The frontier length (m) of each two heads whose units touch (by controller); a
         gateway that holds no unit borders the holders of its entry units along their
-        edges not shared with the holder's other units (§13.16)."""
+        edges not shared with the holder's other units (§13.16). ``direct``: filled with
+        the two controllers (not heads) of every such touch."""
         shared, perimeter = self._edges(state)
         none = str(UNOWNED)
 
@@ -2520,6 +2570,8 @@ class BorderModel(HistoricalBorders):
                 continue
             k = frozenset((a, b))
             out[k] = out.get(k, 0.0) + length
+            if direct is not None:
+                direct.add(frozenset((state.controller[u], state.controller[v])))
         held = {heads.get(state.controller[u]) for u in state.units.ids}
         adj = state.units.adjacency()
         for g, _ in self.params.gateways:
@@ -2532,7 +2584,40 @@ class BorderModel(HistoricalBorders):
                 inner = sum(shared[(u, v)] for v in adj.get(u, ()) if head(v) == j)
                 k = frozenset((heads[g], j))
                 out[k] = out.get(k, 0.0) + max(0.0, perimeter[u] - inner)
+                if direct is not None:
+                    direct.add(frozenset((g, state.controller[u])))
         return out
+
+    def _contacts(
+        self, state: PolityState, t: float
+    ) -> tuple[
+        dict[FeatureId, FeatureId], dict[frozenset[FeatureId], float], set[frozenset[FeatureId]]
+    ]:
+        """The heads (:meth:`_heads`), the heads' frontier lengths (:meth:`_frontiers`) and
+        the controllers in direct contact, of ``state`` at ``t`` (computed once for the
+        renewals and the onset of a year)."""
+        f = self._fronts
+        if f is not None and f[0] is state and f[1] == t:
+            return f[2], f[3], f[4]
+        heads = self._heads(state, t)
+        direct: set[frozenset[FeatureId]] = set()
+        lengths = self._frontiers(state, heads, direct)
+        self._fronts = (state, t, heads, lengths, direct)
+        return heads, lengths, direct
+
+    def _contact(self, state: PolityState, t: float, a: FeatureId, b: FeatureId) -> str:
+        """The land contact of ``a``'s and ``b``'s camps (each with its clients, the
+        onset's heads) at the decision: ``land`` if the two touch directly (by controller;
+        a gateway without units: one of its entry units is the other's), ``vassal`` if the
+        camps touch only through a client, ``same camp`` if the two have one head, else
+        ``none``. Contact is a frontier of positive length, as the onset's neighbours."""
+        heads, lengths, direct = self._contacts(state, t)
+        ha, hb = heads.get(a, a), heads.get(b, b)
+        if ha == hb:
+            return "same camp"
+        if not lengths.get(frozenset((ha, hb)), 0.0) > 0.0:
+            return "none"
+        return "land" if frozenset((a, b)) in direct else "vassal"
 
     def _onset_shares(
         self,
@@ -2643,8 +2728,7 @@ class BorderModel(HistoricalBorders):
                 r0 = self._rivalry.get(k, (0.0, t0))[0]
                 share = math.exp(-(t0 - we) / tau_r) - math.exp(-(t0 - ws) / tau_r)
                 self._rivalry[k] = (min(1.0, r0 + share), t0)
-        heads = self._heads(state, t)
-        lengths = self._frontiers(state, heads)
+        heads, lengths, direct = self._contacts(state, t)
         food, past, rain_data = self._onset_shares(ctx, state, heads)
         active = self._active_wars(t)
         fighting: set[frozenset[FeatureId]] = set()
@@ -2708,6 +2792,7 @@ class BorderModel(HistoricalBorders):
                 * math.exp(b_d * max(0.0, -shift) + b_c * cb + b_o * weak[a] + b_f * fb)
                 * fits[b]
             )
+            contact = "none" if not length > 0 else "land" if key in direct else "vassal"
             rng = ctx.substream("onset", str(a), str(b), f"{t:g}")
             draw = float(rng.random())
             fired = h > 0 and draw < 1.0 - math.exp(-h * dt)
@@ -2742,6 +2827,7 @@ class BorderModel(HistoricalBorders):
                     draw=draw,
                     started=fired,
                     initiator=str(who) if who is not None else "",
+                    contact=contact,
                 )
             if who is None:
                 continue
@@ -2775,6 +2861,7 @@ class BorderModel(HistoricalBorders):
                     Cause(f"fitness {b}", fit[b]),
                     Cause("initiator share", h_ab / (h_ab + h_ba) if h_ab + h_ba > 0 else 0.5),
                     Cause("draw", draw, detail="keyed stream (onset, a, b, year)"),
+                    Cause("contact", None, detail=contact),
                 ),
                 caused_by=[self._truces[key].event] if truce else [],
             )

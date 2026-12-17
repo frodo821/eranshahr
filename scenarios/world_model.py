@@ -486,6 +486,10 @@ class WorldModelled(WorldHistorical):
     herder_params: ClassVar[Mapping[str, Any]] = WORLD_HERDER_PARAMS
     """``PolityParams`` overrides of the polity system (:data:`WORLD_HERDER_PARAMS`; ``{}``:
     every soldier paid in grain, the model of ``runs/g6-dist-ab``)."""
+    herding_record: ClassVar[bool] = True
+    """The evaluation's G-6 observation (``PolityParams.herding_record`` at the branch): the
+    herding nodes of the branch year and each polity's herders, whatever the herder
+    mobilisation (a diagnostic; the run is the same either way)."""
 
     def __init__(
         self,
@@ -563,6 +567,8 @@ class WorldModelled(WorldHistorical):
         sp["war"] = WarParams(loss_table=type(self).war_loss_table)
         if type(self).herder_params:
             sp["polity"] = dataclasses.replace(sp["polity"], **type(self).herder_params)
+        if type(self).herding_record:  # G-6's observation (the run is the same either way)
+            sp["polity"] = dataclasses.replace(sp["polity"], herding_record=self.branch_year)
         if self.plague == "timeline" and self.inputs is not None:
             d = sp["demography"]
             if any(s.polities == (ROME,) for s in d.shocks):

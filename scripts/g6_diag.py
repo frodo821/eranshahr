@@ -180,6 +180,11 @@ class Member:
     onset: dict[str, list[Any]]
     extra: dict[str, dict[str, list[Any]]] = field(default_factory=dict)
     controller: np.ndarray | None = None  # (years, units) codes (of ``codes``), if loaded
+    path: Path | None = None
+    """The member's directory."""
+    herding_land: np.ndarray | None = None
+    """G-6: per unit, the land (km²) of its herding nodes at the branch, from the member's
+    own ``herding_nodes`` table (:func:`herding_land`); ``None``: not recorded or not read."""
     _pol: dict[tuple[int, str], dict[str, float]] | None = None
 
     def code(self, p: str) -> int:
@@ -251,6 +256,7 @@ def load_member(d: Path, geo: Geo, extra: Sequence[str] = (), controller: bool =
         table(d, "war_exhaustion"),
         table(d, "war_onset"),
         controller=ctrl,
+        path=d,
     )
     for name in extra:
         m.extra[name] = table(d, name)
@@ -1508,21 +1514,76 @@ def g5_rows(m: Member, geo: Geo) -> list[tuple[float, bool]]:
     return out
 
 
-def g6_shares(m: Member, herd: np.ndarray) -> dict[str, float] | None:
-    """G-6 for a member: the share of the herding land (fixed at year 1) held by settled
-    polities (herders / population < 0.5, the ``polity`` table's ``herders``), per year,
-    over (a) all of it and (b) the part some polity held at year 1; ``None`` without the
-    ``herders`` column (the herder-free runs need the livelihoods' table)."""
-    pol = m.polity
-    if "herders" not in pol:
+def node_reference(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Per mesh node of the globe: the column of its unit (the units' order of
+    ``g6_run.geography``, the runs' geography) and its land (km², the lumped mass times the
+    land fraction, as the units' land); built once and cached in ``path`` (npz)."""
+    if not path.exists():
+        from eranshahr.mesh.assembly import lumped_mass_vector
+        from scenarios.world import world_inputs
+        from scenarios.world_borders import _land, world_history
+
+        inputs = world_inputs()
+        units = world_history(inputs).units
+        mesh = inputs.area.mesh
+        land = np.asarray(lumped_mass_vector(mesh)) * _land(inputs, 0.0) / 1e6
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(path, labels=np.asarray(units.labels, dtype=np.intp), land_km2=land,
+                 ids=np.array([str(u) for u in units.ids]))  # fmt: skip
+    z = np.load(path, allow_pickle=False)
+    return z["labels"], z["land_km2"]
+
+
+def herding_land(
+    d: Path, labels: np.ndarray, node_land: np.ndarray, n_units: int
+) -> np.ndarray | None:
+    """G-6's herding region of a member (``docs/evaluation-criteria.md`` §3): per unit, the
+    land (km²) of the nodes whose herding labour is at least ``HERDING_SHARE`` of the farm
+    labour at the branch (the member's ``herding_nodes`` table, ``PolityParams.
+    herding_record``); ``None`` if the member did not record it."""
+    f = d / "herding_nodes.parquet"
+    if not f.exists():
         return None
-    settled: dict[int, set[int]] = defaultdict(set)
+    t = pq.read_table(f).to_pydict()
+    sel = [i for i in range(len(t["t"])) if int(t["t"][i]) == BRANCH]
+    node = np.asarray([t["node"][i] for i in sel], dtype=np.intp)
+    herd = np.asarray([t["herding"][i] for i in sel], dtype=np.float64)
+    farm = np.asarray([t["farm"][i] for i in sel], dtype=np.float64)
+    share = np.divide(herd, farm, out=np.zeros_like(herd), where=farm > 0)
+    k = node[(herd > 0) & (share >= cr.HERDING_SHARE)]
+    return np.bincount(labels[k], weights=node_land[k], minlength=n_units)
+
+
+def herder_shares(m: Member) -> dict[int, dict[str, float]] | None:
+    """Each polity's herders over its population per year (the ``polity`` table's
+    ``herding``: the criteria's herders from the livelihoods, recorded whatever the herder
+    mobilisation, ``PolityParams.herding_record``); ``None`` without the column (a run
+    before the record: never the ``herders`` column, which only the mobilisation writes)."""
+    pol = m.polity
+    if "herding" not in pol:
+        return None
+    out: dict[int, dict[str, float]] = defaultdict(dict)
     for i in range(len(pol["t"])):
         pop = pol["population"][i]
-        if pop > 0 and pol["herders"][i] / pop < SETTLED_HERDERS:
-            k = m.code(pol["polity"][i])
-            if k >= 0:
-                settled[int(pol["t"][i])].add(k)
+        if pop > 0:  # a polity without people has no share (and is not settled)
+            out[int(pol["t"][i])][pol["polity"][i]] = pol["herding"][i] / pop
+    return out
+
+
+def g6_shares(m: Member, herd: np.ndarray) -> dict[str, float] | None:
+    """G-6 for a member: the share of the herding land (fixed at year 1) held by settled
+    polities (herders / population < 0.5, :func:`herder_shares`), per year, over (a) all of
+    it and (b) the part some polity held at year 1; ``None`` without the ``herding``
+    column."""
+    hs = herder_shares(m)
+    if hs is None:
+        return None
+    settled: dict[int, set[int]] = defaultdict(set)
+    for t, row in hs.items():
+        for p, h in row.items():
+            k = m.code(p)
+            if k >= 0 and h < SETTLED_HERDERS:
+                settled[t].add(k)
     none = m.code(NONE)
     held1 = m.owner[BRANCH - T0] != none
     tot_a, tot_b = herd.sum(), herd[held1].sum()
@@ -1538,6 +1599,223 @@ def g6_shares(m: Member, herd: np.ndarray) -> dict[str, float] | None:
         out[f"{den}_hold"] = float(np.mean(v[lo : hi + 1])) - v[0]
         out[f"{den}_max"] = max(v) - v[0]
         out[f"{den}_1"] = v[0]
+    return out
+
+
+def holder_class(h: float | None) -> str:
+    """G-6 diagnostics: a holder by its herders' share of its population ``h``."""
+    if h is None or not math.isfinite(h):
+        return "unknown"
+    if h >= SETTLED_HERDERS:
+        return "herding"
+    return "mixed" if h >= cr.G6D_MIXED else "settled"
+
+
+HOLDERS = ("unowned", "herding", "mixed", "settled", "unknown")
+
+
+def g6_diagnostics(ms: Sequence[Member], herds: Sequence[np.ndarray]) -> dict[str, Any]:
+    """The G-6 diagnostics (D, nothing judged; ``docs/evaluation-results.md`` §9): over the
+    members (each with its herding region ``herds``, km² per unit at the branch, and the
+    ``herding`` column), (a) who holds the region: per year of ``G6D_YEARS`` the share held
+    by unowned land, herding (``h >= 0.5``), mixed (``0.1 <= h < 0.5``, 【仮置】) and settled
+    polities, by the same holder as at the branch, the holders' land-weighted mean ``h``,
+    and the share unowned at the branch that some polity holds later; (b) the polities'
+    herding dependence ``h`` (herders / population, continuous): at the branch, its
+    distribution and the largest, and the year-1 holders' ``h`` at 1 and 200; (c) the
+    continuous holdings (spells of one owner) of herding land by polities that are not
+    herding-dependent (``h < 0.5`` at the spell's start), split into those held from the
+    branch (kept) and those taken later (conquest): the herding land-weighted spell
+    lengths, the shares reaching ``G6D_SPELLS`` years, and the share still open at 200."""
+    years = list(cr.G6D_YEARS)
+    by_year: dict[int, dict[str, list[float]]] = {y: defaultdict(list) for y in years}
+    mean_h: dict[int, list[float]] = defaultdict(list)
+    taken_unowned: list[float] = []
+    h1_all: list[float] = []
+    n_ge: dict[str, list[float]] = defaultdict(list)
+    top: dict[str, list[float]] = defaultdict(list)
+    holders1: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    spells: dict[str, list[tuple[int, float, float, bool]]] = {"kept": [], "taken": []}
+    for m, herd in zip(ms, herds, strict=True):
+        hs = herder_shares(m)
+        if hs is None:
+            continue
+        none = m.code(NONE)
+        tot = herd.sum()
+        cols = np.flatnonzero(herd > 0)
+        own = m.owner[:, cols]
+        w = herd[cols]
+
+        def h_of(
+            code: int, t: int, hs: dict[int, dict[str, float]] = hs, m: Member = m
+        ) -> float | None:
+            return hs.get(t, {}).get(m.codes[code]) if code >= 0 else None
+
+        for y in years:
+            row = own[y - T0]
+            share: dict[str, float] = dict.fromkeys((*HOLDERS, "same_as_branch"), 0.0)
+            hw = hsum = 0.0
+            for c, a in zip(row.tolist(), w.tolist(), strict=True):
+                if c == none:
+                    share["unowned"] += a
+                    continue
+                h = h_of(c, y)
+                share[holder_class(h)] += a
+                if h is not None:
+                    hw += a * h
+                    hsum += a
+            share["same_as_branch"] = float(w[(row == own[BRANCH - T0]) & (row != none)].sum())
+            for k, v in share.items():
+                by_year[y][k].append(v / tot if tot else math.nan)
+            mean_h[y].append(hw / hsum if hsum else math.nan)
+        un1 = own[BRANCH - T0] == none
+        later = (own[BRANCH - T0 + 1 :, :] != none).any(axis=0) & un1
+        taken_unowned.append(float(w[later].sum() / w[un1].sum()) if w[un1].sum() else 0.0)
+        # (b) the herding dependence at the branch
+        row1 = hs.get(BRANCH, {})
+        h1_all += list(row1.values())
+        for cut in (0.05, cr.G6D_MIXED, 0.25, SETTLED_HERDERS):
+            n_ge[f">= {cut:g}"].append(float(sum(h >= cut for h in row1.values())))
+        for p, h in sorted(row1.items(), key=lambda x: -x[1])[:8]:
+            top[p].append(h)
+        for c in set(own[BRANCH - T0].tolist()) - {none}:
+            p = m.codes[c]
+            holders1[p]["h_1"].append(h_of(c, BRANCH) or 0.0)
+            h200 = h_of(c, T1)
+            holders1[p]["h_200"].append(h200 if h200 is not None else math.nan)
+            holders1[p]["region_share_1"].append(float(w[own[BRANCH - T0] == c].sum() / tot))
+            holders1[p]["region_share_200"].append(float(w[own[T1 - T0] == c].sum() / tot))
+        # (c) spells of one owner, by non-herding-dependent holders
+        for j in range(len(cols)):
+            seq = own[BRANCH - T0 :, j]
+            start = 0
+            for i in range(1, len(seq) + 1):
+                if i < len(seq) and seq[i] == seq[start]:
+                    continue
+                c = int(seq[start])
+                if c != none:
+                    h = h_of(c, BRANCH + start)
+                    if h is not None and h < SETTLED_HERDERS:
+                        kind = "kept" if start == 0 else "taken"
+                        spells[kind].append((m.seed, float(i - start), float(w[j]), i == len(seq)))
+                start = i
+    out: dict[str, Any] = {
+        "a_holders": {
+            str(y): {k: cr.spread(v) for k, v in by_year[y].items()}
+            for y in years
+        },
+        "a_holders_mean_h": {str(y): cr.spread(mean_h[y]) for y in years},
+        "a_unowned_at_branch_taken_later": cr.spread(taken_unowned),
+        "b_h_at_branch": {
+            "polities": len(h1_all),
+            "quantiles_all_members": q(h1_all, (0.5, 0.75, 0.9, 0.99, 1.0)),
+            "polities_with_h_at_least": {k: cr.spread(v) for k, v in n_ge.items()},
+            "largest": {p: round(float(np.median(v)), 4) for p, v in sorted(top.items(), key=lambda x: -np.median(x[1]))[:8]},
+        },
+        "b_branch_holders": {
+            p: {k: round(float(np.nanmedian(v)), 4) if np.isfinite(v).any() else math.nan
+                for k, v in d.items()} | {"members": len(d["h_1"])}
+            for p, d in sorted(holders1.items(), key=lambda x: -np.median(x[1]["region_share_1"]))[:10]
+        },
+    }  # fmt: skip
+    c_out: dict[str, Any] = {}
+    for kind, sp in spells.items():
+        if not sp:
+            c_out[kind] = {"spells": 0}
+            continue
+        length = np.array([x[1] for x in sp])
+        wt = np.array([x[2] for x in sp])
+        open_ = np.array([x[3] for x in sp])
+        order = np.argsort(length)
+        cum = np.cumsum(wt[order]) / wt.sum()
+        wq = [float(length[order][np.searchsorted(cum, qq)]) for qq in (0.1, 0.25, 0.5, 0.75, 0.9)]
+        c_out[kind] = {
+            "spells": len(sp),
+            "members_with": len({x[0] for x in sp}),
+            "length_quantiles_land_weighted": wq,
+            **{f"share_ge_{y}y": round(float(wt[length >= y].sum() / wt.sum()), 4) for y in cr.G6D_SPELLS},
+            "share_open_at_200": round(float(wt[open_].sum() / wt.sum()), 4),
+        }  # fmt: skip
+    out["c_spells_non_herding_dependent"] = c_out
+    return out
+
+
+def member_values(m: Member, geo: Geo, herd: np.ndarray | None) -> dict[str, float]:
+    """The herder-relevant values of one member for the paired comparison
+    (:func:`paired`): the Xiongnu (last year with land, alive at 200, herders' share at the
+    branch), Han-Xiongnu (the first war's year, 201 if none; the soldiers' ratio at the
+    branch), Sātavāhana and Parthia (area at 200, alive, Parthia's land of year 1 held by
+    the Sātavāhana at 200), the polities at 200, and the G-6 diagnostics of the herding
+    region at 200 (shares by holder type, the holders' mean herders' share)."""
+    out: dict[str, float] = {}
+    kx = m.code(XIONGNU)
+    xe = np.flatnonzero((m.owner == kx).any(axis=1)) if kx >= 0 else np.zeros(0, np.intp)
+    out["xiongnu_last_year"] = float(xe[-1] + T0) if len(xe) else float(BRANCH)
+    out["xiongnu_alive_200"] = float(kx >= 0 and bool((m.owner[-1] == kx).any()))
+    hw = [w.start for w in wars_of(m) if set(w.sides) == {HAN, XIONGNU} and w.start >= BRANCH]
+    out["han_xiongnu_first_war"] = float(min(hw)) if hw else float(T1 + 1)
+    rx, rh = m.prow(XIONGNU, BRANCH), m.prow(HAN, BRANCH)
+    out["han_to_xiongnu_soldiers_1"] = (
+        rh["soldiers"] / rx["soldiers"] if rx and rh and rx["soldiers"] > 0 else math.nan
+    )
+    out["satavahana_Mkm2_200"] = m.area(SATA, geo, T1) / 1e6
+    kp, ks = m.code(PARTHIA), m.code(SATA)
+    out["parthia_alive_200"] = float(kp >= 0 and bool((m.owner[-1] == kp).any()))
+    p1 = m.owner[BRANCH - T0] == kp
+    out["parthia_land_1_satavahana_200"] = (
+        float(geo.land[p1 & (m.owner[-1] == ks)].sum() / geo.land[p1].sum())
+        if kp >= 0 and p1.any()
+        else math.nan
+    )
+    none = m.code(NONE)
+    out["polities_200"] = float(len(set(np.unique(m.owner[-1]).tolist()) - {none}))
+    hs = herder_shares(m)
+    if hs is not None:
+        out["xiongnu_h_1"] = hs.get(BRANCH, {}).get(XIONGNU, math.nan)
+        if herd is not None and herd.sum() > 0:
+            row = m.owner[T1 - T0]
+            share: dict[str, float] = defaultdict(float)
+            for c, a in zip(row.tolist(), herd.tolist(), strict=True):
+                if a > 0:
+                    cls = "unowned" if c == none else holder_class(hs.get(T1, {}).get(m.codes[c]))
+                    share[cls] += a
+            for k in ("unowned", "herding", "mixed", "settled"):
+                out[f"region_200_{k}"] = share[k] / herd.sum()
+    return out
+
+
+def paired(a: Sequence[Member], b: Sequence[Member], geo: Geo) -> dict[str, Any]:
+    """Member-paired comparison (same seed) of run ``b`` against run ``a``: per value of
+    :func:`member_values`, the medians and the seeds where ``b`` is larger, smaller, equal
+    (both not finite count as equal; one not finite is reported apart)."""
+    va = {m.seed: member_values(m, geo, m.herding_land) for m in a}
+    vb = {m.seed: member_values(m, geo, m.herding_land) for m in b}
+    seeds = sorted(set(va) & set(vb))
+    out: dict[str, Any] = {"seeds": seeds}
+    for k in sorted({k for s in seeds for k in va[s]} & {k for s in seeds for k in vb[s]}):
+        xa = [va[s].get(k, math.nan) for s in seeds]
+        xb = [vb[s].get(k, math.nan) for s in seeds]
+        up = down = same = odd = 0
+        for x, y in zip(xa, xb, strict=True):
+            if not (math.isfinite(x) and math.isfinite(y)):
+                same += not math.isfinite(x) and not math.isfinite(y)
+                odd += math.isfinite(x) != math.isfinite(y)
+            elif abs(y - x) <= 1e-9 * max(1.0, abs(x)):
+                same += 1
+            elif y > x:
+                up += 1
+            else:
+                down += 1
+        out[k] = {
+            "median_a": cr.spread(xa).get("median"),
+            "median_b": cr.spread(xb).get("median"),
+            "b_larger": up,
+            "b_smaller": down,
+            "same": same,
+            "one_missing": odd,
+            "a": [round(x, 4) for x in xa],
+            "b": [round(x, 4) for x in xb],
+        }
     return out
 
 
@@ -1558,6 +1836,7 @@ def a_criteria(ms: Sequence[Member], geo: Geo, ref: Reference, run: Path) -> dic
     contacts: list[tuple[int, cr.WarStart, str]] = []
     g5: list[tuple[int, float, bool]] = []
     g6: dict[str, list[float]] = defaultdict(list)
+    herds: list[np.ndarray] = []
     big_names: list[str] = []
     polar = np.abs(ref.lat) > cr.POLAR_LAT
     dateline = ref.lon_span > 180.0
@@ -1608,8 +1887,10 @@ def a_criteria(ms: Sequence[Member], geo: Geo, ref: Reference, run: Path) -> dic
         v["G-7"].append(100.0 * n_w / n_y if n_y else math.nan)
         v["G-8"].append(n_war / n_y if n_y else math.nan)
         g5 += [(m.seed, r, g) for r, g in g5_rows(m, geo)]
-        if ref.herding_land is not None:
-            sh = g6_shares(m, ref.herding_land)
+        herd = m.herding_land if m.herding_land is not None else ref.herding_land
+        if herd is not None:
+            herds.append(herd)
+            sh = g6_shares(m, herd)
             for k_, x in (sh or {}).items():
                 g6[k_].append(x)
         # Z-1: water, polar and date-line units ever owned or controlled
@@ -1705,19 +1986,27 @@ def a_criteria(ms: Sequence[Member], geo: Geo, ref: Reference, run: Path) -> dic
         }
     crit["G-5"] = cr.criterion("G-5", {}, by_ratio=bins, guide=list(cr.G5_GUIDE),
                                soldiers="the year before the onset; wars ended by a peace")  # fmt: skip
-    if ref.herding_land is None:
+    if len(herds) < len(ms):
         crit["G-6"] = cr.criterion("G-6", {"G-6": cr.undecided(
-            "missing observation: the herding nodes of year 1 (livelihoods.labour) are not stored by any run; "
-            "needs a one-year run of the branch recording them (not run)")})  # fmt: skip
+            "missing observation: the herding nodes of year 1 (the herding_nodes table, "
+            "PolityParams.herding_record) are not recorded by this run")})  # fmt: skip
     elif not g6:
         crit["G-6"] = cr.criterion("G-6", {"G-6": cr.undecided(
-            "missing observation: no herders column (herder mobilisation off): the settled polities need "
-            "the livelihoods per polity and year")})  # fmt: skip
+            "missing observation: no herding column (PolityParams.herding_record): the settled "
+            "polities need each polity's herders from the livelihoods per year")})  # fmt: skip
     else:
+        same = all(np.array_equal(h, herds[0]) for h in herds)
         crit["G-6"] = cr.criterion(
             "G-6", {"G-6 (a)": cr.judge_r(g6["a_200"], cr.RANGES["G-6"])},
             denominator_b=cr.spread(g6["b_200"]), hold_181_200=cr.spread(g6["a_hold"]),
             yearly_max=cr.spread(g6["a_max"]), share_1=cr.spread(g6["a_1"]),
+            herding_region={
+                "same_in_every_member": bool(same),
+                "land_Mkm2": cr.spread([float(h.sum() / 1e6) for h in herds]),
+                "units": cr.spread([float((h > 0).sum()) for h in herds]),
+                "max_unit_difference_km2": float(max(np.abs(h - herds[0]).max() for h in herds)),
+            },
+            diagnostics=g6_diagnostics(ms, herds),
         )  # fmt: skip
     hist = {
         "polities 200": ("G-1", tlv["polities_200"]),
@@ -1753,6 +2042,8 @@ def main() -> int:
                     help="only the evaluation criteria v1 of these runs (docs/evaluation-criteria.md)")  # fmt: skip
     ap.add_argument("--criteria-out", default="g6-criteria-analysis",
                     help="the directory under runs/ of criteria.json and the reference")  # fmt: skip
+    ap.add_argument("--paired", type=Path, nargs=2, default=None,
+                    help="only the member-paired comparison of run B against run A (same seeds)")  # fmt: skip
     args = ap.parse_args()
     out_dir = paths.cache_dir("runs", "g6-diag-analysis")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1764,8 +2055,15 @@ def main() -> int:
         ref = world_reference(crit_dir / "reference.npz")
         f = crit_dir / "criteria.json"
         cres: dict[str, Any] = json.loads(f.read_text()) if f.exists() else {}
+        labels, node_land = node_reference(crit_dir / "nodes.npz")
+        node_ids = [str(x) for x in np.load(crit_dir / "nodes.npz")["ids"]]
+        if node_ids != geo.ids:
+            raise ValueError("the nodes' units differ from the runs' geography")
         for run in args.criteria:
             ms = members(run, geo, controller=True)
+            for m in ms:
+                if m.path is not None:
+                    m.herding_land = herding_land(m.path, labels, node_land, len(geo.ids))
             cres[run.name] = {"run": str(run), **a_criteria(ms, geo, ref, run)}
             cres[run.name]["cap"] = {
                 k: v for k, v in a_cap(ms).items() if not k.startswith("_") and k != "per_polity"
@@ -1774,6 +2072,25 @@ def main() -> int:
             for line in cr.table(cres[run.name]["criteria"]):
                 print("  " + line, flush=True)
             f.write_text(json.dumps(cres, indent=1, default=str, ensure_ascii=False))
+        print(f"wrote {f}", flush=True)
+        return 0
+    if args.paired:
+        crit_dir = paths.cache_dir("runs", args.criteria_out)
+        labels, node_land = node_reference(crit_dir / "nodes.npz")
+        loaded = []
+        for run in args.paired:
+            ms = members(run, geo)
+            for m in ms:
+                if m.path is not None:
+                    m.herding_land = herding_land(m.path, labels, node_land, len(geo.ids))
+            loaded.append(ms)
+        pres = paired(loaded[0], loaded[1], geo)
+        f = crit_dir / f"paired_{args.paired[1].name}_vs_{args.paired[0].name}.json"
+        f.write_text(json.dumps(pres, indent=1, default=str))
+        for k, v in pres.items():
+            if k != "seeds":
+                print(f"  {k}: a {v['median_a']} b {v['median_b']}  b>a {v['b_larger']} "
+                      f"b<a {v['b_smaller']} = {v['same']} ?{v['one_missing']}", flush=True)  # fmt: skip
         print(f"wrote {f}", flush=True)
         return 0
     if args.compare:

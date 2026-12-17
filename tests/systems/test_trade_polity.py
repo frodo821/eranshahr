@@ -346,3 +346,39 @@ def test_herder_mobilisation_without_livelihoods_counts_no_herders() -> None:
 def test_herder_threshold_is_a_share() -> None:
     with pytest.raises(ValueError, match="herder_threshold"):
         PolityParams(herder_threshold=1.5)
+
+
+def test_herding_record_is_independent_of_mobilisation() -> None:
+    """G-6's observation (``herding_record``): the column ``herding`` (the herding labour of
+    the nodes where it is at least half the farm labour) whatever ``herder_mobilization``,
+    and the year's ``herding_nodes``; the soldiers are the same as without it."""
+    layer = two_polities()
+    m = Membership(layer, MESH)
+    n = MESH.n_nodes
+    surplus = np.full(n, 5000.0)
+    w = make_world(MESH, features={"polities": layer})
+    init = {"population": np.full(n, 100.0), "food": surplus * 2, "surplus": surplus}
+    lv = herding(0.6, 0.2)
+
+    def go(**kw: Any) -> Any:
+        return run(w, [PolitySystem(PolityParams(**kw))], {**init, "livelihoods": lv}, years=2.0)
+
+    x = np.asarray(MESH.nodes)[:, 0]
+    h = m.totals(np.where(x < 50_000.0, 60.0, 0.0))
+    base = go()
+    for kw in ({}, {"herder_mobilization": 0.1, "herder_threshold": 0.0}):
+        sim = go(herding_record=1.0, **kw)
+        rows = sim.recorder.rows("polity")
+        for r in rows:
+            assert r["herding"] == pytest.approx(h[feature_id("polity", r["polity"].split(":")[1])])
+        if not kw:  # the same run otherwise
+            same = [{k: v for k, v in r.items() if k != "herding"} for r in rows]
+            assert same == base.recorder.rows("polity")
+        nodes = sim.recorder.rows("herding_nodes")
+        assert {r["t"] for r in nodes} == {1.0}
+        herd = np.asarray(lv.labour[0])
+        assert [r["node"] for r in nodes] == np.flatnonzero(herd > 0).tolist()
+        assert all(r["farm"] == pytest.approx(100.0) for r in nodes)
+    assert not base.recorder.rows("herding_nodes")
+    with pytest.raises(ValueError, match="herding_record_share"):
+        PolityParams(herding_record_share=-0.1)

@@ -53,6 +53,14 @@ G6_MAX_DIFF = 0.25
 between 1 and 200 (【仮置】)."""
 G6_HOLD_YEARS = (181, 200)
 """G-6: the years of the mean (holding, a diagnostic)."""
+G6D_MIXED = 0.1
+"""G-6 diagnostics (D): a polity with herders at least this share of its population (and
+under ``SETTLED_HERDERS``) is mixed, below it settled (【仮置】: a cut for reading only)."""
+G6D_YEARS = (1, 25, 50, 100, 150, 200)
+"""G-6 diagnostics (D): the years of the herding region's holders by type."""
+G6D_SPELLS = (25, 50)
+"""G-6 diagnostics (D): the lengths (years) of a continuous holding of herding land read
+as kept (【仮置】: the owner's example of 2026-12-18)."""
 BIG_POLITIES = 12
 """G-7, G-8: the largest polities at year 1 (``docs/war-onset-survey.md`` §7.1)."""
 BIG_MIN_YEARS = 10
@@ -361,10 +369,19 @@ def contact(
     return "none"
 
 
+RECORDED_KINDS = ("land", "vassal", "none", "same camp")
+"""The contact the border model records at each onset and renewal decision (the event's
+cause ``contact``, the tables ``war_onset`` and ``war_renewal``; ``docs/p6-borders.md``
+§13.27): ``land`` (the two sides touch), ``vassal`` (their camps touch through a client),
+``none``, ``same camp``. A war may start only at ``land`` or ``vassal``."""
+RECORDED_OK = ("land", "vassal")
+
+
 @dataclass
 class WarStart:
     """A war's start for the contact audit: the year, onset or renewal, the two sides, the
-    name, and whether the year changed no border (the previous year's map stands)."""
+    name, whether the year changed no border (the previous year's map stands) and the
+    contact the model recorded at the decision (``None``: a run before the record)."""
 
     t: float
     kind: str
@@ -372,6 +389,17 @@ class WarStart:
     b: str
     name: str
     quiet: bool
+    recorded: str | None = None
+
+
+def recorded_contact(causes: Iterable[Any]) -> str | None:
+    """The cause ``contact``'s detail of a war event (causes as stored: dicts, or
+    :class:`~eranshahr.engine.events.Cause`); ``None`` if the run did not record it."""
+    for c in causes or ():
+        name = c["name"] if isinstance(c, Mapping) else c.name
+        if name == "contact":
+            return str(c["detail"] if isinstance(c, Mapping) else c.detail)
+    return None
 
 
 def war_starts(evs: Sequence[Any], get: Callable[[Any, str], Any]) -> list[WarStart]:
@@ -388,19 +416,30 @@ def war_starts(evs: Sequence[Any], get: Callable[[Any, str], Any]) -> list[WarSt
         out.append(
             WarStart(
                 t, "onset" if "(onset" in s else "renewal", a, b, s.split(": ", 1)[0],
-                t not in changed,
+                t not in changed, recorded_contact(get(e, "causes")),
             )
         )  # fmt: skip
     return out
 
 
+def no_contact(w: WarStart, reconstructed: str) -> bool:
+    """Whether a war start had no land contact (Z-2): by the model's record at the
+    decision when there is one, else by the reconstruction from the previous year's map
+    (``none`` or ``water``; ``absent`` is reported apart)."""
+    if w.recorded is not None:
+        return w.recorded not in RECORDED_OK
+    return reconstructed in ("none", "water")
+
+
 def audit_summary(
     rows: Sequence[tuple[int, WarStart, str]], seeds: Sequence[int]
 ) -> dict[str, Any]:
-    """Z-2 from the audited war starts ``(seed, start, contact)``: counts per kind (onset,
-    renewal) and contact, of those the starts in a year without a border change, the
-    judgment (a war without land contact: ``none`` or ``water``; ``absent`` is reported
-    apart), the examples."""
+    """Z-2 from the audited war starts ``(seed, start, reconstructed contact)``: counts per
+    kind (onset, renewal) and reconstructed contact, of those the starts in a year without a
+    border change; the model's record at the decision (``recorded``: per kind and contact,
+    and the starts the reconstruction calls without contact that the record has in contact);
+    the judgment (:func:`no_contact`: the record where there is one, ``source`` says which),
+    the examples."""
     out: dict[str, Any] = {}
     for kind in ("onset", "renewal"):
         sel = [r for r in rows if r[1].kind == kind]
@@ -408,7 +447,25 @@ def audit_summary(
         out[kind]["quiet_year"] = {
             c: sum(r[2] == c and r[1].quiet for r in sel) for c in CONTACT_KINDS
         }
-    per = [sum(1 for s, _, c in rows if s == seed and c in ("none", "water")) for seed in seeds]
+        rec = [r for r in sel if r[1].recorded is not None]
+        out[kind]["recorded"] = {c: sum(r[1].recorded == c for r in rec) for c in RECORDED_KINDS}
+        out[kind]["recorded"]["missing"] = len(sel) - len(rec)
+        out[kind]["recorded"]["reconstruction_none_or_water"] = sum(
+            r[2] in ("none", "water") for r in rec
+        )
+    n_rec = sum(r[1].recorded is not None for r in rows)
+    out["source"] = (
+        "decision-time record"
+        if rows and n_rec == len(rows)
+        else "reconstruction (previous year's map)"
+        if not n_rec
+        else "mixed"
+    )
+    per = [sum(1 for s, w, c in rows if s == seed and no_contact(w, c)) for seed in seeds]
     out["judgment"] = judge_z(per)
-    out["examples"] = [(s, w.t, w.name, c) for s, w, c in rows if c in ("none", "water")][:12]
+    out["examples"] = [
+        (s, w.t, w.name, w.recorded if w.recorded is not None else c)
+        for s, w, c in rows
+        if no_contact(w, c)
+    ][:12]
     return out

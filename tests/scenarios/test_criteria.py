@@ -105,6 +105,7 @@ class Ev:
     summary: str
     system: str = "borders"
     region: str = "p:a|p:b"
+    causes: tuple[object, ...] = ()
 
 
 def test_war_ends_first_of_peace_merge_stop() -> None:
@@ -147,18 +148,58 @@ def test_g6_settled_share_of_herding_land() -> None:
     owner = np.zeros((len(years), 2), dtype=np.int32)
     owner[:, 0] = np.where(years <= 100, 2, 1)
     owner[:, 1] = 1
-    pol: dict[str, list[object]] = {"t": [], "polity": [], "population": [], "herders": []}
+    pol: dict[str, list[object]] = {"t": [], "polity": [], "population": [], "herding": []}
     for t in years:
         for p, h in (("p:s", 0.0), ("p:h", 80.0)):
             pol["t"].append(float(t))
             pol["polity"].append(p)
             pol["population"].append(100.0)
-            pol["herders"].append(h)
+            pol["herding"].append(h)
     m = g.Member(0, owner, ["polity:none", "p:s", "p:h"], [], pol, {}, {}, {}, {})
     out = g.g6_shares(m, np.array([10.0, 0.0]))
     assert out is not None
     assert out["a_1"] == 0.0
     assert out["a_200"] == out["a_hold"] == out["a_max"] == 1.0
     assert out["b_200"] == 1.0
-    del pol["herders"]
+    # the evaluation's herders are the livelihoods' (``herding``), never the mobilisation's
+    pol["herders"] = pol.pop("herding")
     assert g.g6_shares(m, np.array([10.0, 0.0])) is None
+    pol["herding"] = pol.pop("herders")
+    d = g.g6_diagnostics([m], [np.array([10.0, 0.0])])
+    assert d["a_holders"]["1"]["herding"]["median"] == 1.0
+    assert d["a_holders"]["200"]["settled"]["median"] == 1.0
+    assert d["a_holders"]["200"]["same_as_branch"]["median"] == 0.0
+    assert d["b_h_at_branch"]["largest"]["p:h"] == 0.8
+    taken = d["c_spells_non_herding_dependent"]["taken"]
+    assert taken["spells"] == 1
+    assert taken["length_quantiles_land_weighted"][2] == 100.0  # 101-200
+    assert taken["share_ge_25y"] == taken["share_ge_50y"] == taken["share_open_at_200"] == 1.0
+    assert d["c_spells_non_herding_dependent"]["kept"] == {"spells": 0}
+
+
+def test_z2_prefers_the_decision_time_record() -> None:
+    """A renewal the reconstruction calls without contact but the model recorded in contact
+    (a border changed that year) passes; one recorded without contact fails; a run without
+    the record falls back to the reconstruction."""
+
+    @dataclass
+    class C:
+        name: str
+        detail: str = ""
+
+    evs = [
+        Ev(6, "war", "x-y war of 5 renewal 6: p:x against p:y until 36", "borders", "p:x|p:y",
+           (C("contact", "vassal"),)),
+        Ev(7, "war", "x-z war of 5 renewal 7: p:x against p:z until 37", "borders", "p:x|p:z",
+           ({"name": "contact", "detail": "none"},)),
+        Ev(8, "war", "x-w war of 8: p:x against p:w until 38 (onset)", "borders", "p:x|p:w"),
+    ]  # fmt: skip
+    got = cr.war_starts(evs, lambda e, k: getattr(e, k))
+    assert [w.recorded for w in got] == ["vassal", "none", None]
+    rows = [(0, got[0], "none"), (0, got[1], "land"), (1, got[2], "water")]
+    out = cr.audit_summary(rows, [0, 1])
+    assert out["judgment"]["per_member"] == [1, 1]
+    assert out["renewal"]["recorded"]["vassal"] == 1
+    assert out["renewal"]["recorded"]["reconstruction_none_or_water"] == 1
+    assert out["onset"]["recorded"]["missing"] == 1
+    assert out["source"] == "mixed"

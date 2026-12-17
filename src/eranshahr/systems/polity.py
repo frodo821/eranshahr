@@ -146,9 +146,25 @@ class PolityParams:
     count as a herding community (``herder_mobilization``; 0.5: herding predominates,
     Khazanov 1984's criterion of pastoral nomadism, the cut itself 【仮置】). 0: every herder."""
 
+    herding_record: float | None = None
+    """Diagnostic (G-6, ``docs/evaluation-criteria.md`` §3): the ``polity`` table gets the
+    column ``herding`` every year (the herding labour of the nodes where it is at least
+    ``herding_record_share`` of the farm labour, capped at the population: the criteria's
+    herders, the same whatever ``herder_mobilization``), and in this year the table
+    ``herding_nodes`` (per node with herding labour: ``herding`` and ``farm`` labour). The
+    livelihoods are those the system reads (lagged). ``None``: off, nothing recorded; the
+    run is the same either way."""
+    herding_record_share: float = 0.5
+    """The criteria's herding node (``herding_record``): herding labour at least this share
+    of the farm labour (``docs/evaluation-criteria.md`` G-6)."""
+
     def __post_init__(self) -> None:
         if not 0.0 <= self.herder_threshold <= 1.0:
             raise ValueError(f"herder_threshold must be in [0, 1], got {self.herder_threshold}")
+        if not 0.0 <= self.herding_record_share <= 1.0:
+            raise ValueError(
+                f"herding_record_share must be in [0, 1], got {self.herding_record_share}"
+            )
 
 
 @dataclass(frozen=True)
@@ -166,7 +182,9 @@ class WarParams:
 class PolitySystem(System):
     """Taxes, armies and war pressure (see the module docstring)."""
 
-    tables = MappingProxyType({"polity": TableSpec(("t", "polity"))})
+    tables = MappingProxyType(
+        {"polity": TableSpec(("t", "polity")), "herding_nodes": TableSpec(("t", "node"))}
+    )
 
     def __init__(self, params: PolityParams | None = None, *, name: str = "polity"):
         self.params = params or PolityParams()
@@ -177,6 +195,8 @@ class PolitySystem(System):
         if self.params.herder_mobilization is not None:
             self.optional = (*self.optional, LIVELIHOODS)
             self.outputs = (*self.outputs, MILITARY_GRAIN)
+        elif self.params.herding_record is not None:
+            self.optional = (*self.optional, LIVELIHOODS)
         self.after = ("war",)
         self.step = 1.0
         self._loss_column = False
@@ -250,22 +270,28 @@ class PolitySystem(System):
 
         return totals
 
-    def _herders(self, ctx: SystemContext) -> NDArray[np.float64]:
-        """The herders of each node (``herder_mobilization``): the herding labour of the
-        nodes where it is at least ``herder_threshold`` of the farm labour, persons."""
+    def _herding(self, ctx: SystemContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Each node's herding labour (the ``herders`` livelihoods) and farm labour
+        (persons); zeros without the livelihoods."""
         if LIVELIHOODS not in ctx.state:
-            return np.zeros(ctx.mesh.n_nodes)
+            z = np.zeros(ctx.mesh.n_nodes)
+            return z, z
         lv = ctx.state[LIVELIHOODS]
         rows = [lv.names.index(n) for n in self.params.herders if n in lv.names]
         labour = np.asarray(lv.labour, dtype=np.float64)
-        if not rows:
-            return np.zeros(labour.shape[1])
-        herd = labour[rows].sum(axis=0)
         farm = labour.sum(axis=0)
+        if not rows:
+            return np.zeros(labour.shape[1]), farm
+        return labour[rows].sum(axis=0), farm
+
+    def _herders(self, ctx: SystemContext, threshold: float | None = None) -> NDArray[np.float64]:
+        """The herders of each node (``herder_mobilization``): the herding labour of the
+        nodes where it is at least ``threshold`` (default ``herder_threshold``) of the farm
+        labour, persons."""
+        herd, farm = self._herding(ctx)
+        cut = self.params.herder_threshold if threshold is None else threshold
         share = np.divide(herd, farm, out=np.zeros_like(herd), where=farm > 0)
-        out: NDArray[np.float64] = np.where(
-            (herd > 0) & (share >= self.params.herder_threshold), herd, 0.0
-        )
+        out: NDArray[np.float64] = np.where((herd > 0) & (share >= cut), herd, 0.0)
         return out
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
@@ -319,6 +345,14 @@ class PolitySystem(System):
         if self.params.herder_mobilization is not None:
             herders = m.totals(self._herders(ctx))
             mu_h = param(self.params.herder_mobilization)
+        herding: Mapping[FeatureId, float] | None = None
+        rec = self.params.herding_record
+        if rec is not None:
+            herding = m.totals(self._herders(ctx, self.params.herding_record_share))
+            if abs(ctx.t - rec) < 1e-9:
+                herd, farm = self._herding(ctx)
+                for k in np.flatnonzero(herd > 0).tolist():
+                    ctx.record("herding_nodes", node=k, herding=herd[k], farm=farm[k])
         strength: dict[FeatureId, float] = {}
         pay: dict[FeatureId, float] = {}
         for f in m.ids:
@@ -354,6 +388,7 @@ class PolitySystem(System):
                 **({} if external is None else {"external_strength": external[f]}),
                 **({"grain_occupation_loss": loss[f]} if self._loss_column else {}),
                 **({} if herders is None else {"herders": h, "herder_soldiers": herder_soldiers}),
+                **({} if herding is None else {"herding": min(float(herding[f]), float(pop[f]))}),
             )
         out: dict[str, Any] = {MILITARY_STRENGTH: MappingProxyType(strength)}
         if herders is not None:
