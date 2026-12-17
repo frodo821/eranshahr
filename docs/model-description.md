@@ -173,6 +173,8 @@ borders(BorderModel) → production → war → demography → local_exchange �
   の都市（優先）と、HYDE の 0 年の人口密度で 150–250 km に縮む間隔の最遠点（`SeedSpacing`）。陸の単位は約 2,000。帰属は
   Cliopatria の多角形にノードの経緯度が入るかの多数決（同じ規則）。史実モードは単位の形を動かさないので、これで足りる。
   境界のモデル（G6）は辺の曲線を要る（`NodeUnits.edge_polyline` は `NotImplementedError`）。詳細は `docs/global.md` §6 G5。
+- **全球の疫病（G5）**：アントニヌスの疫病（165–180 年）を地域と同じ `MortalityShock` で、ローマ帝国のその年の単位のノードに
+  かける。累積の死亡率はメンバーごとに U(0.07, 0.20) から引く（`scenarios/world_borders.py` の `ANTONINE_MORTALITY`）。
 
 ### 3.5 環境（`Simulation._environment`、`simulation.py:422-464`）
 

@@ -26,11 +26,16 @@ the global production and population of G4 (:mod:`scenarios.world`).
 - **polities** (:func:`records`): every polity with the same placeholder properties
   (:data:`POLITY_PROPERTIES`, the P4 empire's; not fitted). No polity is ``external``
   (``docs/global.md`` §4.6 4: on the globe every polity is whole);
+- **client relations** (:data:`CURATED_RELATIONS`, cited): the Protectorate of the
+  Western Regions, a separate polity in Cliopatria from 117, is a client of the Han;
 - **scenario** (:class:`WorldHistorical`): :class:`~scenarios.world.WorldBaseline` with
   ``HistoricalBorders`` replaying the timeline and the polity system (taxes and soldiers,
-  a diagnostic here: no war, no trade). The polities' ``tech`` is 1, as the economy's
-  default, and ``cession_flight`` is 0: the polities sit on top of G4's economy without
-  changing it.
+  a diagnostic here: no war; trade stays off on the globe, owner's decision 2026-12-17).
+  The polities' ``tech`` is 1, as the economy's default, and ``cession_flight`` is 0: the
+  polities sit on top of G4's economy without changing it. One epidemic: the **Antonine
+  plague** (:func:`antonine_plague`, 165-180, in the Roman Empire's units of each year;
+  cumulative mortality drawn per member from :data:`ANTONINE_MORTALITY`), through the
+  regional mechanism (``systems.demography.MortalityShock``).
 
 Dates marked 要確認 are not verified against the cited sources.
 """
@@ -49,7 +54,7 @@ import numpy as np
 import shapely
 
 from eranshahr.core.provenance import Source, SourceKind
-from eranshahr.core.uncertain import Param
+from eranshahr.core.uncertain import Param, Uniform
 from eranshahr.data import DataPaths
 from eranshahr.data.borders import (
     CuratedEvent,
@@ -77,7 +82,7 @@ from eranshahr.mesh.assembly import lumped_mass_vector
 from eranshahr.scenario.dsl import Params
 from eranshahr.space.sphere import unit_to_lonlat
 from eranshahr.state.borders import PolityRecord, PolityState, Relation, Suppression
-from eranshahr.systems import HistoricalBorders, PolityParams, PolitySystem
+from eranshahr.systems import HistoricalBorders, MortalityShock, PolityParams, PolitySystem
 from scenarios.world import PERIOD, WorldBaseline, WorldInputs
 
 __all__ = [
@@ -118,6 +123,8 @@ def polity_slug(name: str) -> FeatureId:
 HAN: Final = polity_slug("Han Dynasty")
 XIN: Final = polity_slug("Xin Dynasty")
 TRUNG: Final = polity_slug("Trưng sisters")
+ROME: Final = polity_slug("Roman Empire")
+WESTERN_REGIONS: Final = polity_slug("Protectorate of the Western Regions")
 
 CROSSWALK_OVERRIDES: Final[Mapping[str, FeatureId | None]] = {}
 """Cliopatria names mapped by hand (``None`` drops a name); every other name is its own
@@ -256,6 +263,54 @@ the dataset has them (within its break spacing of the literature): the Kushan em
 30 (Kujula Kadphises, c. 30-50, 要確認), the Xiongnu split of 48 (Cliopatria: 51), the Roman
 conquest of Britain from 43, the annexations of Judea (6), Cappadocia (17), Mauretania
 (40-44) and Nabataea (106). Every event can be suppressed by its name."""
+
+
+CURATED_RELATIONS: Final[tuple[tuple[Relation, str], ...]] = (
+    (
+        Relation("client", WESTERN_REGIONS, HAN, 123.0, 221.0),
+        "Hou Hanshu 47 (Ban Yong zhuan) and 88 (Xiyu zhuan); Yü Ying-shih 1986, Han foreign "
+        "relations, in Twitchett & Loewe (eds.), The Cambridge History of China 1, 377-462 "
+        "(pages of the passage 要確認): after the Protectorate was abandoned in 107, Ban Yong "
+        "was sent as Chief Clerk of the Western Regions (Xiyu zhangshi) in 123 and restored "
+        "Han overlordship in the Tarim, held, loosening, until the end of the Han (220). "
+        "Cliopatria draws the Protectorate as its own polity from 117: a client of the Han "
+        "from 123 (owner's decision 2026-12-17), ownership unchanged",
+    ),
+)
+"""Client relations added to the dataset's (``(relation, citation)``)."""
+
+ANTONINE_SPAN: Final = (165.0, 180.0)
+"""The Antonine plague's window: brought back by the army from Seleucia in 165, in Rome
+from 166, recurrent until Marcus Aurelius' death in 180 (Duncan-Jones 1996; Harper 2017
+ch. 3). The recurrence of 189 (Cassius Dio 73.14) is not included."""
+
+ANTONINE_MORTALITY: Final = Uniform(0.07, 0.20)
+"""Cumulative mortality of the Antonine plague over :data:`ANTONINE_SPAN` in the Roman
+Empire, drawn once per member (uniform prior over the range where the estimates gather;
+not fitted): Littman & Littman 1973 (7-10 %, pp. 253-254), Harper 2017 ("10 percent in
+some regions, possibly 20 in others"); Duncan-Jones 1996 documents the disruption without
+an empire-wide figure, Scheidel 2002 models Egypt after a heavy death toll (the figure
+要確認). Published estimates span about 1-33 % (minimalist to maximalist); override the
+class's ``params`` for a sensitivity run."""
+
+
+def antonine_plague(mortality: float) -> MortalityShock:
+    """The Antonine plague as a regional mortality shock: the annual rate that kills
+    ``mortality`` of the population over :data:`ANTONINE_SPAN`, in the nodes of the Roman
+    Empire's units of each year (the estimates are for the empire; its spread into Parthia
+    and beyond is not quantified and is left out)."""
+    start, end = ANTONINE_SPAN
+    rate = 1.0 - (1.0 - float(mortality)) ** (1.0 / (end - start))
+    return MortalityShock(
+        "Antonine plague",
+        start,
+        end,
+        rate,
+        polities=(ROME,),
+        detail=f"cumulative {mortality:.3f} over {start:g}-{end:g} in the Roman Empire "
+        "(ANTONINE_MORTALITY: Littman & Littman 1973; Harper 2017; Duncan-Jones 1996; "
+        "Scheidel 2002)",
+    )
 
 
 def curated_events() -> tuple[CuratedEvent, ...]:
@@ -413,7 +468,7 @@ def world_history(
         mesh,
         weight,
         records(polities),
-        timeline_relations(raw_rows, cw),
+        (*timeline_relations(raw_rows, cw), *(r for r, _ in CURATED_RELATIONS)),
         nodes=lonlat,
     )
     out = WorldHistory(units, raw_rows, cw, rows, raw, plan, weight, lonlat)
@@ -430,7 +485,7 @@ class WorldHistorical(WorldBaseline):
     break names, or ``state.borders.Suppression``; ``properties``: per-polity overrides of
     :data:`POLITY_PROPERTIES`; ``units``: :class:`UnitParams`."""
 
-    params: ClassVar[dict[str, Param]] = {}
+    params: ClassVar[dict[str, Param]] = {"antonine_mortality": ANTONINE_MORTALITY}
     unit_params: ClassVar[UnitParams] = UnitParams()
 
     def __init__(
@@ -464,6 +519,10 @@ class WorldHistorical(WorldBaseline):
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = super().system_params(p)
         sp["polity"] = PolityParams()
+        m = float(p["antonine_mortality"]) if "antonine_mortality" in p else 0.0
+        if m > 0:
+            d = sp["demography"]
+            sp["demography"] = dataclasses.replace(d, shocks=(*d.shocks, antonine_plague(m)))
         return sp
 
     def systems(self, p: Params) -> Sequence[System | str]:

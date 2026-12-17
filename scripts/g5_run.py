@@ -161,6 +161,12 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--analyse-only", action="store_true")
+    ap.add_argument(
+        "--no-plague",
+        type=Path,
+        default=None,
+        help="a run directory of the same seeds without the Antonine plague (the effect at 200)",
+    )
     args = ap.parse_args()
     paths = DataPaths.default()
     out = args.out or paths.cache_dir("runs", "g5")
@@ -351,6 +357,39 @@ def main() -> int:
         lit[p] = {"year": y, "model_median": med, "low": lo, "high": hi, "source": src,
                   "ratio_to_range": [med / hi, med / lo]}  # fmt: skip
     summary["literature"] = lit
+
+    # -- the Antonine plague: drawn mortality, deaths, effect at 200 --------------------------
+    plague: dict[str, Any] = {}
+    for d in member_dirs:
+        run = json.loads((d / "run.json").read_text())
+        m = run.get("params", {}).get("antonine_mortality")
+        dem = pq.read_table(d / "demography.parquet", columns=["t", "epidemic_deaths"]).to_pydict()
+        pt = polity_table(d / "polity.parquet")
+        snap = read_snapshots(d / "snapshots.npz")
+        prec: dict[str, Any] = {
+            "mortality_drawn": m,
+            "epidemic_deaths": float(np.sum(dem["epidemic_deaths"])),
+            "rome": {
+                f"{t:g}": pt[(t, ROME)]["population"]
+                for t in (164.0, 180.0, 200.0)
+                if (t, ROME) in pt
+            },
+            "world_200": float(snap[("population", 200.5)].sum()),
+        }
+        if args.no_plague is not None:
+            other = args.no_plague / "members" / "members" / d.name
+            if other.exists():
+                so = read_snapshots(other / "snapshots.npz")
+                po = polity_table(other / "polity.parquet")
+                prec["same_before_165"] = bool(
+                    np.array_equal(snap[("population", 100.5)], so[("population", 100.5)])
+                )
+                prec["world_200_no_plague"] = float(so[("population", 200.5)].sum())
+                prec["rome_200_no_plague"] = po[(200.0, ROME)]["population"]
+                prec["world_200_change"] = prec["world_200"] / prec["world_200_no_plague"] - 1.0
+                prec["rome_200_change"] = prec["rome"]["200"] / prec["rome_200_no_plague"] - 1.0
+        plague[d.name] = prec
+    summary["antonine_plague"] = plague
 
     # -- 4. checklist -----------------------------------------------------------------------
     items: list[dict[str, Any]] = []
@@ -633,6 +672,9 @@ def main() -> int:
 
     # -- 5. figures ---------------------------------------------------------------------------
     summary["figures"] = figures(figs, mesh, units, tl, hist, iou, poly_area, unit_median, say)
+    summary["figures"].append(
+        plague_figure(figs, member_dirs, args.no_plague, summary["antonine_plague"], say)
+    )
     summary_path.write_text(json.dumps(summary, indent=1, sort_keys=True, default=str) + "\n")
 
     print("\nunits", json.dumps(summary["units"]))
@@ -661,6 +703,16 @@ def main() -> int:
                 f"IoU {iou.get(p, {}).get(f'{b:g}', float('nan')):.2f}"
             )
     print("\nliterature", json.dumps(lit, default=str))
+    print(
+        "\nAntonine plague (seed: mortality drawn, epidemic deaths M, Rome 164/180/200 M, change at 200 vs no plague: Rome, world)"
+    )
+    for k, r in summary["antonine_plague"].items():
+        rome = r["rome"]
+        print(
+            f"  {k}: {r['mortality_drawn']:.3f}  {r['epidemic_deaths'] / 1e6:5.2f}  "
+            f"{rome.get('164', np.nan) / 1e6:5.1f} {rome.get('180', np.nan) / 1e6:5.1f} {rome.get('200', np.nan) / 1e6:5.1f}  "
+            f"{r.get('rome_200_change', np.nan):+.3f} {r.get('world_200_change', np.nan):+.4f}  same before: {r.get('same_before_165')}"
+        )
     print("\nchecklist")
     for it in items:
         mark = {True: "PASS", False: "FAIL", None: "diag"}[it["pass"]]
@@ -786,9 +838,11 @@ def _labels(
     own: Mapping[Any, Any],
     min_units: int,
     box: tuple[float, float, float, float],
+    clients: Mapping[str, str] | None = None,
 ) -> None:
     """Direct labels at each polity's centre, largest first; a label that would overlap
-    one already placed (or leave the panel) is dropped."""
+    one already placed (or leave the panel) is dropped. ``clients``: polity -> overlord
+    (the label says so)."""
     fig = ax.figure
     renderer = fig.canvas.get_renderer()
     placed: list[Any] = []
@@ -804,7 +858,10 @@ def _labels(
         x, yy = equal_earth((v / np.linalg.norm(v))[None], radius=mesh.radius)[0] / 1e3
         if not (box[0] < x < box[1] and box[2] < yy < box[3]):
             continue
-        t = ax.text(x, yy, p.split(":")[1].replace("_", " "), fontsize=7, ha="center", va="center", color="#1a1a1a",
+        name = p.split(":")[1].replace("_", " ")
+        if clients and p in clients:
+            name += f"\n(client of {clients[p].split(':')[1].replace('_', ' ')})"
+        t = ax.text(x, yy, name, fontsize=7, ha="center", va="center", color="#1a1a1a",
                     bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.75})  # fmt: skip
         bb = t.get_window_extent(renderer).expanded(1.05, 1.15)
         if any(bb.overlaps(q) for q in placed):
@@ -845,7 +902,8 @@ def figures(figs: Path, mesh: Any, units: Any, tl: Any, hist: Any, iou: Mapping[
         ax.set_ylim(old[2], old[3])
         ax.set_aspect("equal")
         ax.set_axis_off()
-        _labels(ax, mesh, units, own, 3, old)
+        clients = {str(r.a): str(r.b) for r in hist.relations if r.kind == "client" and r.active(y)}
+        _labels(ax, mesh, units, own, 3, old, clients)
         n_pol = len({p for p in own.values()} - {UNOWNED})
         ax.set_title(f"year {y:g}: {n_pol} polities hold units", fontsize=10, loc="left")
         ins = ax.inset_axes((0.0, 0.0, 0.17, 0.25))
@@ -893,7 +951,8 @@ def figures(figs: Path, mesh: Any, units: Any, tl: Any, hist: Any, iou: Mapping[
     ax.set_ylim(old[2], old[3])
     ax.set_aspect("equal")
     ax.set_axis_off()
-    _labels(ax, mesh, units, tl.owner_at(y), 3, old)
+    _labels(ax, mesh, units, tl.owner_at(y), 3, old,
+            {str(r.a): str(r.b) for r in hist.relations if r.kind == "client" and r.active(y)})  # fmt: skip
     ax.set_title(
         "year 100: units (thin grey borders) coloured by owner; Cliopatria polygons in black",
         fontsize=10,
@@ -965,6 +1024,64 @@ def figures(figs: Path, mesh: Any, units: Any, tl: Any, hist: Any, iou: Mapping[
     made.append(str(figs / "g5_iou.png"))
     say("figure g5_iou.png")
     return made
+
+
+def plague_figure(figs: Path, member_dirs: list[Path], no_plague: Path | None,
+                  plague: Mapping[str, Any], say: Callable[[str], None]) -> str:  # fmt: skip
+    """The Roman Empire's population per member, 100-200, with the Antonine plague (and
+    without, the same seeds, if a run without it is given)."""
+    fig, ax = plt.subplots(figsize=(9, 4.8), layout="constrained")
+
+    def series(d: Path) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        t = pq.read_table(d / "polity.parquet", columns=["t", "polity", "population"]).to_pydict()
+        pts = sorted((tt, pop) for tt, pp, pop in zip(t["t"], t["polity"], t["population"], strict=True)
+                     if pp == ROME and 100 <= tt <= 200)  # fmt: skip
+        return np.array([a for a, _ in pts]), np.array([b for _, b in pts]) / 1e6
+
+    ends: list[tuple[float, str]] = []
+    for k, d in enumerate(member_dirs):
+        if no_plague is not None and (no_plague / "members" / "members" / d.name).exists():
+            x, y = series(no_plague / "members" / "members" / d.name)
+            ax.plot(x, y, color="#9a9a9a", lw=1.0, label="without the plague" if k == 0 else None)
+        x, y = series(d)
+        ax.plot(
+            x,
+            y,
+            color="#c2549b",
+            lw=1.2,
+            label="with the plague (one line per member)" if k == 0 else None,
+        )
+        ends.append((float(y[-1]), f"{plague[d.name]['mortality_drawn']:.1%}"))
+    last = -np.inf
+    for yv, text in sorted(ends):  # end labels, nudged apart
+        yv = max(yv, last + 0.17)
+        ax.text(201, yv, text, fontsize=6.5, va="center", color="#555555")
+        last = yv
+    ax.axvspan(165, 180, color="#f2d7e6", zorder=0)
+    ax.text(
+        172.5,
+        ax.get_ylim()[1],
+        "Antonine plague 165-180",
+        ha="center",
+        va="top",
+        fontsize=8,
+        color="#555555",
+    )
+    ax.set_xlim(100, 210)
+    ax.set_xlabel("year CE")
+    ax.set_ylabel("Roman Empire, population (M)")
+    ax.grid(color="#e5e5e5", lw=0.6)
+    ax.set_axisbelow(True)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    ax.legend(fontsize=8, frameon=False, loc="lower left")
+    ax.set_title("cumulative mortality drawn per member from U(0.07, 0.20) (line ends); before 165 the lines coincide; steps: Cliopatria borders",
+                 fontsize=9, loc="left")  # fmt: skip
+    out = figs / "g5_plague.png"
+    fig.savefig(out, dpi=140)
+    plt.close(fig)
+    say("figure g5_plague.png")
+    return str(out)
 
 
 if __name__ == "__main__":

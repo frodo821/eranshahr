@@ -38,6 +38,13 @@ written from the start when the border state is not one unit per polity (P6 runs
 from the first occupation on (so a run whose units are the P4 faces stays identical to
 P4). Without occupied units nothing changes.
 
+**``grain_exported`` under ``state_grain = "elite"``** (the global runs, ``docs/global.md``
+§4.4, G5 decision 2026-12-17): nothing leaves the mesh there; the column is the polity's
+surplus not spent on soldiers or lost to occupation, and production feeds that grain to
+the ruling households in the cities it reaches (``ProductionSystem.elite_grain``). The name
+is kept (the regional tables, where it does leave the study area, stay identical); read it
+as "surplus left to the elite".
+
 **War hooks** (:class:`WarSystem`, :class:`~eranshahr.state.polity.War`, a scenario
 assumption): while a war ``[start, end)`` is active, nodes of either side get the war
 pressure ``intensity * exp(-d / width)`` (``d``: distance to the frontier the sides

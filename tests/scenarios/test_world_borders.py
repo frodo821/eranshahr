@@ -41,6 +41,10 @@ def test_world_units_and_timeline() -> None:
     for f in u.ids:
         if u.properties(f).get("water"):
             assert all(o[f] == UNOWNED for o in tl.owners)
+    # the Protectorate of the Western Regions is a client of the Han (curated, from 123)
+    from scenarios.world_borders import WESTERN_REGIONS
+
+    assert any(r.kind == "client" and r.a == WESTERN_REGIONS and r.b == HAN for r in h.relations)
     held = {str(p) for p in tl.owner_at(1.0).values()}
     for p in ("polity:roman_empire", "polity:han_dynasty", "polity:parthian_empire"):
         assert p in held
@@ -59,3 +63,19 @@ def test_world_historical_short_run() -> None:
     assert 1e7 < rome[-1]["population"] < 2e8
     owners = {r["owner"] for r in sim.recorder.rows("borders")}
     assert "polity:none" in owners
+
+
+def test_antonine_plague_shock() -> None:
+    from eranshahr.core.uncertain import Uniform
+    from scenarios.world_borders import ANTONINE_SPAN, ROME, WorldHistorical, antonine_plague
+
+    shock = antonine_plague(0.15)
+    years = ANTONINE_SPAN[1] - ANTONINE_SPAN[0]
+    assert (1 - shock.rate) ** years == pytest.approx(0.85)
+    assert shock.polities == (ROME,)
+    prior = WorldHistorical.params["antonine_mortality"]
+    assert isinstance(prior, Uniform)
+    sp = WorldHistorical(None).system_params({"antonine_mortality": 0.1})
+    assert [s.name for s in sp["demography"].shocks] == ["Antonine plague"]
+    sp = WorldHistorical(None).system_params({"antonine_mortality": 0.0})
+    assert sp["demography"].shocks == ()
