@@ -36,7 +36,7 @@
 | Taylor & Leventhal | 同定できない（関与の深まり／埋没費用の文献として） |
 | Walter 2006 | 本文は「Walter 2006, *Reputation and Civil War*」と書くが、その題の本は 2009 年。2006 年の論文は 2 本（AJPS 50 と IO 60）ある |
 | Zohary & Hopf | 年・版の指定なし。第 4 版（2012、Weiss と共著）を挙げた |
-| G4 で足した 14 件（Bellwood 2005、Binford 2001、Bray 1984、Dewar & Wright 1993、Fuller 2011、Gifford-Gonzalez 2000、Kelly 2013、Kirch 2000、Larson et al. 2014、Phillipson 2005、Piperno 2011、Staver et al. 2011、Tallavaara et al. 2018、Wilmshurst et al. 2011）と範囲の組み直しの 5 件（Flannery et al. 1989、Ford 1971、Rogers & Randolph 1993、Wilson 2006、Zaid & de Wet 2002） | 書誌は記憶から書いた。Crossref・Open Library で未照合（DOI は付けていない）。値の出典としての頁も未確定 |
+| G4 の範囲の閾値・出典（2026-12-17 に照合） | 書誌はすべて Crossref・FAO で確かめ、DOI のあるものは付けた（Bellwood 2005、Bray 1984、Ford 1971 は DOI なし、書評で存在を確認）。値の出典として本文で確かめたのは Pollock 1982（ツェツェ）、Zaid & de Wet 2002（ナツメヤシ）、Lightfoot 1996（カナート）。**本文を見られず値の頁が未確定**：Binford 2001、Bray 1984、Ford 1971、Flannery et al. 1989、Phillipson 2005、Fuller 2011（本文はボット避け）。ラクダ科の標高の規則（2000→3500 m）は出典が数を与えず【仮置】 |
 
 **リポジトリの記載と照合が食い違ったもの**（要確認とはしないが、`src` の引用文字列の修正を検討すべきもの）：
 
@@ -167,52 +167,58 @@
   — 引用箇所: `docs/p4-engine.md:293, 1305`.
 - APHLIS: African Postharvest Losses Information System. https://www.aphlis.net/
   — リポジトリで要確認とされている（数値の出典として）。 — 引用箇所: `docs/p4-engine.md:234`.
-- **要確認** Bellwood, P. (2005). *First Farmers: The Origins of Agricultural Societies*. Blackwell.
-  — 作物の広がり（G4 の作物の範囲）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `docs/global.md` §6 G4.
-- **要確認** Binford, L. R. (2001). *Constructing Frames of Reference: An Analytical Method for Archaeological Theory Building
-  Using Ethnographic and Environmental Data Sets*. University of California Press.
-  — 狩猟採集民の人口密度（砂漠・北方林 0.005–0.05、温帯・熱帯 0.1–0.5 人/km²）。 — 引用箇所:
-  `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
+- Bellwood, P. (2005). *First Farmers: The Origins of Agricultural Societies*. Blackwell. （DOI なし。Crossref に書評
+  10.1017/S0003598X00115157 など）— 作物の広がり。2026-12-17 の照合の後は箱の旧版（`CROPS_1CE_BOXES`）だけが引く。
+  — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Binford, L. R. (2001). *Constructing Frames of Reference: An Analytical Method for Archaeological Theory Building
+  Using Ethnographic and Environmental Data Sets*. University of California Press. https://doi.org/10.1525/9780520925069
+  （Crossref の年は 2002）— 狩猟採集民の人口密度（砂漠・北方林 0.005–0.05、温帯・熱帯 0.1–0.5 人/km²。値の頁は未照合）。
+  — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
 - Boserup, E. (1965). *The Conditions of Agricultural Growth: The Economics of Agrarian Change under Population Pressure*.
   George Allen & Unwin. https://doi.org/10.4324/9781315016320 （DOI は Routledge 2013 年の再刊）
   — 引用箇所: `docs/p4-engine.md:196`.
-- **要確認** Bray, F. (1984). *Science and Civilisation in China*, Vol. 6, Part 2: *Agriculture*. Cambridge University Press.
-  — 華北の粟・黍の収量。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
+- Bray, F. (1984). *Science and Civilisation in China*, Vol. 6, Part 2: *Agriculture*. Cambridge University Press.
+  （DOI なし。Crossref に書評 10.2307/2596188 など）— 華北の粟・黍の収量（値の頁は未照合）。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
 - Bray, F. (1986). *The Rice Economies: Technology and Development in Asian Societies*. Basil Blackwell / University of
   California Press. https://doi.org/10.1525/9780520914933 — 引用箇所: `docs/p4-engine.md:187`.
 - Dahl, G., & Hjort, A. (1976). *Having Herds: Pastoral Herd Growth and Household Economy*. Stockholm Studies in Social
   Anthropology 2. Department of Social Anthropology, University of Stockholm. https://openlibrary.org/works/OL5554845W
   — 引用箇所: `docs/p4-engine.md:203, 298, 1307`.
-- **要確認** Dewar, R. E., & Wright, H. T. (1993). The culture history of Madagascar. *Journal of World Prehistory*, 7(4),
-  417–466. — マダガスカルの定住（紀元 1 年には無人とした）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Dewar, R. E., & Wright, H. T. (1993). The culture history of Madagascar. *Journal of World Prehistory*, 7(4), 417–466.
+  https://doi.org/10.1007/BF00997802 — マダガスカルの定住（紀元 1 年には無人とした）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - English, P. W. (1966). *City and Village in Iran: Settlement and Economy in the Kirman Basin*. University of Wisconsin Press.
   https://openlibrary.org/works/OL2459259W — 引用箇所: `docs/p4-engine.md:295, 1306`.
-- **要確認** Flannery, K. V., Marcus, J., & Reynolds, R. G. (1989). *The Flocks of the Wamani: A Study of Llama Herders on
-  the Punas of Ayacucho, Peru*. Academic Press. — アンデスのラクダ科の牧畜は高地（プーナ）。 — 引用箇所:
-  `src/eranshahr/data/crop_ranges.py`; `src/eranshahr/systems/livelihoods_world.py`.
-- **要確認** Ford, J. (1971). *The Role of the Trypanosomiases in African Ecology: A Study of the Tsetse Fly Problem*.
-  Clarendon Press. — ツェツェバエの分布と家畜（雨と気温の範囲）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`;
-  `src/eranshahr/systems/livelihoods_world.py`.
+- Flannery, K. V., Marcus, J., & Reynolds, R. G. (1989). *The Flocks of the Wamani: A Study of Llama Herders on the Punas
+  of Ayacucho, Peru*. Academic Press. https://doi.org/10.4324/9781315418537 （DOI は Routledge 2016 年の再刊）
+  — プーナの牧畜。本文は未見で、ラクダ科の標高の規則（2000→3500 m）の数は**この本からではない**（【仮置】のまま）。
+  — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `src/eranshahr/systems/livelihoods_world.py`.
+- Ford, J. (1971). *The Role of the Trypanosomiases in African Ecology: A Study of the Tsetse Fly Problem*. Clarendon Press.
+  （DOI なし。Crossref に書評 10.2307/2402701 など）— ツェツェの古典的な総説。本文は未見で、閾値は Pollock (1982) から取った。
+  — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `src/eranshahr/systems/livelihoods_world.py`.
 - FAO (2011). Gustavsson, J., Cederberg, C., Sonesson, U., van Otterdijk, R., & Meybeck, A. *Global Food Losses and Food Waste:
   Extent, Causes and Prevention*. Food and Agriculture Organization of the United Nations, Rome.
   https://www.fao.org/4/mb060e/mb060e00.htm — 引用箇所: `docs/p4-engine.md:234`.
-- **要確認** Fuller, D. Q. (2011). Pathways to Asian civilizations: tracing the origins and spread of rice and rice cultures.
-  *Rice*, 4, 78–92. — 稲の広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
-- **要確認** Gifford-Gonzalez, D. (2000). Animal disease challenges to the emergence of pastoralism in sub-Saharan Africa.
-  *African Archaeological Review*, 17(3), 95–139. — ツェツェ帯（家畜を減らす気候の規則。旧版は箱で除いた）。 — 引用箇所:
-  `src/eranshahr/data/crop_ranges.py`.
+- Fuller, D. Q. (2011). Pathways to Asian civilizations: tracing the origins and spread of rice and rice cultures. *Rice*,
+  4(3–4), 78–92. https://doi.org/10.1007/s12284-011-9078-7 — 稲の広がり（本文はボット避けで未見。1 年の範囲は
+  Spengler et al. 2021、Deng et al. 2020 で確かめた）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Gifford-Gonzalez, D. (2000). Animal disease challenges to the emergence of pastoralism in sub-Saharan Africa. *African
+  Archaeological Review*, 17(3), 95–139. https://doi.org/10.1023/A:1006601020217 — 家畜の病（ツェツェ）と牧畜の広がり。
+  — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - Halstead, P. (2014). *Two Oxen Ahead: Pre-Mechanized Farming in the Mediterranean*. Wiley-Blackwell.
   https://doi.org/10.1002/9781118819333 — 引用箇所: `docs/p4-engine.md:184, 225, 233`.
 - **要確認** Hopkins（年・題なし）。ローマ期パレスティナの播種収量比 1:5 前後。 — 引用箇所: `docs/p4-engine.md:225`.
 - Jursa, M. (2010). *Aspects of the Economic History of Babylonia in the First Millennium BC: Economic Geography, Economic
   Mentalities, Agriculture, the Use of Money and the Problem of Economic Growth*. Alter Orient und Altes Testament 377.
   Ugarit-Verlag. https://openlibrary.org/works/OL19099337W — 引用箇所: `docs/p4-engine.md:226`.
-- **要確認** Kelly, R. L. (2013). *The Lifeways of Hunter-Gatherers: The Foraging Spectrum* (2nd ed.). Cambridge University
-  Press. — 狩猟採集民の人口密度。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
-- **要確認** Kirch, P. V. (2000). *On the Road of the Winds: An Archaeological History of the Pacific Islands before European
-  Contact*. University of California Press. — 遠オセアニアの定住の年代。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
-- **要確認** Larson, G., et al. (2014). Current perspectives and the future of domestication studies. *PNAS*, 111(17),
-  6139–6146. — 栽培化と家畜化の中心と広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `docs/global.md` §6 G4.
+- Kelly, R. L. (2013). *The Lifeways of Hunter-Gatherers: The Foraging Spectrum* (2nd ed.). Cambridge University Press.
+  https://doi.org/10.1017/CBO9781139176132 — 狩猟採集民の人口密度。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
+- Kirch, P. V. (2000). *On the Road of the Winds: An Archaeological History of the Pacific Islands before European
+  Contact*. University of California Press. （DOI は 2017 年の改訂増補版 10.1525/9780520968899）— 遠オセアニアの定住の年代。
+  — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Larson, G., Piperno, D. R., Allaby, R. G., Purugganan, M. D., Andersson, L., Arroyo-Kalin, M., et al. (2014). Current
+  perspectives and the future of domestication studies. *PNAS*, 111(17), 6139–6146. https://doi.org/10.1073/pnas.1323964111
+  — 栽培化と家畜化の**中心**（Fig. 1）。1 年の広がりの地図は無く、範囲の多角形の出典にはならない（2026-12-17 に
+  各多角形の出典を個別の文献に替えた。箱の旧版だけが引く）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`; `docs/global.md` §6 G4.
 - **要確認** Lee, R. D. (1987). Population dynamics of humans and other animals. *Demography*, 24(4), 443–465.
   https://doi.org/10.2307/2061385 （同定は推定。前近代イングランドの死亡・出生の実質賃金弾力性の推定）
   — 引用箇所: `docs/p4-engine.md:407`.
@@ -220,41 +226,132 @@
   Productivity of the Biosphere* (Ecological Studies 14, pp. 237–263). Springer. https://doi.org/10.1007/978-3-642-80913-2_12
   — マイアミ・モデル。 — 引用箇所: `src/eranshahr/systems/production.py:82, 1010`; `docs/p4-engine.md:199`.
 - **要確認** Maekawa（年・題なし）。ウル第三王朝の播種収量比 1:20–1:30。 — 引用箇所: `docs/p4-engine.md:226`.
-- **要確認** Phillipson, D. W. (2005). *African Archaeology* (3rd ed.). Cambridge University Press.
-  — アフリカの作物と牧畜の広がり。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
-- **要確認** Piperno, D. R. (2011). The origins of plant cultivation and domestication in the New World tropics. *Current
-  Anthropology*, 52(S4), S453–S470. — 新大陸の作物（トウモロコシ、マニオク）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Phillipson, D. W. (2005). *African Archaeology* (3rd ed.). Cambridge University Press.
+  https://doi.org/10.1017/CBO9780511800313 — アフリカの作物と牧畜の広がり（頁は未照合。1 年の前線は Seidensticker et al.
+  2021、Russell et al. 2014、Lander & Russell 2018 で確かめた）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Piperno, D. R. (2011). The origins of plant cultivation and domestication in the New World tropics: patterns, process,
+  and new developments. *Current Anthropology*, 52(S4), S453–S470. https://doi.org/10.1086/659998
+  — 新大陸の作物（トウモロコシ、マニオク）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - **要確認** Powell（年・題なし）。メソポタミアの収量を低く見る説。候補：Powell, M. A. (1985). Salt, seed, and yields in
   Sumerian agriculture: a critique of the theory of progressive salinization. *Zeitschrift für Assyriologie*, 75, 7–38.
   https://doi.org/10.1515/zava.1985.75.1.7 — 引用箇所: `docs/p4-engine.md:226`.
-- **要確認** Rogers, D. J., & Randolph, S. E. (1993). Distribution of tsetse and ticks in Africa: past, present and future.
-  *Parasitology Today*, 9(7), 266–271. — ツェツェの分布を気候（気温、湿り）で表す。 — 引用箇所:
-  `src/eranshahr/data/crop_ranges.py`; `src/eranshahr/systems/livelihoods_world.py`.
+- Rogers, D. J., & Randolph, S. E. (1993). Distribution of tsetse and ticks in Africa: past, present and future.
+  *Parasitology Today*, 9(7), 266–271. https://doi.org/10.1016/0169-4758(93)90074-P — 衛星の気候変数の判別分析で
+  分布を表す。**閾値は与えない**ので、ツェツェの規則の数の出典からは外した（本文は未見）。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
 - Slicher van Bath, B. H. (1963). *The Agrarian History of Western Europe, A.D. 500–1850*. Edward Arnold.
   https://openlibrary.org/works/OL769197W — 引用箇所: `docs/p4-engine.md:225`.
-- **要確認** Staver, A. C., Archibald, S., & Levin, S. A. (2011). The global extent and determinants of savanna and forest as
-  alternative biome states. *Science*, 334, 230–232. — 熱帯の閉じた森の降水（放牧の飼料を 0 に）。 — 引用箇所:
-  `src/eranshahr/systems/livelihoods_world.py`.
-- **要確認** Tallavaara, M., Eronen, J. T., & Luoto, M. (2018). Productivity, biodiversity, and pathogens influence the global
-  hunter-gatherer population density. *PNAS*, 115(6), 1232–1237. — 狩猟採集民の密度の形（生産力で上がり、病原体で下がる）。
-  — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
-- **要確認** Wilmshurst, J. M., Hunt, T. L., Lipo, C. P., & Anderson, A. J. (2011). High-precision radiocarbon dating shows
-  recent and rapid initial human colonization of East Polynesia. *PNAS*, 108(5), 1815–1820. — 東ポリネシアの定住の年代。
-  — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Staver, A. C., Archibald, S., & Levin, S. A. (2011). The global extent and determinants of savanna and forest as
+  alternative biome states. *Science*, 334(6053), 230–232. https://doi.org/10.1126/science.1210465
+  — 熱帯の閉じた森の降水（放牧の飼料を 0 に）。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
+- Tallavaara, M., Eronen, J. T., & Luoto, M. (2018). Productivity, biodiversity, and pathogens influence the global
+  hunter-gatherer population density. *PNAS*, 115(6), 1232–1237. https://doi.org/10.1073/pnas.1715638115
+  — 狩猟採集民の密度の形（生産力で上がり、病原体で下がる）。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`; `docs/global.md` §6 G4.
+- Wilmshurst, J. M., Hunt, T. L., Lipo, C. P., & Anderson, A. J. (2011). High-precision radiocarbon dating shows recent
+  and rapid initial human colonization of East Polynesia. *PNAS*, 108(5), 1815–1820. https://doi.org/10.1073/pnas.1015876108
+  — 東ポリネシアの定住の年代。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - Wrigley, E. A., & Schofield, R. S. (1981). *The Population History of England, 1541–1871: A Reconstruction*. Edward Arnold /
   Harvard University Press. https://openlibrary.org/works/OL4639840W
   — リポジトリで要確認とされている（粗出生率の目安）。 — 引用箇所: `docs/p4-engine.md:406`.
-- **要確認** Wilson, A. (2006). The spread of foggara-based irrigation in the ancient Sahara. In D. J. Mattingly et al.
-  (eds.), *The Libyan Desert: Natural Resources and Cultural Heritage*. Society for Libyan Studies. （所収の書は要確認）
-  — ガラマンテスのフォガラ（紀元前後に使用）。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
+- Wilson, A. (2006). The spread of foggara-based irrigation in the ancient Sahara. In D. Mattingly, S. McLaren, E. Savage,
+  Y. al-Fasatwi & K. Gadgood (eds.), *The Libyan Desert: Natural Resources and Cultural Heritage* (pp. 205–216). Society
+  for Libyan Studies. https://doi.org/10.2307/jj.14962424.22 — ガラマンテスのフォガラ。 — 引用箇所: `src/eranshahr/data/crop_ranges.py`.
 - Wulff, H. E. (1966). *The Traditional Crafts of Persia*. MIT Press. https://openlibrary.org/works/OL183076W
   — カナート。 — 引用箇所: `docs/p4-engine.md:295, 1306`; `src/eranshahr/data/crop_ranges.py`（カナートの範囲、乾燥の規則）.
-- **要確認** Zaid, A., & de Wet, P. F. (2002). Climatic requirements of date palm. In A. Zaid (ed.), *Date Palm Cultivation*
-  (FAO Plant Production and Protection Paper 156, rev. 1). FAO. — ナツメヤシは夏の雨・湿りで実らない。 — 引用箇所:
-  `src/eranshahr/systems/livelihoods_world.py`.
-- **要確認** Zohary, D., Hopf, M., & Weiss, E. (2012). *Domestication of Plants in the Old World* (4th ed.). Oxford University
-  Press. https://doi.org/10.1093/acprof:osobl/9780199549061.001.0001 （リポジトリは年・版を書いていない）
-  — 引用箇所: `docs/p4-engine.md:297, 1307`.
+- Zaid, A., & de Wet, P. F. (2002). Climatic requirements of date palm (ch. IV). In A. Zaid (ed.), *Date Palm Cultivation*
+  (FAO Plant Production and Protection Paper 156, Rev. 1). FAO. https://www.fao.org/4/Y4360E/y4360e08.htm
+  — 雨は量より時（受粉と熟す時）。8〜10 月の各月 50 mm 未満で「良〜並」、三か月とも 50 mm 超で「とても悪い」。
+  年や季節の降水の限界の数は**与えない**（ナツメヤシの規則の 100→300 mm は【仮置】のまま）。 — 引用箇所: `src/eranshahr/systems/livelihoods_world.py`.
+- Zohary, D., Hopf, M., & Weiss, E. (2012). *Domestication of Plants in the Old World* (4th ed.). Oxford University
+  Press. https://doi.org/10.1093/acprof:osobl/9780199549061.001.0001 （`docs/p4-engine.md` は年・版を書いていない）
+  — 引用箇所: `docs/p4-engine.md:297, 1307`; `src/eranshahr/data/crop_ranges.py`.
+
+### 1 年の作物・家畜・技術の範囲（G4、2026-12-17 に照合して足したもの）
+
+`src/eranshahr/data/crop_ranges.py` の多角形と `src/eranshahr/systems/livelihoods_world.py` の閾値の出典。DOI はすべて
+Crossref で著者・年・題・誌名を照合した。「本文」と書いたものは本文で値を確かめた。ほかは要旨・図・二次の要約による。
+
+- Champion, L., & Fuller, D. Q. (2018). New evidence on the development of millet and rice economies in the Niger River
+  Basin. In *Plants and People in the African Past* (pp. 529–547). Springer. https://doi.org/10.1007/978-3-319-89839-1_23
+- Cubry, P., et al. (2018). The rise and fall of African rice cultivation revealed by analysis of 246 new genomes. *Current
+  Biology*, 28, 2274–2282.e6. https://doi.org/10.1016/j.cub.2018.05.066 — アフリカ稲（内ニジェール・デルタ）。
+- Deng, Z., Hung, H.-c., Carson, M. T., et al. (2020). Validating earliest rice farming in the Indonesian Archipelago.
+  *Scientific Reports*, 10, 10984. https://doi.org/10.1038/s41598-020-67747-3
+- Emerson, T. E., Hedman, K. M., Simon, M. L., et al. (2020). Isotopic confirmation of the timing and intensity of maize
+  consumption in greater Cahokia. *American Antiquity*, 85(2), 241–262. https://doi.org/10.1017/aaq.2020.7
+- Filipović, D., Meadows, J., Dal Corso, M., et al. (2020). New AMS ¹⁴C dates track the arrival and spread of broomcorn
+  millet cultivation and agricultural change in prehistoric Europe. *Scientific Reports*, 10, 13698.
+  https://doi.org/10.1038/s41598-020-70495-z
+- Grillo, K. M., Prendergast, M. E., Contreras, D. A., et al. (2018). Pastoral Neolithic settlement at Luxmanda, Tanzania.
+  *Journal of Field Archaeology*, 43(2), 102–120. https://doi.org/10.1080/00934690.2018.1431476
+- Grollemund, R., Branford, S., Bostoen, K., et al. (2015). Bantu expansion shows that habitat alters the route and pace of
+  human dispersals. *PNAS*, 112(43), 13296–13301. https://doi.org/10.1073/pnas.1503793112 （経路。1 年の線は与えない）
+- Hart, J. P., & Lovis, W. A. (2013). Reevaluating what we know about the histories of maize in northeastern North America.
+  *Journal of Archaeological Research*, 21, 175–216. https://doi.org/10.1007/s10814-012-9062-9
+- Iriarte, J., Holst, I., Marozzi, O., et al. (2004). Evidence for cultivar adoption and emerging complexity during the
+  mid-Holocene in the La Plata basin. *Nature*, 432, 614–617. https://doi.org/10.1038/nature02983
+- Kistler, L., Maezumi, S. Y., Gregorio de Souza, J., et al. (2018). Multiproxy evidence highlights a complex evolutionary
+  legacy of maize in South America. *Science*, 362, 1309–1313. https://doi.org/10.1126/science.aav0207
+- Lander, F., & Russell, T. (2018). The archaeological evidence for the appearance of pastoralism and farming in southern
+  Africa. *PLoS ONE*, 13(6), e0198941. https://doi.org/10.1371/journal.pone.0198941
+- Leipe, C., Sergusheva, E. A., Müller, S., et al. (2017). Barley (*Hordeum vulgare*) in the Okhotsk culture (5th–10th
+  century AD) of northern Japan. *PLoS ONE*, 12(3), e0174397. https://doi.org/10.1371/journal.pone.0174397
+- Lightfoot, D. R. (1996). Syrian qanat Romani: history, ecology, abandonment. *Journal of Arid Environments*, 33, 321–336.
+  https://doi.org/10.1006/jare.1996.0068 — 本文 p. 328：シリアのカナートの 75 % は年降水 100–300 mm、すべて 500 mm の
+  等雨量線以下。イランの主な系も 100–300 mm（Beaumont 1989, p. 27 を引く）。カナートの乾燥の規則 300→500 mm の出典。
+- Lightfoot, D. R. (2000). The origin and diffusion of qanats in Arabia: new evidence from the northern and southern
+  peninsula. *The Geographical Journal*, 166(3), 215–226. https://doi.org/10.1111/j.1475-4959.2000.tb00021.x
+- Linares, O. F. (2002). African rice (*Oryza glaberrima*): history and future potential. *PNAS*, 99(25), 16360–16365.
+  https://doi.org/10.1073/pnas.252604599
+- Liu, X., Lister, D. L., Zhao, Z., et al. (2017). Journey to the east: diverse routes and variable flowering times for
+  wheat and barley en route to prehistoric China. *PLoS ONE*, 12(11), e0187405. https://doi.org/10.1371/journal.pone.0187405
+- Losey, R. J., Nomokonova, T., Arzyutov, D. V., et al. (2021). Domestication as enskilment: harnessing reindeer in Arctic
+  Siberia. *Journal of Archaeological Method and Theory*, 28, 197–231. https://doi.org/10.1007/s10816-020-09455-w
+- Magee, P. (2005). The chronology and environmental background of Iron Age settlement in southeastern Iran and the question
+  of the origin of the qanat. *Iranica Antiqua*, 40, 217–231. https://doi.org/10.2143/IA.40.0.583210
+- Merrill, W. L., Hard, R. J., Mabry, J. B., et al. (2009). The diffusion of maize to the southwestern United States and its
+  impact. *PNAS*, 106(50), 21019–21026. https://doi.org/10.1073/pnas.0906075106
+- Miller, G. R., & Gill, A. L. (1990). Zooarchaeology at Pirincay, a Formative period site in highland Ecuador. *Journal of
+  Field Archaeology*, 17(1), 49–68. https://doi.org/10.1179/009346990791548510
+- Pagán-Jiménez, J. R., Rodríguez-Ramos, R., Reid, B. A., et al. (2015). Early dispersals of maize and other food plants
+  into the Southern Caribbean and Northeastern South America. *Quaternary Science Reviews*, 123, 231–246.
+  https://doi.org/10.1016/j.quascirev.2015.07.005
+- Planella, M. T., Falabella, F., Belmar, C., et al. (2014[2015]). Huertos, chacras y sementeras. *Revista Española de
+  Antropología Americana*, 44(2), 495–522. https://doi.org/10.5209/rev_REAA.2014.v44.n2.50727
+- Pleurdeau, D., Imalwa, E., Détroit, F., et al. (2012). "Of sheep and men": earliest direct evidence of caprine
+  domestication in southern Africa at Leopard Cave (Erongo, Namibia). *PLoS ONE*, 7(7), e40340.
+  https://doi.org/10.1371/journal.pone.0040340
+- Pollock, J. N. (ed.) (1982). *Training Manual for Tsetse Control Personnel*, Vol. 2: *Ecology and Behaviour of Tsetse*.
+  FAO, Rome. https://openknowledge.fao.org/ （DOI なし）— 本文：17 °C 未満で成虫は普通に活動できない（p. 4）、スーダン帯
+  （500–1000 mm）では *G. morsitans* が斑に（p. 9）、*G. morsitans* は年平均 19–28 °C（p. 25）、*G. pallidipes* は 2000 m
+  より上にいない（p. 40）、*G. p. gambiensis* の北限は 1000 mm の線（p. 46）。頁は PDF の頁。ツェツェの規則の出典。
+- Prendergast, M. E., Lipson, M., Sawchuk, E. A., et al. (2019). Ancient DNA reveals a multistep spread of the first herders
+  into sub-Saharan Africa. *Science*, 365, eaaw6275. https://doi.org/10.1126/science.aaw6275
+- Robbins, L. H., Campbell, A. C., Murphy, M. L., et al. (2005). The advent of herding in southern Africa: early AMS dates on
+  domestic livestock from the Kalahari Desert. *Current Anthropology*, 46(4), 671–677. https://doi.org/10.1086/432748
+- Russell, T., Silva, F., & Steele, J. (2014). Modelling the spread of farming in the Bantu-speaking regions of Africa: an
+  archaeology-based phylogeography. *PLoS ONE*, 9(1), e87854. https://doi.org/10.1371/journal.pone.0087854
+- Sadr, K. (2015). Livestock first reached southern Africa in two separate events. *PLoS ONE*, 10(8), e0134215.
+  https://doi.org/10.1371/journal.pone.0134215
+- Sealy, J., & Yates, R. (1994). The chronology of the introduction of pastoralism to the Cape, South Africa. *Antiquity*,
+  68, 58–67. https://doi.org/10.1017/S0003598X00046196
+- Seidensticker, D., Hubau, W., Verschuren, D., et al. (2021). Population collapse in Congo rainforest from 400 CE urges
+  reassessment of the Bantu Expansion. *Science Advances*, 7(7), eabd8352. https://doi.org/10.1126/sciadv.abd8352
+- Shimada, M., & Shimada, I. (1985). Prehistoric llama breeding and herding on the north coast of Peru. *American
+  Antiquity*, 50(1), 3–26. https://doi.org/10.2307/280631
+- Simon, M. L. (2017). Reevaluating the evidence for Middle Woodland maize from the Holding site. *American Antiquity*,
+  82(1), 140–150. https://doi.org/10.1017/aaq.2016.2
+- Smith, B. D., & Yarnell, R. A. (2009). Initial formation of an indigenous crop complex in eastern North America at
+  3800 B.P. *PNAS*, 106(16), 6561–6566. https://doi.org/10.1073/pnas.0901846106
+- Spengler, R. N., Stark, S., Zhou, X., et al. (2021). A journey to the west: the ancient dispersal of rice out of East
+  Asia. *Rice*, 14, 83. https://doi.org/10.1186/s12284-021-00518-4
+- Spooner, D. M., McLean, K., Ramsay, G., et al. (2005). A single domestication for potato based on multilocus amplified
+  fragment length polymorphism genotyping. *PNAS*, 102(41), 14694–14699. https://doi.org/10.1073/pnas.0507400102
+- Wheeler, J. C. (1995). Evolution and present situation of the South American Camelidae. *Biological Journal of the
+  Linnean Society*, 54, 271–295. https://doi.org/10.1016/0024-4066(95)90021-7
+- Wilson, A., Mattingly, D., & Sterry, M. (2020). The diffusion of irrigation technologies in the Sahara in antiquity. In
+  *Mobile Technologies in the Ancient Sahara and Beyond* (pp. 68–114). Cambridge University Press.
+  https://doi.org/10.1017/9781108908047.004
+
 
 ## 戦争・交渉・国家（政治学・軍事史）
 

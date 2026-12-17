@@ -172,18 +172,31 @@ class WorldLandParams:
     # limits only); False: none (the first ranges, boxes with the limits drawn in)
     range_rules: bool = True
     date_summer_rain: tuple[float, float] = (100.0, 300.0)
-    """Warm-season rain ``P_s`` (mm) from which the date palm fails (rain at pollination and
-    ripening; Zaid & de Wet 2002; 【仮置】): 1 below the first, 0 above the second."""
-    qanat_precip: tuple[float, float] = (400.0, 700.0)
+    """Warm-season rain ``P_s`` (mm) from which the date palm fails: 1 below the first, 0
+    above the second. Zaid & de Wet 2002 (FAO PPP 156 Rev. 1, ch. IV, "Rainfall") give no
+    annual or seasonal limit: rain at pollination and ripening does the harm ("the amount
+    of any particular rain is of less importance than the conditions under which it
+    occurs"), and a season is rated by the rain of August-October, good to average under
+    50 mm in each month, very poor over 50 mm in all three. ``P_s`` (the warm half's rain,
+    the whole annual rain for an even split) is not that quarter; 100-300 mm of ``P_s``
+    is about 25-150 mm a quarter. 【仮置】 (the form; the 50 mm a month is the source's)."""
+    qanat_precip: tuple[float, float] = (300.0, 500.0)
     """Annual rain (mm) from which qanats are not worth digging (perennial streams and
-    rain-fed fields instead; Wulff 1966, English 1966; 【仮置】)."""
+    rain-fed fields instead): three quarters of Syria's qanats lie at 100-300 mm and all at
+    or below the 500 mm isohyet, as the major Iranian systems at 100-300 mm (Lightfoot
+    1996, J. Arid Environ. 33:321, p. 328, Fig. 4; Beaumont 1989, p. 27). The ramp between
+    is 【仮置】."""
     tsetse: str = "tsetse"
     """The range layer of the fly (Africa south of the Sahara)."""
-    tsetse_precip: tuple[float, float] = (500.0, 900.0)
-    tsetse_temp: tuple[float, float] = (16.0, 20.0)
-    """The tsetse envelope: the flies need rain (savanna woodland and forest, above about
-    500-900 mm) and warmth (none in the highlands under a mean of about 16-20 °C; Ford
-    1971, Rogers & Randolph 1993; 【仮置】)."""
+    tsetse_precip: tuple[float, float] = (500.0, 1000.0)
+    tsetse_temp: tuple[float, float] = (17.0, 19.0)
+    """The tsetse envelope (Pollock 1982, FAO Training Manual for Tsetse Control Personnel,
+    vol. 2): rain, from the Sudan zone (500-1000 mm, *G. morsitans* in patches, riverine
+    flies only along rivers; p. 9) to the 1000 mm the riverine *G. p. gambiensis* follows
+    (p. 46); warmth, *G. morsitans* where the mean annual temperature is 19-28 °C (p. 25),
+    no normal active life under about 17 °C (p. 4; *G. pallidipes* not above 2000 m, p. 40).
+    The ramps between the cited values are 【仮置】. Ford 1971 is the classic synthesis;
+    Rogers & Randolph 1993 fit the distribution statistically and give no thresholds."""
     tsetse_drop: Param = 0.9
     """The herds lost where the fly lives (trypanotolerant breeds and small stock keep a
     little; 【仮置】)."""
@@ -191,7 +204,9 @@ class WorldLandParams:
     """The range layer of the Andean herds (llamas and alpacas, no Old World stock)."""
     camelid_elevation: tuple[float, float] = (2000.0, 3500.0)
     """Elevation (m) over which the Andean herds go from none to all: herding of the puna
-    and the high valleys (Flannery, Marcus & Reynolds 1989; 【仮置】)."""
+    (about 3800-4800 m; Flannery, Marcus & Reynolds 1989 study the herders of the punas of
+    Ayacucho) and the high valleys. No source gives a ramp, and llamas were also kept lower
+    (on the north coast of Peru, Shimada & Shimada 1985, contested): 【仮置】."""
     inhabited: str = "inhabited"
     """The availability layer of where people lived (``crop_availability[inhabited]``)."""
     # fishing

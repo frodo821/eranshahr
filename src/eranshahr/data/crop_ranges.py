@@ -103,8 +103,10 @@ UNINHABITED: Final = (
 """Lon/lat boxes no one lived in around 1 CE (the ``inhabited`` range's holes)."""
 
 
-def _range(crop: str, region: object, *sources: str, note: str = "") -> CropRange:
-    text = "; ".join((*sources, _PLACEHOLDER)) + (f"; {note}" if note else "")
+def _range(
+    crop: str, region: object, *sources: str, note: str = "", checked: str = _PLACEHOLDER
+) -> CropRange:
+    text = "; ".join((*sources, checked)) + (f"; {note}" if note else "")
     return CropRange(crop, region, source=text)
 
 
@@ -206,13 +208,16 @@ belt as a box). Kept for comparison (``scenarios.world.world_inputs(ranges="boxe
 
 # -- the ranges of 1 CE: diffusion limits only ---------------------------------------
 #
-# Each polygon is drawn by hand (lon/lat, coarse) from the cited syntheses and says where a
-# crop, an animal or a technique had arrived by about 1 CE. Where the limit is the
-# environment (the tsetse fly, closed tropical forest, the date palm's dry heat, the
-# aridity that makes qanats worth digging, the winter cereals' cool wet season, rice's
-# water), the polygon is drawn wide and the limit is a smooth rule on the climate layers
-# in :mod:`eranshahr.systems.livelihoods_world`. The polygons' edges are softened over
-# :data:`SOFT_EDGE` on the mesh (:func:`crop_layers`).
+# Each polygon is drawn by hand (lon/lat, coarse) and says where a crop, an animal or a
+# technique had arrived by about 1 CE. The first polygons were drawn from memory; on
+# 2026-12-17 each was checked against the syntheses named in its docstring and corrected
+# where a source disagrees at the 100 km scale (``docs/global.md`` §6 G4, "範囲の照合").
+# Where the literature is contested the polygon keeps a reasonable extent and the
+# docstring says so. Where the limit is the environment (the tsetse fly, closed tropical
+# forest, the date palm's dry heat, the aridity that makes qanats worth digging, the
+# winter cereals' cool wet season, rice's water), the polygon is drawn wide and the limit
+# is a smooth rule on the climate layers in :mod:`eranshahr.systems.livelihoods_world`.
+# The polygons' edges are softened over :data:`SOFT_EDGE` on the mesh (:func:`crop_layers`).
 
 OLD_WORLD: Final = shapely.union_all(
     [
@@ -222,56 +227,114 @@ OLD_WORLD: Final = shapely.union_all(
 )
 """Afro-Eurasia with island South-East Asia, not Sahul (the sea between)."""
 
-BANTU_FRONT: Final = shapely.Polygon(
-    [(-30.0, 40.0), (-30.0, -8.0), (13.0, -9.0), (22.0, -8.0), (28.0, -7.0), (32.0, -6.0),
-     (36.0, -5.0), (40.0, -4.0), (60.0, -4.0), (60.0, 40.0)]
+_FRONT_LINE: Final = (
+    (12.0, -6.0), (16.0, -5.0), (22.0, -5.0), (27.0, -5.0), (30.0, -5.0), (33.0, -5.0),
+    (36.0, -4.0), (40.0, -4.0),
 )  # fmt: skip
-"""Africa (with Arabia) north of the farmers' front of about 1 CE: the Early Iron Age
-farmers had reached the Great Lakes and the lower Congo, not yet Zambia, Malawi,
-Mozambique or the Transvaal (Phillipson 2005; 要確認, the front was patchy)."""
+BANTU_FRONT: Final = shapely.Polygon([(-30.0, 40.0), (-30.0, -6.0), *_FRONT_LINE, (60.0, -4.0),
+                                      (60.0, 40.0)])  # fmt: skip
+"""Africa (with Arabia) north of the farmers' front of about 1 CE (0-100 CE): the lower
+Congo and the inner Congo basin (Imbonga, 400-100 BCE; Seidensticker et al. 2021, Fig. 2-3),
+the Great Lakes (Urewe), north-eastern Tanzania and the Kenya coast; not yet northern
+Angola (Benfica, about 200 CE; Russell, Silva & Steele 2014, Fig. 1), the Kasai, Zambia,
+Malawi, Mozambique or the Transvaal (farmers south of the Zambezi from the 3rd century;
+Lander & Russell 2018, Fig. 4-6; Phillipson 2005). The front was patchy and the Kasai
+savannas have few dates (absence partly a gap in fieldwork); Grollemund et al. 2015 give
+the routes, not a 1 CE line. Also the southern limit of livestock in East Africa: the
+Pastoral Neolithic reached Luxmanda (4.3°S; Grillo et al. 2018), not central Tanzania."""
 
 HERDERS_SOUTH: Final = shapely.Polygon(
-    [(10.0, -16.0), (24.0, -16.0), (27.0, -24.0), (28.0, -34.5), (16.0, -36.0)]
-)
-"""South-western Africa: Khoikhoi herders of sheep and cattle by about 2000 BP (Phillipson
-2005; 要確認)."""
+    [(11.0, -17.0), (22.0, -17.0), (26.0, -19.0), (29.0, -19.0), (30.0, -22.0), (27.0, -24.0),
+     (21.0, -29.0), (22.0, -33.0), (25.0, -33.0), (25.0, -34.5), (20.0, -35.0), (17.0, -33.0),
+     (14.0, -23.0)]
+)  # fmt: skip
+"""Herders of sheep (and in northern Botswana cattle) in south-western Africa by about
+2000 BP, ahead of the farmers, along two routes (Sadr 2015, Fig. 1, 4): the Atlantic
+side to the Cape (Leopard Cave, Namibia, caprines about 2200 BP, Pleurdeau et al. 2012;
+Spoegrivier and Blombos, sheep about 2000 BP, Sealy & Yates 1994) and the
+Zambezi-Limpopo watershed to the Makgadikgadi and Lake Ngami (Toteng, sheep and cattle
+149 BCE-51 CE, Robbins et al. 2005). Not the Karoo interior, Free State or Lesotho.
+Contested: Bambata and the middle Limpopo (undated sheep), northern Namibia (little
+evidence), the eastern edge on the south coast (25°E)."""
 
 HERDERS_NORTH_ASIA: Final = shapely.Polygon(
     [(60.0, 90.0), (60.0, 58.0), (75.0, 57.0), (90.0, 56.0), (105.0, 54.0), (120.0, 53.0),
      (135.0, 50.0), (180.0, 50.0), (180.0, 90.0)]
 )  # fmt: skip
-"""Siberia beyond the forest-steppe: herding in the taiga, and reindeer herding, came
-later (要確認)."""
+"""Siberia beyond the forest-steppe: horse and cattle herding reached Yakutia with the
+Sakha in the 13th-15th century; the Sargat and Transbaikal sites lie south of the line.
+Contested: draft reindeer at Ust'-Polui (66.5°N) about 2000 BP (Losey et al. 2021), small
+scale; pigs of the lower Amur."""
 
 JAPAN: Final = shapely.box(128.5, 30.0, 146.0, 46.0)
-"""Japan: horses and cattle from the 4th-5th century."""
+"""Japan: no cattle nor horses in the Wa of the *Wei zhi* (3rd century); horses and cattle
+from the 5th century (Yayoi pigs were loosely managed, marginal)."""
+RYUKYU: Final = shapely.box(123.0, 24.0, 131.0, 30.0)
+"""The Ryukyus: foragers around 1 CE."""
+
+HOKKAIDO: Final = shapely.box(139.0, 41.5, 150.0, 75.0)
+"""Hokkaido and Sakhalin: Epi-Jomon foragers, no rice; barley only with the Okhotsk culture
+(5th-10th century; Leipe et al. 2017)."""
 
 MONSOON_ASIA: Final = shapely.Polygon(
-    [(64.0, 22.0), (64.0, 37.0), (80.0, 37.0), (100.0, 42.0), (125.0, 44.0), (146.0, 46.0),
-     (146.0, 28.0), (135.0, -11.0), (90.0, -11.0), (70.0, 5.0)]
+    [(64.0, 22.0), (67.0, 29.0), (71.0, 33.0), (72.0, 36.0), (76.0, 36.0), (97.0, 35.0),
+     (104.0, 38.0), (112.0, 40.0), (118.0, 41.0), (124.0, 42.0), (130.0, 42.0), (140.0, 42.0),
+     (142.0, 40.0), (141.0, 35.0), (132.0, 32.0), (128.0, 31.0), (122.0, 26.0), (122.0, 20.0),
+     (127.0, 8.0), (127.0, -10.0), (105.0, -9.0), (90.0, -11.0), (70.0, 5.0)]
 )  # fmt: skip
-"""Asian rice around 1 CE: the Indus to Japan and Java (Fuller 2011)."""
+"""Asian rice around 1 CE: the Indus and Swat (Barikot), India and Sri Lanka (Kantharodai,
+about 300 BCE), China north to the Liao, Korea, Japan to northern Tohoku (Sunazawa,
+Tareyanagi), mainland and island South-East Asia (Luzon about 3000 BP, Sulawesi about
+3500 BP; Deng et al. 2020); not Hokkaido, the Ryukyus, New Guinea, Bactria, Sogdiana or
+the Tarim (the oldest secure Central Asian rice is Khalchayan, 230-416 CE; Spengler et al.
+2021, Fig. 1, 3; Fuller 2011). Contested: Java and Timor (weak evidence; the climate rule
+decides), Achaemenid-Parthian rice at Susa and in Babylonia (texts; an elite minor crop,
+left out)."""
 
 AFRICAN_RICE: Final = shapely.Polygon(
-    [(-17.0, 10.0), (-17.0, 15.0), (-8.0, 17.0), (-1.0, 16.5), (-2.0, 12.0), (-9.0, 7.5)]
-)
-"""African rice (O. glaberrima): the inner Niger delta, Senegambia, the Guinea uplands."""
+    [(-8.0, 12.0), (-6.0, 15.0), (-3.0, 17.0), (0.0, 16.5), (-1.0, 14.0), (-4.0, 12.5),
+     (-7.0, 11.0)]
+)  # fmt: skip
+"""African rice (O. glaberrima): the inner Niger delta, where it was domesticated and
+grown at Dia and Jenne-jeno in the 1st millennium BCE (Cubry et al. 2018; Champion &
+Fuller 2018). Contested and left out: Senegambia and the Guinea uplands (a secondary
+centre, Linares 2002, but no rice there before the 1st millennium CE)."""
 
 AMERICAN_FARMING: Final = shapely.Polygon(
-    [(-118.0, 30.0), (-113.0, 38.0), (-105.0, 38.5), (-100.0, 33.0), (-96.0, 26.0),
-     (-86.0, 25.0), (-70.0, 24.0), (-60.0, 18.0), (-30.0, -3.0), (-38.0, -24.0),
-     (-55.0, -36.0), (-73.0, -40.0), (-76.0, -20.0), (-84.0, -4.0), (-84.0, 6.0),
-     (-92.0, 12.0), (-106.0, 18.0)]
+    [(-118.0, 30.0), (-113.0, 38.0), (-105.0, 38.5), (-104.0, 37.0), (-104.0, 31.0),
+     (-106.0, 29.0), (-103.0, 26.0), (-100.0, 24.0), (-98.0, 23.0), (-97.0, 21.0),
+     (-87.0, 21.0), (-85.0, 22.5), (-80.0, 23.5), (-75.0, 21.0), (-73.0, 20.5), (-68.0, 19.5),
+     (-60.0, 18.0), (-30.0, -3.0), (-38.0, -24.0), (-54.0, -34.0), (-58.0, -34.0),
+     (-61.0, -32.0), (-66.0, -32.0), (-69.0, -35.0), (-72.0, -34.0), (-76.0, -20.0),
+     (-84.0, -4.0), (-84.0, 6.0), (-92.0, 12.0), (-106.0, 18.0)]
 )  # fmt: skip
 """Maize, beans and squash, manioc and sweet potato around 1 CE: the American South-West
-(Basketmaker II), Mesoamerica, the Caribbean, South America to the Pampas' edge; not yet
-eastern North America (Piperno 2011; 要確認)."""
+(maize from about 4100 cal BP, Merrill et al. 2009; the Fremont of the Sevier valley from
+about 100 BCE, so not north of about 39°N), southern New Mexico and north-western
+Chihuahua, Mesoamerica, the Caribbean, South America (maize widespread in the lowlands by
+about 4000 BP, Kistler et al. 2018; Uruguay, Los Ajos, Iriarte et al. 2004; Piperno 2011)
+to central Chile and Mendoza (low-level maize from about 2000 BP). Not the Llano Estacado,
+Texas, Coahuila, Florida, the Bahamas, the Pampas or Araucanía (maize there from about
+1000 BP; Planella et al. 2015). Not eastern North America: maize there before about 900 CE
+is no longer accepted (Simon 2017; Emerson et al. 2020; Hart & Lovis 2013); its native
+seed crops (Smith & Yarnell 2009) are not in the model's crops (``docs/global.md`` §6 G4,
+問い 5). Contested: Cuba and Hispaniola (Archaic-age low-level cultivation;
+Pagán-Jiménez et al. 2015; full farming from about 600 CE), the Paraná delta and the
+Atlantic coast of Brazil (foragers at 1 CE; kept, marginal)."""
 
 SOUTH_AMERICA_WEST: Final = shapely.Polygon(
     [(-84.0, 12.0), (-62.0, 12.0), (-62.0, -25.0), (-66.0, -45.0), (-76.0, -45.0), (-84.0, -5.0)]
 )
-"""Potatoes and quinoa; llamas and alpacas: the Andes and the Pacific side (the climate
-rules keep them in the highlands)."""
+"""Potatoes and quinoa: the Andes and the Pacific side (the climate rules keep them in the
+highlands). The potato was domesticated in southern Peru (Spooner et al. 2005); its spread
+to the northern Andes by 1 CE is plausible but little attested, and Chiloé's potatoes are
+first recorded in 1557 (the elevation and warmth rules leave the lowlands out anyway)."""
+
+ANDEAN_HERDS: Final = SOUTH_AMERICA_WEST.intersection(shapely.box(-90.0, -46.0, -55.0, -2.0))
+"""Llamas and alpacas around 1 CE: the Andes south of about 2°S (southern highland Ecuador
+in the Formative, Pirincay, Miller & Gill 1990; Wheeler 1995); no reliable pre-Inca herds
+in northern Ecuador or Colombia. Contested: the chilihueque of south-central Chile (known at
+contact, undated; kept)."""
 
 TROPICAL_PLANTERS: Final = shapely.union_all(
     [
@@ -284,19 +347,26 @@ TROPICAL_PLANTERS: Final = shapely.union_all(
 """Yams, taro, bananas, manioc and sweet potato (the climate rules keep them tropical)."""
 
 _QANAT_EAST = shapely.Polygon(
-    [(28.0, 24.0), (28.0, 31.5), (35.0, 33.5), (36.0, 37.5), (44.0, 41.0), (50.0, 42.5),
-     (60.0, 43.5), (70.0, 42.5), (73.0, 38.0), (72.0, 30.0), (67.0, 24.0), (60.0, 21.0),
-     (57.0, 16.5), (52.0, 15.5), (44.0, 12.5), (42.0, 16.0), (38.0, 23.0), (33.0, 26.0)]
+    [(28.0, 24.0), (28.0, 31.5), (35.0, 33.5), (36.0, 37.5), (45.0, 40.0), (48.0, 39.0),
+     (54.0, 38.0), (58.0, 39.0), (62.0, 38.0), (67.0, 37.0), (71.0, 36.0), (72.0, 30.0),
+     (67.0, 24.0), (60.0, 21.0), (57.0, 16.5), (52.0, 15.5), (44.0, 12.5), (42.0, 16.0),
+     (38.0, 23.0), (33.0, 26.0)]
 )  # fmt: skip
-FEZZAN: Final = shapely.Polygon([(9.0, 23.5), (9.0, 28.5), (17.0, 29.0), (17.0, 23.5)])
-"""The foggaras of the Garamantes (Fezzan), in use by the turn of the era (Wilson 2006;
-要確認)."""
+FEZZAN: Final = shapely.box(10.0, 24.5, 15.5, 28.0)
+"""The foggaras of the Garamantes: Wadi al-Ajal (most), Wadi ash-Shati, Murzuq, Ghat; in use
+from about 400 BCE (radiocarbon on the channels) to about 700 CE (Wilson 2006; Wilson,
+Mattingly & Sterry 2020)."""
 
 QANAT_LANDS: Final = shapely.union_all([_QANAT_EAST, FEZZAN])
-"""Where the qanat (kārīz, falaj) was known by about 1 CE: Iran and Afghanistan, Central
-Asia, Mesopotamia's margins, the Levant, Arabia (Oman, Yemen), Egypt's western oases, the
-Fezzan (Wulff 1966; English 1966; Wilson 2006; 要確認); not yet the Maghreb, Spain or
-the Punjab."""
+"""Where the qanat (kārīz, falaj) was known by about 1 CE: Iran (Hyrcania, Polybius
+10.28) and Afghanistan, the Kopet Dag's foot, Mesopotamia's margins, the Levant (Roman;
+Lightfoot 1996), Arabia (south-eastern aflaj from the Iron Age II, Magee 2005; the
+northern oases by about the turn of the era, Lightfoot 2000), Egypt's western oases
+(Ayn Manawir in Kharga, 5th century BCE), the Fezzan. Not the Maghreb (Touat, Nefzaoua,
+the khettaras are later), Spain, Cyprus, the Punjab, Sogdiana, Ferghana or Khwarazm
+(canals), the Caucasus (medieval), Turpan (the oldest karez 790 CE or later). Contested:
+Yemen (Sabaean irrigation was by floods; kept, soft) and the Kopet Dag (dates
+unestablished)."""
 
 AFRICA_TSETSE: Final = shapely.Polygon(
     [(-20.0, 18.0), (40.0, 18.0), (52.0, 12.0), (52.0, -36.0), (10.0, -36.0), (-20.0, 5.0)]
@@ -305,51 +375,84 @@ AFRICA_TSETSE: Final = shapely.Polygon(
 in it)."""
 
 _SOFT: Final = "soft edge (crop_ranges.SOFT_EDGE)"
+_ZHW: Final = "Zohary, Hopf & Weiss 2012 (Domestication of Plants in the Old World, 4th ed.)"
+_AFRICA: Final = (
+    "Seidensticker et al. 2021 (Sci. Adv. 7:eabd8352)",
+    "Russell, Silva & Steele 2014 (PLoS ONE 9:e87854)",
+    "Lander & Russell 2018 (PLoS ONE 13:e0198941)",
+)
+_HERDERS: Final = (
+    "Sadr 2015 (PLoS ONE 10:e0134215)",
+    "Robbins et al. 2005 (Curr. Anthropol. 46:671)",
+    "Grillo et al. 2018 (J. Field Archaeol. 43:102)",
+)
+_CHECKED: Final = "checked against the sources 2026-12-17 (coarse at the 100 km scale)"
 
 CROPS_1CE: Final = CropPresence(
     (
         _range("winter_cereals", shapely.union_all([
-            shapely.box(-30.0, 18.0, 60.0, 82.0), shapely.box(60.0, 5.0, 180.0, 82.0),
+            shapely.box(-30.0, 18.0, 60.0, 82.0),
+            shapely.Polygon([(60.0, 5.0), (60.0, 82.0), (150.0, 82.0), (150.0, 30.0),
+                             (129.0, 30.0), (120.0, 25.0), (110.0, 21.0), (97.0, 22.0),
+                             (97.0, 5.0)]).difference(HOKKAIDO),
             shapely.Polygon([(31.0, 18.0), (32.0, 8.0), (36.0, 3.0), (43.0, 3.0), (45.0, 11.0),
                              (44.0, 18.0)]),
-        ]), _LARSON, note="Afro-Eurasia north of the Sahara with the Ethiopian highlands; the "
-            "winter-rain climate decides where in it; " + _SOFT),
-        _range("rice", shapely.union_all([MONSOON_ASIA, AFRICAN_RICE]), _FULLER, _BELLWOOD,
-               note="Asian rice; African rice of the Niger; " + _SOFT),
+        ]), _ZHW, "Liu et al. 2017 (PLoS ONE 12:e0187405)", "Leipe et al. 2017 (PLoS ONE "
+            "12:e0174397)", checked=_CHECKED,
+            note="Afro-Eurasia north of the Sahara with the Ethiopian highlands (south of "
+            "8°N contested); China (Yunnan included), Korea, Japan south of Hokkaido; not "
+            "South-East Asia, the Ryukyus, Hokkaido or beyond 150°E; the winter-rain "
+            "climate decides where in it; " + _SOFT),
+        _range("rice", shapely.union_all([MONSOON_ASIA, AFRICAN_RICE]), _FULLER,
+               "Spengler et al. 2021 (Rice 14:83)", "Deng et al. 2020 (Sci. Rep. 10:10984)",
+               "Cubry et al. 2018 (Curr. Biol. 28:2274)", checked=_CHECKED,
+               note="Asian rice (MONSOON_ASIA); African rice of the inner Niger delta; " + _SOFT),
         _range("millet", shapely.union_all([
-            BANTU_FRONT, shapely.box(60.0, 5.0, 100.0, 75.0), shapely.box(100.0, 10.0, 150.0, 75.0),
+            BANTU_FRONT, shapely.box(60.0, 5.0, 100.0, 75.0),
+            shapely.box(100.0, 10.0, 150.0, 75.0).difference(shapely.union_all([HOKKAIDO, RYUKYU])),
             shapely.box(-30.0, 35.0, 60.0, 75.0),
-        ]), _LARSON, _PHILLIPSON, note="Eurasian millets; sorghum and pearl millet; to the "
-            "farmers' front in Africa; not island South-East Asia; " + _SOFT),
-        _range("roots", TROPICAL_PLANTERS, _LARSON, _PIPERNO, _PHILLIPSON,
+        ]), "Filipović et al. 2020 (Sci. Rep. 10:13698)", _ZHW, *_AFRICA, checked=_CHECKED,
+            note="Eurasian millets (Europe, India, China, Korea, Yayoi Japan, Primorye); "
+            "sorghum and pearl millet; to the farmers' front in Africa; not island "
+            "South-East Asia south of 10°N, the Ryukyus, Hokkaido or Sakhalin; " + _SOFT),
+        _range("roots", TROPICAL_PLANTERS, _PIPERNO, *_AFRICA, checked=_CHECKED,
                note="to the farmers' fronts; the warmth rule keeps them tropical; " + _SOFT),
-        _range("maize", AMERICAN_FARMING, _PIPERNO, note=_SOFT),
-        _range("potato", SOUTH_AMERICA_WEST, _LARSON, note=_SOFT),
-        _range("date_palm", OLD_WORLD, _LARSON,
+        _range("maize", AMERICAN_FARMING, _PIPERNO, "Merrill et al. 2009 (PNAS 106:21019)",
+               "Kistler et al. 2018 (Science 362:1309)", "Simon 2017 (Am. Antiq. 82:140)",
+               checked=_CHECKED, note=_SOFT),
+        _range("potato", SOUTH_AMERICA_WEST, "Spooner et al. 2005 (PNAS 102:14694)",
+               checked=_CHECKED, note=_SOFT),
+        _range("date_palm", OLD_WORLD, "Zaid & de Wet 2002 (FAO PPP 156 Rev. 1, ch. IV)",
+               checked=_CHECKED,
                note="the Old World; the dry-heat rule decides where in it; " + _SOFT),
-        _range("qanat", QANAT_LANDS, "Wulff 1966 (The Traditional Crafts of Persia)",
-               "Wilson 2006 (foggara irrigation in the ancient Sahara)",
+        _range("qanat", QANAT_LANDS, "Lightfoot 1996 (J. Arid Environ. 33:321)",
+               "Lightfoot 2000 (Geogr. J. 166:215)", "Magee 2005 (Iranica Antiqua 40:217)",
+               "Wilson 2006 (in The Libyan Desert, pp. 205-216)",
+               "Wilson, Mattingly & Sterry 2020 (Mobile Technologies in the Ancient Sahara, "
+               "pp. 68-114)", checked=_CHECKED,
                note="the aridity rule decides where in it; " + _SOFT),
         _range("livestock", shapely.union_all([
             OLD_WORLD.difference(
-                shapely.union_all([HERDERS_NORTH_ASIA, JAPAN,
-                                   shapely.Polygon([(-30.0, -8.0), (13.0, -9.0), (22.0, -8.0),
-                                                    (28.0, -7.0), (32.0, -6.0), (36.0, -5.0),
-                                                    (40.0, -4.0), (60.0, -4.0), (60.0, -40.0),
-                                                    (-30.0, -40.0)])])
+                shapely.union_all([HERDERS_NORTH_ASIA, JAPAN, RYUKYU,
+                                   shapely.Polygon([(-30.0, -6.0), *_FRONT_LINE, (60.0, -4.0),
+                                                    (60.0, -40.0), (-30.0, -40.0)])])
             ),
-            HERDERS_SOUTH, SOUTH_AMERICA_WEST,
-        ]), _LARSON, _PHILLIPSON, "Gifford-Gonzalez 2000 (Afr. Archaeol. Rev. 17:95)",
-            note="the Old World but Japan, the taiga, Africa beyond the herders' front; "
-            "Khoikhoi herders of south-western Africa; Andean camelids; the tsetse and "
-            "tropical-forest rules decide where in it; " + _SOFT),
-        _range("camelids", SOUTH_AMERICA_WEST, _LARSON,
-               "Flannery, Marcus & Reynolds 1989 (The Flocks of the Wamani)",
+            HERDERS_SOUTH, ANDEAN_HERDS,
+        ]), *_HERDERS, "Prendergast et al. 2019 (Science 365:eaaw6275)",
+            "Gifford-Gonzalez 2000 (Afr. Archaeol. Rev. 17:95)", "Wheeler 1995 (Biol. J. Linn. "
+            "Soc. 54:271)", checked=_CHECKED,
+            note="the Old World but Japan, the Ryukyus, the taiga, Africa beyond the herders' "
+            "front; the herders of south-western Africa; Andean camelids south of 2°S; the "
+            "tsetse and tropical-forest rules decide where in it; " + _SOFT),
+        _range("camelids", ANDEAN_HERDS, "Wheeler 1995 (Biol. J. Linn. Soc. 54:271)",
+               "Miller & Gill 1990 (J. Field Archaeol. 17:49)",
+               "Flannery, Marcus & Reynolds 1989 (The Flocks of the Wamani)", checked=_CHECKED,
                note="the Andean herds; the elevation rule keeps them in the highlands; "
                + _SOFT),
         _range("tsetse", AFRICA_TSETSE,
                "Ford 1971 (The Role of the Trypanosomiases in African Ecology)",
-               "Rogers & Randolph 1993 (Parasitol. Today 9:266)",
+               "Pollock 1982 (FAO Training Manual for Tsetse Control Personnel, vol. 2)",
+               checked=_CHECKED,
                note="the continent of the fly; the climate rule decides where in it"),
         CROPS_1CE_BOXES.of("inhabited")[0],
     )

@@ -176,6 +176,7 @@ def test_crop_ranges_of_1_ce() -> None:
         "Rome": (12.5, 41.9), "Luoyang": (112.4, 34.6), "Teotihuacan": (-98.8, 19.7),
         "Cuzco": (-72.0, -13.5), "Alice Springs": (133.9, -23.7), "Kisangani": (25.2, 0.5),
         "Antarctica": (0.0, -75.0), "Christchurch": (172.6, -43.5),
+        "Sapporo": (141.4, 43.1), "San Antonio": (-98.5, 29.4), "Bogota": (-74.1, 4.7),
     }  # fmt: skip
     ll = np.array(list(pts.values()))
 
@@ -190,6 +191,9 @@ def test_crop_ranges_of_1_ce() -> None:
     assert not have("winter_cereals")["Teotihuacan"]
     assert have("rice")["Luoyang"]
     assert not have("rice")["Cuzco"]
+    assert not have("rice")["Sapporo"]  # Epi-Jomon Hokkaido (checked 2026-12-17)
+    assert not have("maize")["San Antonio"]  # Texas: foragers at 1 CE
+    assert not have("camelids")["Bogota"]  # no herds north of about 2°S
     herds = have("livestock")
     assert herds["Rome"]
     assert herds["Cuzco"]
