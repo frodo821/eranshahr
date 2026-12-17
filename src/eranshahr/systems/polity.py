@@ -48,8 +48,9 @@ as "surplus left to the elite".
 **War hooks** (:class:`WarSystem`, :class:`~eranshahr.state.polity.War`, a scenario
 assumption): while a war ``[start, end)`` is active, nodes of either side get the war
 pressure ``intensity * exp(-d / width)`` (``d``: distance to the frontier the sides
-share; the maximum over active wars), which demography turns into deaths and migration
-into flight **in the same year** (the war system runs before them: ``before=
+share, by controller; on node-set units, G6, to the midpoints of the mesh edges between
+the two sides' nodes; the maximum over active wars), which demography turns into deaths
+and migration into flight **in the same year** (the war system runs before them: ``before=
 ("demography", "migration")``). A war the border model ended early (state ``wars_ended``,
 P6d.2) brings no pressure from then on; a war the border model starts itself (state
 ``model_wars``, a renewed truce) brings pressure like a hook (its ``war`` event is the
@@ -76,7 +77,7 @@ from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, param
 from eranshahr.features.border_ops import distance_to_edges
 from eranshahr.features.ids import FeatureId
-from eranshahr.state.borders import frontier_edges
+from eranshahr.state.borders import UNOWNED, frontier_edges
 from eranshahr.state.polity import War, frontier_distance
 from eranshahr.systems.common import (
     FOOD,
@@ -339,6 +340,12 @@ class WarSystem(System):
         def distance(a: FeatureId, b: FeatureId) -> NDArray[np.float64]:
             if state is None:
                 return frontier_distance(owner, a, b, ctx.mesh.xy)
+            if hasattr(state.units, "frontier_distance"):  # node-set units (G6, the globe)
+                ids = state.units.ids
+                ca = np.array([a != UNOWNED and state.controller[u] == a for u in ids])
+                cb = np.array([b != UNOWNED and state.controller[u] == b for u in ids])
+                out: NDArray[np.float64] = state.units.frontier_distance(ca, cb)
+                return out
             nodes = ctx.mesh.xy
             chart = ctx.world.charts.chart_for(nodes)
             return distance_to_edges(state.units, frontier_edges(state, a, b), nodes, chart)

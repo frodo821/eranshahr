@@ -895,6 +895,29 @@ def _components(
     return out
 
 
+class _UnitCosts:
+    """The route costs between units' graph nodes, ``[i, j]``: row ``i`` (a
+    single-source Dijkstra from unit ``i``'s node, the same values as one row of the
+    multi-source ``dijkstra(indices=nodes)``) is computed when first read and kept. On the
+    globe (2,000 units) the full matrix took 8 s a run for the few hundred rows the armies
+    read (G6 profile)."""
+
+    def __init__(self, csgraph: scipy.sparse.csr_matrix, nodes: NDArray[np.intp]) -> None:
+        self._g = csgraph
+        self._nodes = nodes
+        self._rows: dict[int, NDArray[np.float64]] = {}
+
+    def __getitem__(self, key: tuple[int, int]) -> float:
+        i, j = key
+        row = self._rows.get(i)
+        if row is None:
+            d = scipy.sparse.csgraph.dijkstra(
+                self._g, directed=True, indices=self._nodes[i : i + 1]
+            )
+            row = self._rows[i] = np.asarray(d, dtype=np.float64)[0, self._nodes]
+        return float(row[j])
+
+
 @dataclass
 class _Army:
     unit: FeatureId
@@ -1062,7 +1085,7 @@ class BorderModel(HistoricalBorders):
         """Each war side's ``r Y / V`` of the last :meth:`_war_costs` (``weariness_stake``)."""
         self._army_share: dict[FeatureId, float] = {}
         self._field: dict[FeatureId, float] = {}
-        self._unit_costs: tuple[Any, Any, NDArray[np.float64]] | None = None
+        self._unit_costs: tuple[Any, Any, _UnitCosts] | None = None
         self._rebel_shift: dict[FeatureId, tuple[FeatureId, float]] = {}
         self._ended_early: dict[str, float] = {}
         self._truces: dict[frozenset[FeatureId], _Truce] = {}
@@ -1156,6 +1179,8 @@ class BorderModel(HistoricalBorders):
         forts = set(self.params.fortresses)
 
         def make() -> _Places:
+            if hasattr(units, "central_node"):  # node-set units (G6, the globe)
+                return self._node_places(units, cities, forts)
             ids = units.ids
             reps = np.array(
                 [shapely.get_coordinates(units.geometry(u).representative_point())[0] for u in ids]
@@ -1203,6 +1228,41 @@ class BorderModel(HistoricalBorders):
             graph, ("border_places", tuple(sorted(map(str, forts)))), make, deps=deps
         )
         return out
+
+    @staticmethod
+    def _node_places(units: Any, cities: Any, forts: set[FeatureId]) -> _Places:
+        """:class:`_Places` of node-set units (``features.node_units.NodeUnits``, the
+        globe, G6): a unit's node is its largest city's node, else its central node (graph
+        nodes ``0 .. N - 1`` are the mesh nodes); a city lies in the unit of its nearest
+        node; no unit touches a domain boundary (the closed sphere has none)."""
+        ids = units.ids
+        node = {u: units.central_node(u) for u in ids}
+        by_unit: dict[FeatureId, list[tuple[float, FeatureId, int]]] = {u: [] for u in ids}
+        fortified = dict.fromkeys(ids, False)
+        if cities is not None and len(cities.ids):
+            pts = np.array(
+                [
+                    shapely.get_coordinates(cities.geometry(c).representative_point())[0]
+                    for c in cities.ids
+                ]
+            ).reshape(-1, 2)
+            cnodes = units.nearest_nodes(pts)
+            for c, gn in zip(cities.ids, cnodes.tolist(), strict=True):
+                u = ids[int(units.labels[gn])]
+                props = cities.properties(c)
+                by_unit[u].append((-float(props.get("population", 0.0)), c, int(gn)))
+                if c in forts or float(props.get("fortified", 0.0)) > 0:
+                    fortified[u] = True
+        for u, cs in by_unit.items():
+            cs.sort(key=lambda x: (x[0], str(x[1])))
+            if cs:
+                node[u] = cs[0][2]
+        return _Places(
+            node,
+            fortified,
+            {u: tuple((c, g) for _, c, g in cs) for u, cs in by_unit.items()},
+            {u: () for u in ids},
+        )
 
     def _entries(self, polity: FeatureId) -> tuple[FeatureId, ...]:
         for p, units in self.params.entries:
@@ -2209,6 +2269,10 @@ class BorderModel(HistoricalBorders):
         units = state.units
 
         def make() -> tuple[dict[tuple[FeatureId, FeatureId], float], dict[FeatureId, float]]:
+            if hasattr(units, "shared_lengths"):  # node-set units (G6): the dual cells
+                lengths: tuple[dict[tuple[FeatureId, FeatureId], float], dict[FeatureId, float]]
+                lengths = units.shared_lengths()
+                return lengths
             adj = units.adjacency()
             shared: dict[tuple[FeatureId, FeatureId], float] = {}
             perimeter: dict[FeatureId, float] = {}
@@ -3350,17 +3414,16 @@ class BorderModel(HistoricalBorders):
 
     # -- field armies (§13.4) ----------------------------------------------------------
 
-    def _unit_cost_matrix(self, ctx: SystemContext, state: PolityState) -> NDArray[np.float64]:
-        """Route cost between the units' graph nodes, ``(U, U)`` in ``state.units.ids``
-        order (cached per graph and units layer)."""
+    def _unit_cost_matrix(self, ctx: SystemContext, state: PolityState) -> _UnitCosts:
+        """Route cost between the units' graph nodes, indexed ``[i, j]`` in
+        ``state.units.ids`` order (cached per graph and units layer; each row is computed
+        when first read, :class:`_UnitCosts`)."""
         hit = self._unit_costs
         if hit is not None and hit[0] is ctx.graph and hit[1] is state.units:
             return hit[2]
         places = self._places(ctx, state)
         nodes = np.array([places.node[u] for u in state.units.ids], dtype=np.intp)
-        csg = ctx.graph.to_csgraph()
-        d = scipy.sparse.csgraph.dijkstra(csg, directed=True, indices=nodes)
-        out = np.asarray(d, dtype=np.float64)[:, nodes]
+        out = _UnitCosts(ctx.graph.to_csgraph(), nodes)
         self._unit_costs = (ctx.graph, state.units, out)
         return out
 
@@ -3541,7 +3604,7 @@ class BorderModel(HistoricalBorders):
         sets: Mapping[FeatureId, set[FeatureId]],
         pot: Mapping[FeatureId, NDArray[np.float64]],
         index: Mapping[FeatureId, int],
-        dist: NDArray[np.float64],
+        dist: _UnitCosts,
         adj: Mapping[FeatureId, Iterable[FeatureId]],
         reach: float,
         rules: tuple[float, float, float],

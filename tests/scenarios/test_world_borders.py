@@ -79,3 +79,23 @@ def test_antonine_plague_shock() -> None:
     assert [s.name for s in sp["demography"].shocks] == ["Antonine plague"]
     sp = WorldHistorical(None).system_params({"antonine_mortality": 0.0})
     assert sp["demography"].shocks == ()
+
+
+def test_world_modelled_short_run() -> None:
+    """G6: the timeline until the branch, then the model (a few years): the replay is
+    exact at the branch, no external strength is accepted, the model's tables are there."""
+    import dataclasses
+
+    from scenarios.world import simulate, world_inputs
+    from scenarios.world_model import WorldModelled
+
+    inp = world_inputs()
+    sim = simulate(inp, WorldModelled, t0=0.0, t1=4.0)
+    sim.run()
+    assert sim.recorder.rows("war_onset")  # pairs at peace are scored from the branch
+    own = {r["unit"]: r["owner"] for r in sim.recorder.rows("borders") if r["t"] == 1.0}
+    hist = WorldModelled(inp).history().timeline.owner_at(1.0)
+    assert own == {str(u): str(o) for u, o in hist.items()}
+    bad = dataclasses.replace(WorldModelled.model_params, whole_polity_shares=True)
+    with pytest.raises(ValueError, match="closed"):
+        WorldModelled(inp, model=bad).border_params(None)  # type: ignore[arg-type]

@@ -2058,3 +2058,63 @@ def test_war_index_holds_the_unsettled_wars_in_order() -> None:
     model._add_war(3, late)
     assert late in model._wars()
     assert late not in model._open_wars()
+
+
+# -- node-set units (G6, the globe) ----------------------------------------------------
+
+
+def node_state() -> PolityState:
+    """The four quadrants of :data:`MESH` as node-set units (``features.node_units``),
+    the west to W, the east to E (no external strength)."""
+    from eranshahr.features.node_units import NodeUnits
+
+    xy = MESH.nodes
+    labels = (xy[:, 0] >= H - 1.0).astype(np.intp) * 2 + (xy[:, 1] >= H - 1.0).astype(np.intp)
+    units = NodeUnits(MESH, labels, (SW, NW, SE, NE))
+    own = {NW: W, SW: W, NE: E, SE: E}
+    recs = {pid: PolityRecord(pid, PROPS) for pid in (W, E)}
+    return PolityState(units, own, own, recs)  # type: ignore[arg-type]
+
+
+def test_the_model_runs_on_node_set_units_with_whole_unit_transfers() -> None:
+    """G6: the full model (onset, field armies, information peace, cohesion, capitals) on
+    node-set units, and the war system's pressure from their frontier."""
+    from eranshahr.systems import WarParams, WarSystem
+
+    p = BorderModelParams(
+        onset=True,
+        onset_hazard=0.5,
+        field_share=0.2,
+        winter_quarters=True,
+        material_exhaustion=True,
+        war_year_weariness=0.0,
+        recovery_years=7.0,
+        peace_hazard_form="information",
+        collapse_when_losing=True,
+        civil_war_pressure=True,
+        capital=True,
+    )
+    pressure: list[np.ndarray] = []
+
+    class Spy(WarSystem):
+        def run(self, ctx: Any) -> Any:
+            out = super().run(ctx)
+            pressure.append(np.asarray(out["war_pressure"]))
+            return out
+
+    st = node_state()
+    sim = go([BorderModel(p), PolitySystem(), Spy(WarParams())], st, years=15.0)
+    assert onsets(sim)
+    rows = onset_rows(sim)
+    # the W-E frontier: the median-dual boundary between the columns at 45 and 50 km
+    assert 90.0 < rows[0]["length_km"] < 130.0
+    # every change is a whole unit: the owners are the quadrants' and the units unchanged
+    seen = owners(sim)
+    assert all(set(o) == {str(u) for u in st.units.ids} for o in seen.values())
+    assert any(e.kind in ("occupation", "treaty") for e in sim.log.events)
+    # war pressure where the frontier is, none far from any frontier before the first war
+    hot = [w for w in pressure if w.max() > 0]
+    assert hot
+    first = hot[0]
+    col = np.abs(MESH.nodes[:, 0] - H)
+    assert first[col < 6_000.0].mean() > first[col > 40_000.0].mean()

@@ -5,10 +5,14 @@ before and after a refactor.
     uv run python scripts/g4_identity.py compare <a> <b>
 
 ``run`` writes the P4 baseline (``Baseline``, seed 1, 200-700), the P6d model mode
-(``Modelled``, seed 0, 200-700) and the P6c historical mode (``Historical``, seed 1,
-200-700; G5) to ``<out>/<which>``; ``compare`` compares every table (Parquet, by value
-with NaN equal), the snapshots and ``run.json`` (except the scenario fingerprint and
-timings) of two such directories, or of one against a stored run.
+(``Modelled``, seed 0, 200-700), the P6c historical mode (``Historical``, seed 1,
+200-700; G5) and the current ``ModelledOnset`` (``p6d_dist_trace.ModelledOnsetTraced``,
+seed 0, 200-700, as ``runs/p6d_dist2``; G6) to ``<out>/<which>``; ``compare`` compares
+every table (Parquet, by value with NaN equal), the snapshots and ``run.json`` (except the
+scenario fingerprint and timings) of two such directories, or of one against a stored run.
+The ``war_onset`` frontier lengths (and the hazards and event magnitudes from them) differ
+in the last bit between two processes unless ``PYTHONHASHSEED`` is fixed (a sum over a
+set's order); run both sides with ``PYTHONHASHSEED=0`` for a bit-level comparison.
 """
 
 from __future__ import annotations
@@ -21,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for extra in (ROOT, ROOT / "scripts"):  # the `scenarios` package and p6d_dist_trace
+    if str(extra) not in sys.path:
+        sys.path.insert(0, str(extra))
 
 import numpy as np  # noqa: E402
 
@@ -30,6 +35,7 @@ RUNS = {
     "p4": ("scenarios.sasanian", "Baseline", 1),
     "p6d": ("scenarios.sasanian_borders", "Modelled", 0),
     "p6c": ("scenarios.sasanian_borders", "Historical", 1),
+    "onset": ("p6d_dist_trace", "ModelledOnsetTraced", 0),
 }
 
 

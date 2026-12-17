@@ -117,13 +117,61 @@ def test_adjacency_edges_and_geometry() -> None:
     u = _units()
     for eid, (a, b) in u.edges.items():
         assert u.edge_faces(eid) == (a, b)
-        assert b in u.adjacency[a]
-        assert a in u.adjacency[b]
+        assert b in u.adjacency()[a]
+        assert a in u.adjacency()[b]
     g = u.geometry(u.ids[0])
     assert isinstance(g, shapely.MultiPoint)
     assert len(shapely.get_coordinates(g)) == len(u.nodes_of(u.ids[0]))
     with pytest.raises(NotImplementedError):
         u.edge_polyline(1)
+    assert u.geometry(u.ids[0]) is g  # one object per unit (state diffs compare by identity)
+    assert u.boundary_edges() == ()
+
+
+def test_locate_central_node_lengths_and_frontier_distance() -> None:
+    """The border model's geometry on node sets (G6): a point's unit, a unit's central
+    node, the median-dual boundary lengths and the distance to a frontier."""
+    u = _units()
+    # locate: every node's own coordinates find its unit
+    k = u.locate(LONLAT)
+    assert np.array_equal(k, u.labels)
+    for f in u.ids:
+        assert u.central_node(f) in set(u.nodes_of(f).tolist())
+    shared, perimeter = u.shared_lengths()
+    assert set(shared) == {(a, b) for a, b in u.edges.values()} | {
+        (b, a) for a, b in u.edges.values()
+    }
+    for (a, b), v in shared.items():
+        assert v > 0
+        assert shared[(b, a)] == v
+    for f in u.ids:  # the closed sphere: a unit's perimeter is all shared
+        assert perimeter[f] == pytest.approx(sum(shared[(f, g)] for g in u.adjacency()[f]))
+    # the dual boundary between two units: the sum
+    # over the mesh edges whose ends lie in different units
+    tri = MESH.triangles
+    c = MESH.nodes[tri].mean(axis=1)
+    total = 0.0
+    for a_, b_ in ((0, 1), (1, 2), (2, 0)):
+        i, j = tri[:, a_], tri[:, b_]
+        m = 0.5 * (MESH.nodes[i] + MESH.nodes[j])
+        cut = u.labels[i] != u.labels[j]
+        total += float((MESH.radius * np.linalg.norm(m - c, axis=1))[cut].sum())
+    assert sum(shared.values()) == pytest.approx(2 * total)  # keyed both ways
+    # frontier distance: 0-ish next to the frontier, larger away, inf without contact
+    a, b = next(iter(u.edges.values()))
+    ia, ib = u.ids.index(a), u.ids.index(b)
+    sa = np.zeros(len(u.ids), dtype=bool)
+    sb = np.zeros(len(u.ids), dtype=bool)
+    sa[ia], sb[ib] = True, True
+    d = u.frontier_distance(sa, sb)
+    near = np.concatenate([u.nodes_of(a), u.nodes_of(b)])
+    assert np.isfinite(d).all()
+    assert d[near].min() < 1.0e6  # icosphere(3) edges are about 1,000 km
+    assert d.max() <= np.pi * MESH.radius
+    far = [k for k, f in enumerate(u.ids) if f not in u.adjacency()[a] and f != a]
+    sc = np.zeros(len(u.ids), dtype=bool)
+    sc[far[0]] = True
+    assert np.isinf(u.frontier_distance(sa, sc)).all()
 
 
 def test_bad_labels() -> None:

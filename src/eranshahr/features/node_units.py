@@ -19,8 +19,12 @@ moves a unit's geometry (only ``Transfer``: ownership changes), so the units can
 
 :class:`NodeUnits` duck-types the read-only part of ``PartitionLayer`` that the border
 state, the polity system and the historical timeline use (``ids``, ``properties``,
-``geometry``, ``edges``, ``edge_faces``, ``adjacency``, ``area``). ``edges`` are the
-unit adjacencies (one per pair of units sharing a mesh edge), numbered from 1.
+``geometry``, ``edges``, ``edge_faces``, ``adjacency``, ``area``, ``locate``,
+``boundary_edges``). ``edges`` are the unit adjacencies (one per pair of units sharing a mesh
+edge), numbered from 1. For the border model on the globe (G6) it adds what a node set has
+instead of curves: :meth:`NodeUnits.central_node` (a unit's representative node),
+:meth:`NodeUnits.shared_lengths` (the median-dual boundary between two units) and
+:meth:`NodeUnits.frontier_distance` (the distance to the frontier of two sets of units).
 
 :func:`node_units` makes the units from seeds like
 :func:`~eranshahr.features.units.units_from_seeds` (cost-distance Voronoi over the
@@ -110,8 +114,19 @@ class NodeUnits:
 
     def geometry(self, fid: FeatureId) -> Any:
         """The multipoint of the unit's nodes (longitude/latitude in degrees on a sphere
-        mesh, the plane coordinates otherwise): node-set units have no polygon."""
-        return shapely.multipoints(self._coords[self.nodes_of(fid)])
+        mesh, the plane coordinates otherwise): node-set units have no polygon. Made once
+        per unit (the same object each call, as ``PartitionLayer.geometry``: a state diff
+        compares the geometries by identity)."""
+        k = self._index[fid]
+        cache = self._geometries
+        g = cache[k]
+        if g is None:
+            g = cache[k] = shapely.multipoints(self._coords[self._members[k]])
+        return g
+
+    @cached_property
+    def _geometries(self) -> list[Any]:
+        return [None] * len(self.unit_ids)
 
     @cached_property
     def _coords(self) -> NDArray[np.float64]:
@@ -170,13 +185,148 @@ class NodeUnits:
             "needs a PartitionLayer; docs/global.md §6 G5)"
         )
 
-    @cached_property
     def adjacency(self) -> Mapping[FeatureId, frozenset[FeatureId]]:
+        """Each unit's neighbours (units sharing a mesh edge with it), as
+        ``PartitionLayer.adjacency``."""
+        return self._adjacency
+
+    @cached_property
+    def _adjacency(self) -> Mapping[FeatureId, frozenset[FeatureId]]:
         out: dict[FeatureId, set[FeatureId]] = {u: set() for u in self.unit_ids}
         for a, b in self._pairs:
             out[self.unit_ids[a]].add(self.unit_ids[b])
             out[self.unit_ids[b]].add(self.unit_ids[a])
         return MappingProxyType({u: frozenset(v) for u, v in out.items()})
+
+    def boundary_edges(self) -> tuple[int, ...]:
+        """``()``: node-set units have no edges on a domain boundary (the closed sphere has
+        none; on a plane mesh the outer edge is not tracked). The border model's external
+        armies enter there; the globe has no external polity (``docs/global.md`` §4.6 4)."""
+        return ()
+
+    @cached_property
+    def _tree(self) -> Any:
+        from scipy.spatial import cKDTree
+
+        return cKDTree(self._metric)
+
+    @cached_property
+    def _metric(self) -> NDArray[np.float64]:
+        """Node coordinates whose Euclidean distances rank like true distances (unit
+        vectors on a sphere, the plane coordinates otherwise)."""
+        return np.asarray(self.mesh.nodes, dtype=np.float64)
+
+    def _to_metric(self, points: ArrayLike) -> NDArray[np.float64]:
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+        if self.mesh.is_sphere:
+            from eranshahr.space.sphere import lonlat_to_unit
+
+            out: NDArray[np.float64] = lonlat_to_unit(pts)
+            return out
+        return pts
+
+    def nearest_nodes(self, points: ArrayLike) -> NDArray[np.intp]:
+        """The mesh node nearest each point (longitude/latitude in degrees on a sphere
+        mesh, as :meth:`geometry`; the plane coordinates otherwise)."""
+        pts = self._to_metric(points)
+        if not len(pts):
+            return np.zeros(0, dtype=np.intp)
+        _, idx = self._tree.query(pts)
+        return np.asarray(idx, dtype=np.intp).reshape(-1)
+
+    def locate(self, points: ArrayLike) -> NDArray[np.intp]:
+        """The index (in :attr:`ids`) of the unit of the node nearest each point (as
+        ``PartitionLayer.locate``; never ``-1``: every point has a nearest node)."""
+        nodes = self.nearest_nodes(points)
+        out: NDArray[np.intp] = self.labels[nodes].astype(np.intp)
+        return out
+
+    @cached_property
+    def _central(self) -> NDArray[np.intp]:
+        """Per unit, its node nearest the unit's mass-weighted centroid (on a sphere: the
+        centroid of the unit vectors; ties: the lowest node)."""
+        pos = self._metric
+        out = np.empty(len(self.unit_ids), dtype=np.intp)
+        for k, nodes in enumerate(self._members):
+            w = self._mass[nodes]
+            c = (pos[nodes] * w[:, None]).sum(axis=0) / max(float(w.sum()), 1e-300)
+            d = np.einsum("ij,ij->i", pos[nodes] - c, pos[nodes] - c)
+            out[k] = nodes[int(np.argmin(d))]
+        out.setflags(write=False)
+        return out
+
+    def central_node(self, fid: FeatureId) -> int:
+        """The unit's node nearest its centroid (the node set's representative point)."""
+        return int(self._central[self._index[fid]])
+
+    @cached_property
+    def _dual_segments(self) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]:
+        """``(i, j, length)`` per triangle side: the median-dual boundary segment between
+        nodes ``i`` and ``j`` in that triangle (from the side's midpoint to the triangle's
+        centroid; metres: times the radius on a sphere, on the chord triangle)."""
+        tri = np.asarray(self.mesh.triangles, dtype=np.intp)
+        pos = np.asarray(self.mesh.nodes, dtype=np.float64)
+        scale = float(self.mesh.radius) if self.mesh.is_sphere else 1.0
+        c = pos[tri].mean(axis=1)
+        ii, jj, ll = [], [], []
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            i, j = tri[:, a], tri[:, b]
+            m = 0.5 * (pos[i] + pos[j])
+            ii.append(i)
+            jj.append(j)
+            ll.append(scale * np.linalg.norm(m - c, axis=1))
+        return np.concatenate(ii), np.concatenate(jj), np.concatenate(ll)
+
+    def shared_lengths(
+        self,
+    ) -> tuple[dict[tuple[FeatureId, FeatureId], float], dict[FeatureId, float]]:
+        """The length (m) of the boundary each two neighbouring units share (keyed both
+        ways: the median-dual segments between their nodes) and each unit's perimeter (the
+        sum of its shared lengths: the closed sphere has no outer boundary; on a plane mesh
+        the domain's edge is not counted)."""
+        i, j, length = self._dual_segments
+        a, b = self.labels[i], self.labels[j]
+        diff = a != b
+        n = len(self.unit_ids)
+        lo, hi = np.minimum(a[diff], b[diff]), np.maximum(a[diff], b[diff])
+        key = lo.astype(np.int64) * n + hi
+        uniq, inv = np.unique(key, return_inverse=True)
+        total = np.bincount(inv, weights=length[diff], minlength=len(uniq))
+        shared: dict[tuple[FeatureId, FeatureId], float] = {}
+        perimeter = dict.fromkeys(self.unit_ids, 0.0)
+        for k, v in zip(uniq.tolist(), total.tolist(), strict=True):
+            u, w = self.unit_ids[k // n], self.unit_ids[k % n]
+            shared[(u, w)] = shared[(w, u)] = float(v)
+            perimeter[u] += float(v)
+            perimeter[w] += float(v)
+        return shared, perimeter
+
+    def frontier_distance(self, a: ArrayLike, b: ArrayLike) -> NDArray[np.float64]:
+        """Distance (m; great-circle on a sphere) from each node to the nearest midpoint
+        of a mesh edge between a node of units ``a`` and a node of units ``b`` (``(U,)``
+        booleans in :attr:`ids` order): the frontier of two node sets. ``inf`` everywhere
+        if they do not touch."""
+        ua = np.asarray(a, dtype=bool).reshape(-1)
+        ub = np.asarray(b, dtype=bool).reshape(-1)
+        e = np.asarray(self.mesh.edges, dtype=np.intp)
+        la, lb = self.labels[e[:, 0]], self.labels[e[:, 1]]
+        cross = (ua[la] & ub[lb]) | (ub[la] & ua[lb])
+        n = self.mesh.n_nodes
+        if not cross.any():
+            return np.full(n, np.inf)
+        pos = np.asarray(self.mesh.nodes, dtype=np.float64)
+        mid = 0.5 * (pos[e[cross, 0]] + pos[e[cross, 1]])
+        from scipy.spatial import cKDTree
+
+        if self.mesh.is_sphere:
+            mid = mid / np.linalg.norm(mid, axis=1)[:, None]
+            chord, _ = cKDTree(mid).query(pos)
+            out: NDArray[np.float64] = (
+                2.0 * self.mesh.radius * np.arcsin(np.clip(np.asarray(chord) / 2.0, 0.0, 1.0))
+            )
+            return out
+        d, _ = cKDTree(mid).query(pos)
+        return np.asarray(d, dtype=np.float64)
 
     def area(self, fid: FeatureId) -> float:
         """The unit's area (m²): the lumped mass of its nodes."""
