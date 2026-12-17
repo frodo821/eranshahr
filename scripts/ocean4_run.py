@@ -29,6 +29,7 @@ committed; contains modified Copernicus Marine Service information).
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import multiprocessing as mp
 import resource
@@ -54,26 +55,78 @@ from eranshahr.ocean import (  # noqa: E402
     sample_reference,
 )
 from eranshahr.ocean.fill import Q0Class, ReferenceFiller  # noqa: E402
-from eranshahr.ocean.voyage import face_flow, voyage  # noqa: E402
+from eranshahr.ocean.voyage import (  # noqa: E402
+    CellState,
+    face_flow,
+    leg_cells,
+    midpoint_cells,
+    voyage,
+)
 
 LEVELS = (0.0, -120.0)
 CONFIGS = (("small", 1), ("small", 4), ("whole", 4))
 ELLS_KM = (50.0, 200.0, 500.0)
 SPEEDS = (0.5, 1.0, 1.5)
 MONTHS = tuple(range(1, 13))
-UNDETERMINED_MONTHS = (6,)
-"""Months whose strait flow direction is undetermined (step 3: the reference is about
-zero and the correction flips its sign)."""
-CROSS_LAT, CROSS_AXIS_LON = 12.8, 43.24
-AXIS = (
-    (42.85, 13.42),
-    (42.90, 13.30),
-    (43.08, 13.10),
-    (43.21, 12.90),
-    (43.26, 12.70),
-    (43.48, 12.50),
-    (43.70, 12.35),
-)
+REGIONS: dict[str, dict[str, Any]] = {
+    "bab-el-mandeb": {
+        "CROSS": (12.8, 43.24),  # latitude, a water longitude on it
+        "AXIS": (
+            (42.85, 13.42),
+            (42.90, 13.30),
+            (43.08, 13.10),
+            (43.21, 12.90),
+            (43.26, 12.70),
+            (43.48, 12.50),
+            (43.70, 12.35),
+        ),
+        "REFERENCE": ("red-sea-aden", (32.0, 8.0, 52.0, 30.0)),
+        "UNDETERMINED_MONTHS": (6,),
+    },
+    "lombok": {
+        "CROSS": (-8.5, 115.85),  # Bali (east coast) to Lombok (west coast)
+        # Bali Sea -> between Nusa Penida and Lombok's south-west peninsula -> Indian Ocean
+        "AXIS": ((115.80, -8.05), (115.82, -8.45), (115.72, -8.80), (115.72, -9.25)),
+        "REFERENCE": ("global", (105.0, -15.0, 135.0, 0.0)),
+        "UNDETERMINED_MONTHS": None,  # from the section results (``undetermined_months``)
+    },
+}
+REGION = "bab-el-mandeb"
+UNDETERMINED_MONTHS: tuple[int, ...] = (6,)
+"""Months whose strait flow direction is undetermined: the sign of the section flux
+differs between the reference and some corrected setting (any level, domain, grid, ell)
+in the step-3 results. Bab el-Mandeb: June."""
+CROSS_LAT, CROSS_AXIS_LON = REGIONS[REGION]["CROSS"]
+AXIS: tuple[tuple[float, float], ...] = REGIONS[REGION]["AXIS"]
+REFERENCE: tuple[str, tuple[float, float, float, float]] = REGIONS[REGION]["REFERENCE"]
+
+
+def use_region(name: str, undetermined: tuple[int, ...] | None = None) -> None:
+    global REGION, CROSS_LAT, CROSS_AXIS_LON, AXIS, REFERENCE, UNDETERMINED_MONTHS
+    cfg = REGIONS[name]
+    REGION = name
+    CROSS_LAT, CROSS_AXIS_LON = cfg["CROSS"]
+    AXIS = cfg["AXIS"]
+    REFERENCE = cfg["REFERENCE"]
+    if undetermined is not None:
+        UNDETERMINED_MONTHS = undetermined
+    elif cfg["UNDETERMINED_MONTHS"] is not None:
+        UNDETERMINED_MONTHS = cfg["UNDETERMINED_MONTHS"]
+
+
+def undetermined_months(results: dict[str, Any]) -> tuple[int, ...]:
+    """Months whose section-flux sign is not the same before and after the correction
+    in every task and ell of a ``scripts/ocean3_run.py`` result."""
+    out = set()
+    for t in results["tasks"]:
+        for e in t["ells"].values():
+            for m, rec in e["months"].items():
+                b, a = rec["section_before_m2s"], rec["section_after_m2s"]
+                if np.sign(b) != np.sign(a):
+                    out.add(int(m))
+    return tuple(sorted(out))
+
+
 STEP_M = 50.0
 
 
@@ -93,8 +146,38 @@ def _cross(sea: np.ndarray, west: float, south: float, d: float) -> list[tuple[f
     return [(west + (a + 0.5) * d, lat), (west + (b + 0.5) * d, lat)]
 
 
-def run_task(args: tuple[str, int, float, str]) -> dict[str, Any]:
-    dname, factor, level, sea_dir = args
+def route_cells(
+    routes: dict[str, list[tuple[float, float]]],
+    resolved: np.ndarray,
+    und: np.ndarray,
+    geo: SphericalGeometry,
+) -> dict[str, dict[str, int]]:
+    """Cells each route counts (traversal), by state, and how many of them the
+    superseded check (cell of the midpoint of every 50 m piece) did not see."""
+    z = np.zeros(resolved.shape)
+    state = face_flow(z, z, resolved, geo, undetermined=und).state
+    info: dict[str, dict[str, int]] = {}
+    for name, pts in routes.items():
+        counted: set[tuple[int, int]] = set()
+        sampled: set[tuple[int, int]] = set()
+        for p0, p1 in itertools.pairwise(pts):
+            lc = leg_cells(geo, state, p0, p1)
+            counted |= {(int(r), int(c)) for r, c in lc.all_cells()}
+            sampled |= midpoint_cells(geo, resolved.shape, p0, p1, STEP_M)
+        rc = np.array(sorted(counted))
+        st = state[rc[:, 0], rc[:, 1]]
+        info[name] = {
+            "cells": len(counted),
+            "land": int((st == CellState.LAND).sum()),
+            "undetermined": int((st == CellState.UNDETERMINED).sum()),
+            "missed_by_50m_samples": len(counted - sampled),
+        }
+    return info
+
+
+def run_task(args: tuple[str, int, float, str, str, tuple[int, ...]]) -> dict[str, Any]:
+    dname, factor, level, sea_dir, region, undetermined = args
+    use_region(region, undetermined)
     t0 = time.perf_counter()
     data = np.load(Path(sea_dir) / f"sea_{dname}_{int(level)}.npz")
     modern = np.load(Path(sea_dir) / f"sea_{dname}_0.npz")["sea"]
@@ -105,9 +188,7 @@ def run_task(args: tuple[str, int, float, str]) -> dict[str, Any]:
     geo = SphericalGeometry(west, south, dlon, dlat)
     lon_c, lat_c = geo.centres(ny, nx)
     ref = load_currents(
-        Glorys12Climatology("red-sea-aden").extract(
-            DataPaths.default(), "currents", (32.0, 8.0, 52.0, 30.0)
-        )
+        Glorys12Climatology(REFERENCE[0]).extract(DataPaths.default(), "currents", REFERENCE[1])
     )
     grid = build_water_grid(sea, geo, factor=factor, boundary=Boundary())
     u1, v1, valid1 = sample_reference(ref, 1, lon_c, lat_c)
@@ -142,6 +223,7 @@ def run_task(args: tuple[str, int, float, str]) -> dict[str, Any]:
                     r.distance_m,
                 ]
 
+    out["route_cells"] = route_cells(routes, resolved, und, geo)
     timing = {"factorise_s": 0.0, "solve_s": 0.0, "voyage_s": 0.0}
     t = time.perf_counter()
     ops = {e: CorrectionOperator(g2, e * 1e3) for e in ELLS_KM}
@@ -180,8 +262,8 @@ def _cell(rec: list[Any], month: int) -> str:
 
 
 def tables(results: dict[str, Any]) -> str:
-    lines = ["# Ocean step 4: crossing times at Bab el-Mandeb (hours)", ""]
-    lines += ["June in parentheses: direction undetermined (未判定).", ""]
+    lines = [f"# Ocean step 4: crossing times, {REGION} (hours)", ""]
+    lines += [f"Months {UNDETERMINED_MONTHS} in parentheses: direction undetermined (未判定).", ""]
     for task in results["tasks"]:
         if (task["domain"], task["factor"]) != ("small", 1):
             continue
@@ -221,14 +303,25 @@ def tables(results: dict[str, Any]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sea", default="data/cache/runs/ocean4-domains")
-    ap.add_argument("--out", default="data/cache/runs/ocean4-voyages")
+    ap.add_argument("--out", default="data/cache/runs/ocean4-voyages-v2")
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--region", default="bab-el-mandeb", choices=sorted(REGIONS))
     a = ap.parse_args()
+    sections = Path(a.sea) / "results.json"
+    auto = undetermined_months(json.loads(sections.read_text())) if sections.is_file() else None
+    use_region(a.region, None if a.region == "bab-el-mandeb" else auto)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    tasks = [(d, f, lv, a.sea) for d, f in CONFIGS for lv in LEVELS]
+    tasks = [(d, f, lv, a.sea, REGION, UNDETERMINED_MONTHS) for d, f in CONFIGS for lv in LEVELS]
     ctx = mp.get_context("spawn")
-    results: dict[str, Any] = {"speeds": SPEEDS, "ells_km": ELLS_KM, "tasks": []}
+    results: dict[str, Any] = {
+        "region": REGION,
+        "undetermined_months": UNDETERMINED_MONTHS,
+        "undetermined_months_rule": auto,
+        "speeds": SPEEDS,
+        "ells_km": ELLS_KM,
+        "tasks": [],
+    }
     parallel = [t for t in tasks if t[0] != "whole"]
     serial = [t for t in tasks if t[0] == "whole"]
     for batch, workers in ((parallel, a.workers), (serial, 1)):

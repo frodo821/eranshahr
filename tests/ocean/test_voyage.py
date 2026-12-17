@@ -5,12 +5,13 @@ leg, undetermined water; the in-cell flow; a directed sea-route graph."""
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
 
 from eranshahr.ocean import Boundary, CorrectionOperator, PlanarGeometry, build_water_grid
-from eranshahr.ocean.voyage import LegStatus, face_flow, geodesic_length, voyage
+from eranshahr.ocean.voyage import LegStatus, face_flow, geodesic_length, leg_cells, voyage
 from eranshahr.ocean.watergrid import SphericalGeometry
 from eranshahr.space.routing import RoutingGraph
 
@@ -183,3 +184,195 @@ def test_directed_sea_route_graph() -> None:
     # the same graph with a jet faster than the boat: the direct westward arc is gone
     f2 = face_flow(u0 * 1.5 / 0.8, np.zeros(SHAPE), np.ones(SHAPE, dtype=bool), GEO)
     assert voyage(f2, [B, A], V).status is LegStatus.ADVERSE
+
+
+# --- passability by cell traversal (owner instructions 2026-12-18, §6.2-6.3) ---
+
+KM = PlanarGeometry(1_000.0, 1_000.0)  # a 1 km grid
+
+
+def _mask_flow(water: Any, und: Any = None, geo: Any = KM) -> Any:
+    z = np.zeros(water.shape)
+    return face_flow(z, z, water, geo, undetermined=und)
+
+
+def _sampled_states(f: Any, p0: Any, p1: Any, step: float) -> Any:
+    """The superseded check: cell states at the midpoints of `step`-metre pieces."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    n = max(1, math.ceil(np.hypot(*(p1 - p0)) / step))
+    fm = (np.arange(n) + 0.5) / n
+    pts = p0 + fm[:, None] * (p1 - p0)
+    return f.velocity(pts[:, 0], pts[:, 1])[2]
+
+
+def _cells(f: Any, p0: Any, p1: Any) -> set[tuple[int, ...]]:
+    return {tuple(c) for c in leg_cells(f.geometry, f.state, p0, p1).all_cells()}
+
+
+def test_sea_only_leg_lists_exactly_its_cells() -> None:
+    water = np.ones((20, 30), dtype=bool)
+    f = _mask_flow(water)
+    p0, p1 = (1_300.0, 2_700.0), (27_400.0, 15_100.0)
+    r = voyage(f, [p0, p1], 1.0)
+    assert r.status is LegStatus.OK
+    # a dense reference: 0.1 mm samples
+    n = 400_000
+    t = (np.arange(n) + 0.5) / n
+    xs, ys = p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])
+    dense = set(
+        zip((ys // 1000).astype(int).tolist(), (xs // 1000).astype(int).tolist(), strict=True)
+    )
+    assert {tuple(c) for c in r.cells[0]} == dense
+
+
+def test_leg_clearly_across_land() -> None:
+    water = np.ones((20, 30), dtype=bool)
+    water[8:12, 14:16] = False
+    f = _mask_flow(water)
+    r = voyage(f, [(1_000.0, 9_500.0), (29_000.0, 10_500.0)], 1.0)
+    assert r.status is LegStatus.LAND
+    assert r.where is not None
+    assert 14_000.0 <= r.where[0] <= 16_000.0
+
+
+def test_corner_clip_missed_by_50m_sampling_is_caught() -> None:
+    """A leg cuts ~10 m through the corner of a 1 km land cell: 50 m samples miss it,
+    1 m samples find it; the traversal finds it whatever the integration step."""
+    water = np.ones((20, 20), dtype=bool)
+    water[10, 10] = False  # x 10-11 km, y 10-11 km
+    f = _mask_flow(water)
+    # y = 10999 + 0.1 (x - 10000): inside the land cell for 10000 < x < 10010
+    p0 = (2_000.0, 10_999.0 + 0.1 * (2_000.0 - 10_000.0))
+    p1 = (18_000.0, 10_999.0 + 0.1 * (18_000.0 - 10_000.0))
+    assert (_sampled_states(f, p0, p1, 50.0) == 1).all()  # the old check: all water
+    assert (_sampled_states(f, p0, p1, 1.0) == 0).any()  # 1 m samples see the land
+    assert (10, 10) in _cells(f, p0, p1)
+    for step in (1_000.0, 100.0, 50.0, 1.0):
+        assert voyage(f, [p0, p1], 1.0, step=step).status is LegStatus.LAND
+        assert voyage(f, [p1, p0], 1.0, step=step).status is LegStatus.LAND
+    lc = leg_cells(KM, f.state, p0, p1)
+    k = int(np.flatnonzero(np.all(lc.cells == (10, 10), axis=1))[0])
+    clip = (lc.f1[k] - lc.f0[k]) * math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+    assert clip == pytest.approx(math.hypot(10.0, 1.0), rel=1e-6)
+
+
+def test_along_a_grid_line_counts_both_sides() -> None:
+    water = np.ones((10, 20), dtype=bool)
+    water[:5, 8] = False  # land just south of y = 5 km at x 8-9 km
+    f = _mask_flow(water)
+    on_line = [(500.0, 5_000.0), (19_500.0, 5_000.0)]  # along y = 5 km
+    assert voyage(f, on_line, 1.0).status is LegStatus.LAND
+    assert {(4, 8), (5, 8)} <= _cells(f, *on_line)
+    # the same line where both sides are water: passable, and both rows are listed
+    clear = [(500.0, 7_000.0), (19_500.0, 7_000.0)]
+    r = voyage(f, clear, 1.0)
+    assert r.status is LegStatus.OK
+    assert {(6, 3), (7, 3)} <= {tuple(c) for c in r.cells[0]}
+    assert r.time_s == pytest.approx(19_000.0)
+    # along a meridian grid line on the sphere
+    geo = SphericalGeometry(40.0, 10.0, 0.25, 0.25)
+    w2 = np.ones((12, 12), dtype=bool)
+    w2[5, 3] = False  # lon 40.75-41.0
+    f2 = _mask_flow(w2, geo=geo)
+    assert voyage(f2, [(41.0, 10.1), (41.0, 12.9)], 1.0).status is LegStatus.LAND
+    assert voyage(f2, [(42.0, 10.1), (42.0, 12.9)], 1.0).status is LegStatus.OK
+
+
+def test_vertex_passes() -> None:
+    """Rule: a leg through a vertex, from one cell to the diagonal one, also counts the
+    better of the two side cells (water before undetermined before land): it passes a
+    vertex where two land cells meet only if one side is water."""
+    leg = [(500.0, 500.0), (3_500.0, 3_500.0)]  # through the vertices (1, 1), (2, 2), (3, 3)
+    water = np.ones((5, 5), dtype=bool)
+    f = _mask_flow(water)
+    assert voyage(f, leg, 1.0).status is LegStatus.OK
+    assert voyage(f, leg, 1.0).time_s == pytest.approx(3_000.0 * math.sqrt(2))
+    one_side = water.copy()
+    one_side[1, 2] = False  # side cell of vertex (2, 2)
+    assert voyage(_mask_flow(one_side), leg, 1.0).status is LegStatus.OK
+    pinch = one_side.copy()
+    pinch[2, 1] = False  # both side cells land: a land-land corner
+    for pts in (leg, leg[::-1]):
+        assert voyage(_mask_flow(pinch), pts, 1.0).status is LegStatus.LAND
+    und = np.zeros_like(water)
+    und_side = one_side.copy()
+    und_side[2, 1] = False
+    und[2, 1] = True  # the other side: water without a value
+    assert voyage(_mask_flow(und_side, und), leg, 1.0).status is LegStatus.UNDETERMINED
+    # ending exactly at a land cell's corner: the land cell is only touched at a point
+    corner = water.copy()
+    corner[3, 3] = False
+    to_corner = [(500.0, 500.0), (3_000.0, 3_000.0)]
+    assert (3, 3) not in _cells(_mask_flow(corner), *to_corner)
+    assert voyage(_mask_flow(corner), to_corner, 1.0).status is LegStatus.OK
+    assert voyage(_mask_flow(corner), to_corner[::-1], 1.0).status is LegStatus.OK
+
+
+def test_undetermined_cells_on_the_way() -> None:
+    water = np.ones((10, 20), dtype=bool)
+    und = np.zeros_like(water)
+    water[4:6, 9] = False
+    und[4:6, 9] = True
+    f = _mask_flow(water, und)
+    pts = [(500.0, 5_200.0), (19_500.0, 4_800.0)]
+    assert voyage(f, pts, 1.0).status is LegStatus.UNDETERMINED
+    assert voyage(f, pts[::-1], 1.0).status is LegStatus.UNDETERMINED
+    water2 = water.copy()
+    water2[4:6, 15] = False  # land too: land wins
+    assert voyage(_mask_flow(water2, und), pts, 1.0).status is LegStatus.LAND
+
+
+def test_end_points_on_land() -> None:
+    water = np.ones((10, 10), dtype=bool)
+    water[2, 2] = False
+    f = _mask_flow(water)
+    sea = (7_500.0, 7_500.0)
+    land = (2_500.0, 2_500.0)
+    assert voyage(f, [land, sea], 1.0).status is LegStatus.LAND
+    assert voyage(f, [sea, land], 1.0).status is LegStatus.LAND
+    # outside the grid counts as land
+    assert voyage(f, [sea, (12_000.0, 7_500.0)], 1.0).status is LegStatus.LAND
+    # an end point exactly on the coast edge, leaving into the sea: only entered cells count
+    on_edge = (3_000.0, 2_500.0)
+    assert voyage(f, [on_edge, sea], 1.0).status is LegStatus.OK
+    assert voyage(f, [sea, on_edge], 1.0).status is LegStatus.OK
+
+
+def test_reversed_legs_and_step_independence() -> None:
+    rng = np.random.default_rng(7)
+    water = rng.random((30, 40)) > 0.08
+    f = _mask_flow(water)
+    for _ in range(300):
+        p0 = rng.uniform([0, 0], [40_000, 30_000]).tolist()
+        p1 = rng.uniform([0, 0], [40_000, 30_000]).tolist()
+        fwd = _cells(f, p0, p1)
+        assert fwd == _cells(f, p1, p0)
+        statuses = {voyage(f, [p0, p1], 1.0, step=s).status for s in (5_000.0, 50.0, 1.0)}
+        statuses |= {voyage(f, [p1, p0], 1.0, step=s).status for s in (5_000.0, 50.0)}
+        assert len(statuses) == 1
+
+
+def test_great_circle_cells_match_dense_sampling() -> None:
+    geo = SphericalGeometry(100.0, -20.0, 1.0 / 12, 1.0 / 12)
+    water = np.ones((240, 360), dtype=bool)
+    f = _mask_flow(water, geo=geo)
+    rng = np.random.default_rng(3)
+    from eranshahr.ocean.voyage import _Leg
+
+    for _ in range(20):
+        p0 = (rng.uniform(100.5, 129.5), rng.uniform(-19.5, -0.5))
+        p1 = (rng.uniform(100.5, 129.5), rng.uniform(-19.5, -0.5))
+        lc = leg_cells(geo, f.state, p0, p1)
+        leg = _Leg(geo, p0, p1)
+        n = 200_000
+        fx, fy = leg.index((np.arange(n) + 0.5) / n)
+        dense = set(
+            zip(np.floor(fy).astype(int).tolist(), np.floor(fx).astype(int).tolist(), strict=True)
+        )
+        trav = {tuple(c) for c in lc.cells}
+        assert dense <= trav
+        # cells the dense samples miss are crossed for less than the sample spacing
+        spacing = leg.length / n
+        for k, c in enumerate(lc.cells):
+            if tuple(c) not in dense:
+                assert (lc.f1[k] - lc.f0[k]) * leg.length < spacing

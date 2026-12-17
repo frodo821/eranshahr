@@ -13,8 +13,8 @@ scale factor and ``_FillValue`` (land/below the sea floor).
 the CLI's own configuration, never in this repository): the files are subsets cut by
 ``copernicusmarine subset``, so this is a manual source whose
 :class:`~eranshahr.data.source.ManualDownloadRequired` message gives the exact command.
-Only named subsets are known (:data:`GLORYS_SUBSETS`, pinned by size and SHA-256); the
-global field is for a later stage.
+Only named subsets are known (:data:`GLORYS_SUBSETS`, pinned by size and SHA-256),
+including the global 15.81 m level (``global``, 0.42 GB).
 
 **Storage**: the raw directory ``raw/glorys12`` may be a symlink to an external drive;
 when the drive is not mounted, :meth:`Glorys12Climatology.require` raises
@@ -166,11 +166,19 @@ GLORYS_SUBSETS: Final = {
         3095208,
         "dd0eeec4a3e37c1356668341dc3f6747798978375d5d393dfd616f302b9c814e",
     ),
+    "global": GlorysSubset(
+        "global",
+        (-180.0, -80.0, 179.9166717529297, 90.0),
+        (15.0, 16.0),
+        "glorys12-clim_202311_uo-vo_global_15.8m.nc",
+        423274498,
+        "3ba6c35202c53bbaab3b639b5db4f50928420731070868aa9610357aaa171bc9",
+    ),
 }
 """Known subsets (downloaded 2026-12-18 with copernicusmarine 2.3.0, 12 months each):
 ``bab-el-mandeb`` 49 x 49 cells, 15 levels 0.49 .. 29.44 m; ``bab-el-mandeb-wide``
-109 x 109 cells and ``red-sea-aden`` (the whole Red Sea and Gulf of Aden) 241 x 265
-cells, the 15.81 m level only."""
+109 x 109 cells, ``red-sea-aden`` (the whole Red Sea and Gulf of Aden) 241 x 265 cells and
+``global`` (the whole product grid, 4320 x 2041 cells), the 15.81 m level only."""
 
 
 _TIME_UNITS = re.compile(
