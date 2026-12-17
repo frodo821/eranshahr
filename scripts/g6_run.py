@@ -82,10 +82,10 @@ NEAR_EAST = (25.0, 65.0, 20.0, 45.0)
 Anatolia and Egypt's edge): a war is in the Near East if both sides' land then lies
 mostly inside."""
 WINDOWS = ((1, 50), (50, 100), (100, 150), (150, 200))
-ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "open")
+ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "stopped", "open")
 END_COLOURS = {
     "information": "#2980b9", "costs": "#27ae60", "collapse": "#c0392b", "weariness": "#8e44ad",
-    "cap": "#7f8c8d", "merged": "#f39c12", "open": "#d5d8dc",
+    "cap": "#7f8c8d", "merged": "#f39c12", "stopped": "#2c3e50", "open": "#d5d8dc",
 }  # fmt: skip
 P = BorderModelParams(**WORLD_ONSET_PARAMS)
 CAP_YEARS = float(P.onset_max_years)  # type: ignore[arg-type]

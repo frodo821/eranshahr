@@ -1096,12 +1096,12 @@ def logit(x: float) -> float:
 
 
 def compare_runs(
-    runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path, name: str = "g6_dist_compare"
+    runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path, fig_name: str = "g6_dist_compare"
 ) -> dict[str, Any]:
     """The distance fixes (``docs/g6-expansion-diagnosis.md`` §12): each run's headline,
     war outcomes (land moved without fighting, land to the stronger) and the distance of
     the ceded units from the receiver's capital; ``compare.json`` and the figure
-    ``<name>.png`` (as ``g6_diag_ablations.png``)."""
+    ``<fig_name>.png`` (as ``g6_diag_ablations.png``)."""
     res: dict[str, Any] = {}
     for run in runs:
         ms = members(run, geo)
@@ -1211,7 +1211,7 @@ def compare_runs(
         "p10-p90 of all cessions; no-fight share: pooled)",
         fontsize=9,
     )
-    path = figs / f"{name}.png"
+    path = figs / f"{fig_name}.png"
     fig.savefig(path, dpi=140)
     plt.close(fig)
     out = {"runs": [str(r) for r in runs], "results": res, "figure": str(path)}
