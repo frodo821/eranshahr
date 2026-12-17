@@ -15,7 +15,9 @@ system runs first in the year), ``E_p`` the polity property ``external_strength`
 assumption for polities whose main body lies outside the study area: P6c's Rome and
 Rashidun), ``λ`` = ``lambda_logistics``. ``c_p(x)``: the cheapest route cost on the
 routing graph from the cities in the units ``p`` controls (its capital at cost 0, the
-others at ``garrison_cost``; without cities, the representative points of its units).
+others at ``garrison_cost``; without cities, the representative points of its units;
+with ``supply_integration``, the capital's unit at 0 and every other held unit at a cost
+that falls as the years held grow, G6).
 ``e_p(x)``: from the domain boundary where ``p``'s units (and its ``entries`` units,
 below) touch it — the external army comes from outside the area; without such a
 boundary, from the entry units' representative points. (The design writes one cost for
@@ -659,6 +661,37 @@ class BorderModelParams(BorderParams):
     """Stress a polity takes in the year it loses its capital to another polity (§13.21;
     needs ``capital`` and ``cohesion``; 0: none). No literature value for a pre-modern
     state: off."""
+    front_balance: bool = False
+    """The balance of the peace is the balance *at the front* (G6 fix 1(a),
+    ``docs/g6-expansion-diagnosis.md`` §11): the prior of the beliefs (``"information"``
+    hazard, §13.8), the truce's balance and the renewal's shift (§13.15) are the mean over
+    the war's contested units (both sides' front units, :meth:`BorderModel._pool`) of
+    side a's contest chance there, ``S_A(x_u)^g / (S_A(x_u)^g + S_B(x_u)^g)`` with the
+    sides' control potentials (each member's strength times its fitness times the
+    supply factor ``exp(-c/λ)`` from its supply sources: Boulding 1962's loss-of-strength
+    gradient; Bueno de Mesquita 1981; Lemke 1995), in [0.01, 0.99]. The expected share of
+    the front each side wins, not a contest of the whole armies wherever they stand. Off:
+    the whole strengths (the P6d.2 model)."""
+    onset_front_balance: bool = False
+    """The onset hazard's balance (its parity and shift terms, §13.16) is the balance at
+    the front too (needs ``onset``; as ``front_balance``). Off: the whole strengths (the
+    national capabilities of Bremer 1992's preponderance)."""
+    supply_integration: bool = False
+    """Supply bases grow with the years held (G6 fix 1(b), ``docs/g6-expansion-diagnosis.md``
+    §11): a polity's supply sources are its capital (the ``capital`` seat, else the unit of
+    its record's ``capital`` city) at cost 0 and every other unit it holds, at its graph
+    node, with the capacity ``κ = 1 - exp(-a/τ_I)`` after ``a`` years held without a break
+    (``τ_I``: ``integration_years``): a source of capacity ``κ`` is worth ``κ`` of the
+    strength, the route cost offset ``garrison_cost - λ ln κ``. Units held when the model
+    starts count as integrated (``κ`` = 1). A unit taken this year is no source (``κ`` =
+    0); the land of a long conquest is a base only after a generation (Roth 1999 and
+    Erdkamp 1998 on supply bases; Dyson 1971 on the first generation after a conquest).
+    Off: every held city is a source at once (``garrison_cost``; the P6d.2 model)."""
+    integration_years: Param = 25.0
+    """``τ_I`` (years): the e-folding time of a held unit's capacity as a supply base
+    (``supply_integration``). 【仮置】 one generation (Dyson 1971: native revolts came about
+    a generation after the conquest, when Roman rule began to bind; no direct measure of a
+    pre-modern supply base's build-up)."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -814,6 +847,16 @@ class BorderModelParams(BorderParams):
             ),
             (not self.bargaining, "needs bargaining", ("value_weights",)),
             (not self.capital, "needs capital", ("capitals", "capital_loss_stress")),
+            (
+                not info and not self.renewal,
+                'needs peace_hazard_form="information" or renewal (the balance it reads)',
+                ("front_balance",),
+            ),
+            (
+                not self.supply_integration,
+                "needs supply_integration",
+                ("integration_years",),
+            ),
         )
         out = []
         for idle, why, names in groups:
@@ -861,6 +904,34 @@ def supply_costs(
         d = scipy.sparse.csgraph.dijkstra(csg, directed=True, indices=group, min_only=True)
         out = np.minimum(out, np.asarray(d, dtype=np.float64) + float(value))
     return out
+
+
+def supply_costs_from(
+    graph: RoutingGraph, sources: Sequence[int], offsets: Sequence[float]
+) -> NDArray[np.float64]:
+    """As :func:`supply_costs`, in one Dijkstra from a virtual node joined to each source
+    by an arc of its offset (the least, for a source given twice; ``inf`` offsets are no
+    source): for many distinct offsets (``supply_integration``), where
+    :func:`supply_costs` runs one search per offset. The values agree with it up to the
+    rounding of the sums."""
+    csg = graph.to_csgraph()
+    n = csg.shape[0]
+    src = np.asarray(sources, dtype=np.intp)
+    off = np.asarray(offsets, dtype=np.float64)
+    keep = np.isfinite(off)
+    if not keep.any():
+        return np.full(graph.n_nodes, math.inf)
+    nodes, inv = np.unique(src[keep], return_inverse=True)
+    best = np.full(len(nodes), math.inf)
+    np.minimum.at(best, inv, off[keep])
+    # a shift of 1 keeps every arc of the virtual node positive (a zero-weight entry of a
+    # sparse graph may be read as no arc), taken off again below
+    indptr = np.concatenate([csg.indptr, [csg.indptr[-1] + len(nodes)]])
+    indices = np.concatenate([csg.indices, nodes]).astype(csg.indices.dtype, copy=False)
+    data = np.concatenate([csg.data, best + 1.0])
+    big = scipy.sparse.csr_matrix((data, indices, indptr), shape=(n + 1, n + 1))
+    d = scipy.sparse.csgraph.dijkstra(big, directed=True, indices=n)
+    return np.asarray(d[:n], dtype=np.float64) - 1.0
 
 
 @dataclass(frozen=True)
@@ -1128,6 +1199,10 @@ class BorderModel(HistoricalBorders):
         self._seat_point: dict[FeatureId, tuple[float, float]] = {}
         """A point inside each capital unit of ``_seat`` and ``_seat_was`` (by unit), to
         find it again when a change merges, splits or renames units."""
+        self._held_since: dict[FeatureId, tuple[FeatureId, float]] = {}
+        """Each held unit's controller and the year it took control (``-inf``: held when
+        the model started), ``supply_integration``."""
+        self._holdings_ready = False
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -1280,6 +1355,9 @@ class BorderModel(HistoricalBorders):
         key: tuple[Any, ...] = (id(ctx.graph), id(state), polity, kind)
         if self.params.capital:  # the capital may move without a new state
             key = (*key, self._seat.get(polity))
+        integrated = self.params.supply_integration and kind == "internal"
+        if integrated:  # the bases grow with the years, in the same state too
+            key = (*key, ctx.t)
         hit = self._costs.get(key)
         if hit is not None and hit[0] is ctx.graph and hit[1] is state:
             return hit[2]
@@ -1287,7 +1365,9 @@ class BorderModel(HistoricalBorders):
         held = [u for u in state.units.ids if state.controller[u] == polity]
         sources: list[int] = []
         offsets: list[float] = []
-        if kind == "internal":
+        if integrated:
+            out = self._integrated_cost(ctx, state, polity, held, places)
+        elif kind == "internal":
             capital = state.polities[polity].capital
             seat = self._seat.get(polity) if self.params.capital else None
             g = param(self.params.garrison_cost)
@@ -1306,11 +1386,68 @@ class BorderModel(HistoricalBorders):
             if not sources:
                 sources = [places.node[u] for u in entry]
             offsets = [0.0] * len(sources)
-        out = supply_costs(ctx.graph, sources, offsets)
+        if not integrated:
+            out = supply_costs(ctx.graph, sources, offsets)
         if len(self._costs) > 256:
             self._costs.clear()
         self._costs[key] = (ctx.graph, state, out)  # the references keep the ids unique
         return out
+
+    def _integrated_cost(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        polity: FeatureId,
+        held: Sequence[FeatureId],
+        places: _Places,
+    ) -> NDArray[np.float64]:
+        """The internal route costs with ``supply_integration``: from the capital's unit
+        at 0 and from every other held unit's node at ``garrison_cost - λ ln κ``, ``κ = 1 -
+        exp(-a/τ_I)`` after ``a`` years held (none at ``κ`` = 0); without any source (a
+        polity of new land only and no capital), from all its held units at 0 (the rule
+        without cities)."""
+        p = self.params
+        t = ctx.t
+        lam, tau = param(p.lambda_logistics), param(p.integration_years)
+        g = param(p.garrison_cost)
+        seat = self._seat.get(polity) if p.capital else None
+        capital = state.polities[polity].capital
+        sources: list[int] = []
+        offsets: list[float] = []
+        for u in held:
+            if u == seat or (
+                capital is not None and any(c == capital for c, _ in places.cities[u])
+            ):
+                sources.append(places.node[u])
+                offsets.append(0.0)
+                continue
+            rec = self._held_since.get(u)
+            age = t - rec[1] if rec is not None and rec[0] == polity else 0.0
+            kappa = 1.0 if math.isinf(age) else -math.expm1(-age / tau)
+            if not kappa > 0:
+                continue
+            sources.append(places.node[u])
+            offsets.append(g - lam * math.log(kappa))
+        if not sources:
+            sources = [places.node[u] for u in held]
+            offsets = [0.0] * len(sources)
+        if not sources:
+            return np.full(ctx.graph.n_nodes, math.inf)
+        return supply_costs_from(ctx.graph, sources, offsets)
+
+    def _update_holdings(self, state: PolityState, t: float) -> None:
+        """The year each unit's controller took it (``supply_integration``): units held
+        when the model starts count as held since ever."""
+        since = -math.inf if not self._holdings_ready else t
+        for u in state.units.ids:
+            c = state.controller[u]
+            if c == UNOWNED:
+                self._held_since.pop(u, None)
+                continue
+            old = self._held_since.get(u)
+            if old is None or old[0] != c:
+                self._held_since[u] = (c, since)
+        self._holdings_ready = True
 
     def _strengths(self, ctx: SystemContext) -> Mapping[FeatureId, float]:
         out: dict[FeatureId, float] = {}
@@ -1382,6 +1519,8 @@ class BorderModel(HistoricalBorders):
         work = state
         out: list[BorderChange] = []
         self._repoint_seats(state)
+        if self.params.supply_integration:
+            self._update_holdings(state, t)
         self._step_treaties = []
         self._crisis_now = t
         found = self._found(ctx, work)
@@ -2120,7 +2259,7 @@ class BorderModel(HistoricalBorders):
         bias, sd = param(p.belief_bias), param(p.belief_noise)
         for w in wars:
             a, b = w.sides
-            pi0 = self._balance(ctx, state, a, b, strength)
+            pi0 = self._balance(ctx, state, a, b, strength, front=p.front_balance)
             lo = math.log(pi0 / (1.0 - pi0))
             ra = float(ctx.substream("belief", w.name, str(a)).normal())
             rb = float(ctx.substream("belief", w.name, str(b)).normal())
@@ -2141,11 +2280,17 @@ class BorderModel(HistoricalBorders):
         a: FeatureId,
         b: FeatureId,
         strength: Mapping[FeatureId, float],
+        front: bool = False,
     ) -> float:
         """Side ``a``'s chance in a contest of the two sides' whole strengths fielded
         (with their clients and external strength, times their fitness), in [0.01,
-        0.99]; 0.5 if neither has any."""
+        0.99]; 0.5 if neither has any. ``front``: at the front instead
+        (:meth:`_front_balance`)."""
         t = ctx.t
+        if front:
+            pi_front = self._front_balance(ctx, state, a, b, strength)
+            if pi_front is not None:
+                return pi_front
 
         def total(side: FeatureId) -> float:
             out = 0.0
@@ -2159,6 +2304,40 @@ class BorderModel(HistoricalBorders):
             return 0.5
         pi = capture_probability(ta, tb, gamma=param(self.params.gamma))
         return min(0.99, max(0.01, pi))
+
+    def _front_balance(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        a: FeatureId,
+        b: FeatureId,
+        strength: Mapping[FeatureId, float],
+    ) -> float | None:
+        """Side ``a``'s expected share of the front (``front_balance``): the mean over the
+        contested units (both sides' front units against each other) of ``a``'s contest
+        chance with the two sides' control potentials there, in [0.01, 0.99]; 0.5 if
+        neither side has strength there; ``None`` without a front (the two do not touch:
+        the whole strengths)."""
+        t = ctx.t
+        ma, mb = self._members(state, a, t), self._members(state, b, t)
+        sa, sb = set(ma), set(mb)
+        units = set(self._pool(state, sa, sb, self._entries(b)))
+        units |= set(self._pool(state, sb, sa, self._entries(a)))
+        if not units:
+            return None
+        places = self._places(ctx, state)
+        nodes = np.array([places.node[u] for u in sorted(units, key=str)], dtype=np.intp)
+        pa = self._potential(ctx, state, ma, nodes, strength)[0]
+        pb = self._potential(ctx, state, mb, nodes, strength)[0]
+        gamma = param(self.params.gamma)
+        chances = [
+            capture_probability(float(x), float(y), gamma=gamma)
+            for x, y in zip(pa, pb, strict=True)
+            if x + y > 0
+        ]
+        if not chances:
+            return 0.5
+        return min(0.99, max(0.01, sum(chances) / len(chances)))
 
     # -- truce and renewal (§13.15) -----------------------------------------------------
 
@@ -2181,7 +2360,7 @@ class BorderModel(HistoricalBorders):
         if s is None:
             s = self._war_score(ctx, state, w)[0]
         s = max(-1.0, min(1.0, s))
-        pi = self._balance(ctx, state, a, b, self._strengths(ctx))
+        pi = self._balance(ctx, state, a, b, self._strengths(ctx), front=self.params.front_balance)
         unsettled = min(1.0, 1.0 - abs(s) + abs(0.5 * (1.0 + s) - pi))
         root = w.name.split(" renewal ", 1)[0]
         self._truces[frozenset(w.sides)] = _Truce(w, root, ctx.t, pi, s, unsettled, event)
@@ -2209,7 +2388,7 @@ class BorderModel(HistoricalBorders):
                 continue
             if t <= tr.t + 1e-9:
                 continue
-            pi = self._balance(ctx, state, a, b, strength)
+            pi = self._balance(ctx, state, a, b, strength, front=p.front_balance)
             shift = math.log(pi / (1.0 - pi)) - math.log(tr.balance / (1.0 - tr.balance))
             # the side the shift favours wants to revise (with no shift: the side the
             # terms disfavoured); its exhaustion and a crisis raise its cost of renewal
@@ -2469,7 +2648,7 @@ class BorderModel(HistoricalBorders):
         started = False
         for key in sorted(lengths, key=self._pair_key):
             a, b = sorted(key, key=str)
-            pi = self._balance(ctx, state, a, b, strength)
+            pi = self._balance(ctx, state, a, b, strength, front=p.onset_front_balance)
             lo = math.log(pi / (1.0 - pi))
             mean = self._onset_mean.get(key, lo)
             self._onset_mean[key] = mean + (lo - mean) * keep

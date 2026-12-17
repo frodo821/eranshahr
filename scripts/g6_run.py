@@ -7,9 +7,11 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
     uv run python scripts/g6_run.py [--n 16] [--workers 5] [--out data/cache/runs/g6-r4] [--fig g6r4]
     uv run python scripts/g6_run.py --timing        # one member each, historical and model
     uv run python scripts/g6_run.py --analyse-only
+    uv run python scripts/g6_run.py --variant a --out data/cache/runs/g6-dist-a --fig g6da
 
-1. **Timing** (``--timing``): in one process, seed 0 of ``WorldHistorical`` (G5) and of
-   ``WorldModelled`` (G6), 0 -> 200, back to back (the budget: the historical mode +25 %).
+1. **Timing** (``--timing``): in one process, seed 0 of ``WorldHistorical`` (G5), of
+   ``WorldModelled`` without the distance fixes (``g6-r4``'s model) and with them (G6),
+   0 -> 200, back to back, twice (the budget: the historical mode +25 %).
 2. **Ensemble** of ``--n`` members of ``WorldModelled``.
 3. **Analysis**: polities (counts, lifetimes, sizes, rebels), wars (frequency per pair and
    per polity, war and peace lengths, termination, onset terms), territory turnover,
@@ -63,7 +65,12 @@ from eranshahr.viz import equal_earth  # noqa: E402
 from p6d_onset import driver, wars  # noqa: E402
 from scenarios.world import WorldMembers, world_inputs  # noqa: E402
 from scenarios.world_borders import WorldHistorical, _land, world_history  # noqa: E402
-from scenarios.world_model import BRANCH, WORLD_ONSET_PARAMS, WorldModelled  # noqa: E402
+from scenarios.world_model import (  # noqa: E402
+    BRANCH,
+    WORLD_ONSET_PARAMS,
+    WorldModelled,
+    world_model_params,
+)
 
 T0, T1 = 0.0, 200.0
 YEARS = np.arange(T0, T1 + 1.0)
@@ -83,6 +90,34 @@ END_COLOURS = {
 P = BorderModelParams(**WORLD_ONSET_PARAMS)
 CAP_YEARS = float(P.onset_max_years)  # type: ignore[arg-type]
 FIG = "g6"
+
+
+class WorldModelledFront(WorldModelled):
+    """G6 fix 1(a) alone: the peace's balance at the front (``runs/g6-dist-a``)."""
+
+    model_params = world_model_params(supply_integration=False)
+
+
+class WorldModelledSupply(WorldModelled):
+    """G6 fix 1(b) alone: supply bases that grow with the years held (``runs/g6-dist-b``)."""
+
+    model_params = world_model_params(front_balance=False)
+
+
+class WorldModelledNoDistance(WorldModelled):
+    """Neither distance fix: the model of ``runs/g6-r4``."""
+
+    model_params = world_model_params(False, False)
+
+
+VARIANTS: dict[str, type[WorldModelled]] = {
+    "ab": WorldModelled,
+    "a": WorldModelledFront,
+    "b": WorldModelledSupply,
+    "none": WorldModelledNoDistance,
+}
+"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11);
+``ab`` is :class:`WorldModelled`'s default."""
 
 
 def say_factory(t0: float) -> Callable[[str], None]:
@@ -1281,7 +1316,7 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
     inputs = world_inputs()
     world_history(inputs)
     out: dict[str, Any] = {"inputs_and_units_s": time.perf_counter() - t}
-    for cls in (WorldHistorical, WorldModelled, WorldHistorical, WorldModelled):
+    for cls in (WorldHistorical, WorldModelledNoDistance, WorldModelled) * 2:
         sim = simulate(inputs, cls, seed=0)
         t = time.perf_counter()
         sim.run()
@@ -1295,6 +1330,8 @@ def timing(say: Callable[[str], None]) -> dict[str, Any]:
     mo = min(r["wall_s"] for r in out["WorldModelled"])
     out["ratio_run"] = mo / h
     out["ratio_member"] = (mo + out["inputs_and_units_s"]) / (h + out["inputs_and_units_s"])
+    nd = min(r["wall_s"] for r in out["WorldModelledNoDistance"])
+    out["ratio_run_no_distance"] = nd / h
     return out
 
 
@@ -1306,6 +1343,8 @@ def main() -> int:
     ap.add_argument("--analyse-only", action="store_true")
     ap.add_argument("--timing", action="store_true", help="only the timing of one member each")
     ap.add_argument("--fig", default=FIG, help="prefix of the figures (keeps an earlier run's)")
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab",
+                    help="the distance fixes: ab (default), a, b, none (the g6-r4 model)")  # fmt: skip
     args = ap.parse_args()
     globals()["FIG"] = args.fig
     paths = DataPaths.default()
@@ -1321,7 +1360,9 @@ def main() -> int:
         summary_path.write_text(json.dumps(summary, indent=1, default=str))
         return 0
     if not args.analyse_only:
-        factory = WorldMembers(WorldModelled, snapshot_times=SNAP, snapshot_variables=SNAP_VARS)
+        factory = WorldMembers(
+            VARIANTS[args.variant], snapshot_times=SNAP, snapshot_variables=SNAP_VARS
+        )
         secs: dict[int, float] = {}
 
         def progress(seed: int, s: float) -> None:
@@ -1332,7 +1373,7 @@ def main() -> int:
         run_ensemble(
             factory, range(args.n), out / "members", workers=args.workers, progress=progress
         )
-        summary["ensemble"] = {"members": args.n, "workers": args.workers,
+        summary["ensemble"] = {"members": args.n, "workers": args.workers, "variant": args.variant,
                                "wall_seconds": time.perf_counter() - t, "member_seconds": secs}  # fmt: skip
         summary_path.write_text(json.dumps(summary, indent=1, default=str))
     summary = analyse(out, figs, say, summary)

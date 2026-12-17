@@ -46,7 +46,12 @@ from eranshahr.systems import (
     TradeParams,
     TradeSystem,
 )
-from eranshahr.systems.border_model import capture_probability, client_index, supply_costs
+from eranshahr.systems.border_model import (
+    capture_probability,
+    client_index,
+    supply_costs,
+    supply_costs_from,
+)
 
 
 def NoArmies(**kw: Any) -> BorderModelParams:  # noqa: N802
@@ -2118,3 +2123,109 @@ def test_the_model_runs_on_node_set_units_with_whole_unit_transfers() -> None:
     first = hot[0]
     col = np.abs(MESH.nodes[:, 0] - H)
     assert first[col < 6_000.0].mean() > first[col > 40_000.0].mean()
+
+
+# -- G6 fix 1: distance (docs/g6-expansion-diagnosis.md §11) ------------------------
+
+
+def test_one_search_from_a_virtual_source_matches_the_offset_groups() -> None:
+    graph = RoutingGraph.from_mesh(MeshField(MESH, np.ones(MESH.n_nodes)))
+    a, b, c = (
+        int(n) for n in graph.nearest_nodes([(5_000.0, H), (60_000.0, 20_000.0), (95_000.0, H)])
+    )
+    offs = [0.0, 30_000.0, 7_500.0]
+    want = supply_costs(graph, [a, b, c], offs)
+    got = supply_costs_from(graph, [a, b, c, b], [*offs, 90_000.0])  # a dearer duplicate
+    assert np.allclose(got, want, rtol=1e-12, atol=1e-6)
+    only_a = supply_costs_from(graph, [a, c], [0.0, math.inf])  # an inf offset: no source
+    assert np.allclose(only_a, supply_costs(graph, [a]), atol=1e-6)
+    assert np.all(np.isinf(supply_costs_from(graph, [a], [math.inf])))
+
+
+class _Costs(BorderModel):
+    """Records each year the internal route cost of W at the east units' nodes."""
+
+    seen: dict[float, float]
+
+    def model_changes(self, ctx: Any, state: PolityState) -> list[BorderChange]:
+        out = super().model_changes(ctx, state)
+        places = self._places(ctx, state)
+        if state.controller[NE] == W:
+            self.seen[ctx.t] = float(self._cost(ctx, state, W, "internal")[places.node[NE]])
+        return out
+
+
+def test_a_conquered_unit_becomes_a_supply_base_with_the_years_held() -> None:
+    src = Source(SourceKind.HISTORICAL, "chronicle")
+    cede = BorderChange(2.0, (Transfer((NE,), W, "cession"),), src, "treaty", name="ne")
+
+    def costs(**kw: Any) -> dict[float, float]:
+        p = NoArmies(start=0.0, capital=True, cohesion=False, **kw)
+        m = _Costs(p, [cede], until=3.0)
+        m.seen = {}
+        go([m], state(), years=30.0)
+        return m.seen
+
+    old = costs()
+    assert set(old.values()) == {0.0}  # the rule without integration: a source at once
+    new = costs(supply_integration=True, integration_years=5.0)
+    years = sorted(new)
+    assert years[0] == 2.0
+    assert new[2.0] > 50_000.0  # taken this year: no base yet
+    ages = [new[t] for t in years[1:]]
+    assert all(x >= y for x, y in itertools.pairwise(ages))  # the base grows
+    lam = 500_000.0
+    # a = 1 year: the offset -λ ln(1 - e^{-1/5}) (W's old units are nearer than that)
+    assert new[3.0] == pytest.approx(min(new[2.0], -lam * math.log(-math.expm1(-0.2))), rel=1e-9)
+    # a = 20 years: the offset (1.8 km) is below the route from W's old units: a base
+    assert new[22.0] == pytest.approx(-lam * math.log(-math.expm1(-4.0)), rel=1e-9)
+
+
+class _Balances(BorderModel):
+    """Records both balances of each war's first year (the prior's)."""
+
+    seen: list[tuple[float, float]]
+
+    def _init_beliefs(self, ctx: Any, state: PolityState) -> None:
+        for w in self._active_wars(ctx.t):
+            if w.name not in self._beliefs and set(w.sides) <= set(state.active):
+                s = self._strengths(ctx)
+                a, b = w.sides
+                self.seen.append(
+                    (
+                        self._balance(ctx, state, a, b, s),
+                        self._balance(ctx, state, a, b, s, front=True),
+                    )
+                )
+        super()._init_beliefs(ctx, state)
+
+
+def test_the_front_balance_counts_the_loss_of_strength_over_distance() -> None:
+    war = War("w-e", 1.0, 4.0, (W, E))
+    for lam, far in ((5_000.0, True), (5e9, False)):
+        p = informed(wars=(war,), lambda_logistics=lam, front_balance=True)
+        m = _Balances(p)
+        m.seen = []
+        st = state()
+        recs = {**st.polities, E: PolityRecord(E, {**PROPS, "military_quality": 10.0})}
+        st = PolityState(st.units, st.owner, st.controller, recs)
+        go([m, PolitySystem()], st, years=3.0)
+        whole, front = m.seen[0]
+        assert whole == pytest.approx(1.0 / 11.0)  # E has ten times the soldiers
+        if far:  # each side's strength fades within a few km: each holds its own units
+            assert front == pytest.approx(0.5, abs=0.02)
+        else:  # no loss over distance: the front is the whole contest
+            assert front == pytest.approx(whole, rel=1e-6)
+
+
+def test_the_distance_settings_need_what_reads_them() -> None:
+    with pytest.raises(ValueError, match="integration_years"):
+        BorderModelParams(integration_years=10.0)
+    BorderModelParams(supply_integration=True, integration_years=10.0)
+    with pytest.raises(ValueError, match="front_balance"):
+        BorderModelParams(front_balance=True, renewal=False)  # product hazard, no truce
+    BorderModelParams(front_balance=True)  # the truce's balance
+    BorderModelParams(front_balance=True, renewal=False, peace_hazard_form="information")
+    with pytest.raises(ValueError, match="onset_front_balance"):
+        BorderModelParams(onset_front_balance=True)
+    BorderModelParams(onset=True, onset_front_balance=True)

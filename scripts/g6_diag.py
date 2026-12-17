@@ -4,6 +4,7 @@ limit, territorial expansion in the global model mode. Reads stored runs only (`
 and the ``g6-diag-*`` ensembles of ``scripts/g6_diag_run.py``); changes nothing.
 
     uv run python scripts/g6_diag.py [--run data/cache/runs/g6-r3]
+    uv run python scripts/g6_diag.py --compare data/cache/runs/g6-r4 data/cache/runs/g6-dist-a ...
 
 Writes ``data/cache/runs/g6-diag-analysis/diag.json`` and the figures
 ``data/cache/figures/g6_diag_*.png``.
@@ -970,6 +971,13 @@ def headline(ms: Sequence[Member], geo: Geo) -> dict[str, Any]:
                 / geo.land[own1].sum()
             )
         )
+        own100 = m.owner[100 - T0] != m.code(NONE)
+        out["turnover_100_200"].append(
+            float(
+                geo.land[own100 & (e != m.owner[100 - T0]) & (e != m.code(NONE))].sum()
+                / geo.land[own100].sum()
+            )
+        )
         ws = wars_of(m)
         out["interstate_wars"].append(sum(w.kind != "civil" for w in ws))
         out["civil_wars"].append(sum(w.kind == "civil" for w in ws))
@@ -1079,6 +1087,134 @@ def fig_ablations(abl: dict[str, Any], figs: Path) -> str:
     return str(path)
 
 
+def logit(x: float) -> float:
+    x = min(max(x, 1e-9), 1 - 1e-9)
+    return math.log(x / (1 - x))
+
+
+def compare_runs(runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path) -> dict[str, Any]:
+    """The distance fixes (``docs/g6-expansion-diagnosis.md`` §12): each run's headline,
+    war outcomes (land moved without fighting, land to the stronger) and the distance of
+    the ceded units from the receiver's capital; ``compare.json`` and the figure
+    ``g6_dist_compare.png`` (as ``g6_diag_ablations.png``)."""
+    res: dict[str, Any] = {}
+    for run in runs:
+        ms = members(run, geo)
+        if not ms:
+            continue
+        wo = a_war_outcomes(ms, geo)
+        reach = a_reach(ms, geo)
+        # the beliefs' prior: in a war's first recorded year without a signal both
+        # expectations are the priors, biased +-b with independent noise: the mean of
+        # their log-odds estimates the balance pi_0 (a proxy; wars with a battle or
+        # siege in their first year are left out)
+        priors = []
+        pairs = []  # (prior proxy, whole balance at the onset), both of side a
+        for m in ms:
+            whole: dict[str, float] = {}
+            for e in m.events:
+                if e["kind"] == "war" and "(onset" in e["summary"]:
+                    name, rest = e["summary"].split(": ", 1)
+                    a = rest.split(" against ", 1)[0]
+                    for c in e["causes"]:
+                        if c["name"] == "balance" and c["value"] is not None:
+                            who = str(c.get("detail", "")).split("'s contest", 1)[0]
+                            whole[name] = c["value"] if who == a else 1.0 - c["value"]
+            wb = table(run / "members" / "members" / f"seed-{m.seed}", "war_beliefs")
+            seen: set[str] = set()
+            for i in range(len(wb.get("t", []))):
+                w = wb["war"][i]
+                if w in seen or w.startswith("civil"):
+                    continue
+                seen.add(w)
+                if wb["won_a"][i] + wb["won_b"][i] > 0:
+                    continue
+                ea = min(max(wb["expect_a"][i], 1e-9), 1 - 1e-9)
+                eb = min(max(wb["expect_b"][i], 1e-9), 1 - 1e-9)
+                lo = 0.5 * (math.log(ea / (1 - ea)) + math.log(eb / (1 - eb)))
+                priors.append(1.0 / (1.0 + math.exp(-lo)))
+                if w in whole:
+                    pairs.append((priors[-1], whole[w]))
+        stronger = [max(x, 1 - x) for x in priors]
+        res[run.name] = {
+            "headline": headline(ms, geo),
+            "war_outcomes": {
+                k: v for k, v in wo.items() if not k.startswith("_") and k != "by_strength_ratio"
+            },
+            "reach": reach,
+            "prior_proxy": {
+                "wars": len(priors),
+                "stronger_side_quantiles": q(stronger),
+                "over_0.95_share": float(np.mean(np.array(stronger) > 0.95))
+                if priors
+                else math.nan,
+                "onset_wars_with_whole_balance": len(pairs),
+                "abs_logodds_prior_minus_whole_quantiles": q(
+                    [abs(logit(x) - logit(y)) for x, y in pairs]
+                ),
+                "logodds_corr_prior_whole": float(
+                    np.corrcoef([logit(x) for x, _ in pairs], [logit(y) for _, y in pairs])[0, 1]
+                )
+                if len(pairs) > 2
+                else math.nan,
+                "whole_over_0.95_share": float(np.mean([max(y, 1 - y) > 0.95 for _, y in pairs]))
+                if pairs
+                else math.nan,
+            },
+            "traces": a_traces(ms, geo),
+        }
+        h = res[run.name]["headline"]
+        h["nofight_share_of_land_moving_wars"] = {
+            "median": wo["wars_moving_land_without_battle_or_occupation_share"],
+            "min_max": [math.nan, math.nan],
+        }
+        h["ceded_distance_km_median"] = {
+            "median": reach["ceded_distance_km_quantiles"][2],
+            "min_max": [
+                reach["ceded_distance_km_quantiles"][0],
+                reach["ceded_distance_km_quantiles"][4],
+            ],
+        }
+        print(f"compare {run.name}: {len(ms)} members", flush=True)
+    keys = [
+        "xiongnu_land_to_han",
+        "parthia_land_to_satavahana",
+        "satavahana_dynasty_Mkm2_200",
+        "han_dynasty_Mkm2_200",
+        "polities_200",
+        "flicker_share",
+        "turnover_1_101",
+        "nofight_share_of_land_moving_wars",
+        "ceded_distance_km_median",
+    ]
+    names = list(res)
+    fig, axs = plt.subplots(1, len(keys), figsize=(20, 3.8), layout="constrained")
+    for ax, k in zip(axs, keys, strict=True):
+        meds = np.array([res[r]["headline"][k]["median"] for r in names])
+        bot = np.array([res[r]["headline"][k]["min_max"][0] for r in names])
+        top = np.array([res[r]["headline"][k]["min_max"][1] for r in names])
+        x = np.arange(len(names))
+        ax.bar(x, meds, color="#9ecae1")
+        ok = np.isfinite(bot) & np.isfinite(top)
+        if ok.any():
+            ax.errorbar(x[ok], meds[ok], yerr=[meds[ok] - bot[ok], top[ok] - meds[ok]],
+                        fmt="none", color="black", lw=0.8)  # fmt: skip
+        ax.set_xticks(x, names, rotation=60, fontsize=7)
+        ax.set_title(k, fontsize=8)
+    fig.suptitle(
+        "G6 distance fixes (16 members; bars: median, lines: min-max; the ceded distance: "
+        "p10-p90 of all cessions; no-fight share: pooled)",
+        fontsize=9,
+    )
+    path = figs / "g6_dist_compare.png"
+    fig.savefig(path, dpi=140)
+    plt.close(fig)
+    out = {"runs": [str(r) for r in runs], "results": res, "figure": str(path)}
+    (out_dir / "compare.json").write_text(json.dumps(strip(out), indent=1, default=str))
+    print(f"wrote {out_dir / 'compare.json'} and {path}", flush=True)
+    return out
+
+
 # ----------------------------------------------------------------------------- main
 
 
@@ -1092,11 +1228,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     paths = DataPaths.default()
     ap.add_argument("--run", type=Path, default=paths.cache_dir("runs", "g6-r3"))
+    ap.add_argument("--compare", type=Path, nargs="+", default=None,
+                    help="only compare these runs (the distance fixes, §12): "
+                    "e.g. runs/g6-r4 runs/g6-dist-a runs/g6-dist-b runs/g6-dist-ab")  # fmt: skip
     args = ap.parse_args()
     out_dir = paths.cache_dir("runs", "g6-diag-analysis")
     out_dir.mkdir(parents=True, exist_ok=True)
     figs = paths.cache_dir("figures")
     geo = load_geo(out_dir / "geo.npz")
+    if args.compare:
+        dist_dir = paths.cache_dir("runs", "g6-dist-analysis")
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        compare_runs(args.compare, geo, dist_dir, figs)
+        return 0
     ms = members(args.run, geo)
     print(f"{len(ms)} members of {args.run.name}", flush=True)
     res: dict[str, Any] = {"run": str(args.run), "members": len(ms)}
