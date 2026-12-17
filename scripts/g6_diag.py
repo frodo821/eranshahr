@@ -1179,14 +1179,12 @@ def compare_runs(
     """The distance fixes (``docs/g6-expansion-diagnosis.md`` §12) and herder mobilisation
     (§15): each run's headline, war outcomes (land moved without fighting, land to the
     stronger), the distance of the ceded units from the receiver's capital, the herders
-    (:func:`a_herders`, the herder polities taken from the first run with the
-    ``herder_soldiers`` column) and the members' wall times; ``compare.json`` in
+    (:func:`a_herders`, the herder polities of any run with the ``herder_soldiers``
+    column) and the members' wall times; ``compare.json`` in
     ``out_dir`` and the figure ``<fig>.png`` (as ``g6_diag_ablations.png``)."""
     res: dict[str, Any] = {}
     loaded = [(run, members(run, geo)) for run in runs]
-    herders: list[str] = []
-    for _, ms in loaded:
-        herders = herders or herder_polities(ms)
+    herders = sorted({p for _, ms in loaded for p in herder_polities(ms)})
     for run, ms in loaded:
         if not ms:
             continue
