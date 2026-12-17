@@ -56,11 +56,39 @@ of that stretch's own cell (the average of both cells on a grid line), where, wi
   ``v``; the opposite direction may still be possible: one-way legs),
 - else ``ok`` with its time in seconds.
 
-These two are checked at the integration points and at both ends of every crossed
-stretch (each with its own cell's flow). Inside a cell the flow is linear in the cell
-coordinates, so on a plane ``|Q_perp|`` is largest at a stretch end and the
-cross-current check does not depend on ``step``; the headway check and the sphere
-(where the track direction turns) are checked at those points only.
+Both are decided for the **whole** of every crossed stretch, not at sample points
+(:func:`_check_stretches`; ``step`` plays no part):
+
+- *On a plane* the in-cell flow ``Q(f)`` is affine along a stretch (the east component
+  is affine in the cell's ``s``, the north one in ``t``, and both are affine in ``f``)
+  and ``e`` is constant, so ``Q_par`` and ``Q_perp`` are affine in ``f``. ``|Q_perp|`` is
+  convex, so its maximum is at a stretch end; and ``v_g = Q_par + sqrt(v^2 - Q_perp^2)``
+  is concave (``q -> sqrt(v^2 - q^2)`` is concave, composed with an affine map, plus an
+  affine term), so its minimum is at a stretch end too. The two ends decide exactly.
+- *On a sphere* the track turns and ``s``, ``t`` are not affine in the arc ``theta``.
+  With ``phi_max`` the largest ``|latitude|`` of the stretch's cell(s), ``T = tan
+  phi_max``, ``C = cos phi_max`` and the stretch's arc ``dth`` (radians), the great
+  circle has ``|lat''| <= T``, ``|lon''| <= T / C`` and heading rate ``|alpha'| <= T``
+  (Clairaut: ``cos(lat) sin(alpha)`` is constant). So, against ``Q_lin`` (``Q``
+  interpolated linearly in ``theta`` between the stretch ends: ``Q`` at ``s_lin``,
+  ``t_lin``) and the heading ``e_m`` at the stretch midpoint,
+  ``|Q - Q_lin| <= eps_Q = |(du ds_max, dv dt_max)|`` with ``ds_max = dth^2/8 T/C /
+  dlon``, ``dt_max = dth^2/8 T / dlat`` (``du``, ``dv``: the cell's change of ``u``
+  across ``s``, of ``v`` across ``t``) and ``|e - e_m| <= T dth / 2``. Hence
+  ``|Q_par - p~| , |Q_perp - q~| <= eps = eps_Q + max|Q_lin| T dth / 2`` with the affine
+  ``p~ = Q_lin . e_m``, ``q~ = Q_lin x e_m``. Then ``max |Q_perp| <= max_ends |q~| +
+  eps`` and ``min v_g >= min_ends (p~ - eps + sqrt(v^2 - (|q~| + eps)^2))`` (the bound is
+  concave in ``theta``, so its minimum is at an end). A stretch passes when these bounds
+  pass; it fails when the true flow fails at one of the points evaluated (its ends and
+  midpoint); otherwise it is halved and both halves are checked again (``eps`` shrinks
+  with the stretch). After ``MAX_HALVINGS`` halvings a stretch still undecided (its
+  margin is then below about 1e-12 of the speeds) counts as failing. On a plane
+  ``eps = 0`` and nothing is ever halved.
+
+The bounds hold in exact arithmetic; floating-point rounding of the evaluated values
+(relative ~1e-16) is not bounded separately. A leg is ``cross_current`` if any stretch
+fails the cross-current test, else ``adverse`` if any fails the headway test; ``where``
+is the first failing point found along the leg.
 
 Times are seconds of sailing, a unit of their own: they are not the flat-walking
 equivalent distances of the existing route costs and are never added to them.
@@ -577,33 +605,26 @@ def voyage(
             fb = lc.f0[idx] + (lc.f1[idx] - lc.f0[idx]) * (k + 1) / n[idx]
             fm = 0.5 * (fa + fb)
             ds = (fb - fa) * leg.length
-            # the checks also use both ends of every stretch (with its own cell)
-            m = lc.cells.shape[0]
-            pts = np.concatenate([fm, lc.f0, lc.f1])
-            pidx = np.concatenate([idx, np.arange(m), np.arange(m)])
-            _x, _y, ex, ey = leg.at(pts)
             if flow is None or still_water:
-                u = np.zeros(pts.size)
-                v = np.zeros(pts.size)
+                vg = np.full(fm.size, speed)
             else:
-                fx, fy = leg.index(pts)
-                u, v = _cell_velocity(flow, lc.cells[pidx], fx, fy)
-                on = lc.on_line[pidx]
-                if on.any():
-                    us, vs = _cell_velocity(flow, lc.side[pidx][on], fx[on], fy[on])
-                    u[on] = 0.5 * (u[on] + us)
-                    v[on] = 0.5 * (v[on] + vs)
-            q_par = u * ex + v * ey
-            q_perp2 = np.maximum(u * u + v * v - q_par * q_par, 0.0)
-            cross = q_perp2 > speed * speed
-            if cross.any():
-                leg_status, bad_f = LegStatus.CROSS_CURRENT, float(pts[np.argmax(cross)])
-            else:
-                vg = q_par + np.sqrt(speed * speed - q_perp2)
-                if (vg <= 0).any():
-                    leg_status, bad_f = LegStatus.ADVERSE, float(pts[np.argmax(vg <= 0)])
-                else:
-                    leg_t = float((ds / vg[: fm.size]).sum())
+                leg_status, bad_f = _check_stretches(flow, leg, lc, speed)
+                u, v, ex, ey = _sample(flow, leg, lc, idx, fm)
+                q_par = u * ex + v * ey
+                q_perp2 = np.maximum(u * u + v * v - q_par * q_par, 0.0)
+                vg = q_par + np.sqrt(np.maximum(speed * speed - q_perp2, 0.0))
+                if leg_status is LegStatus.OK and (
+                    (q_perp2 > speed * speed).any() or (vg <= 0).any()
+                ):  # only reachable through rounding: the stretch check is exact
+                    bad = (q_perp2 > speed * speed) | (vg <= 0)
+                    leg_status = (
+                        LegStatus.CROSS_CURRENT
+                        if (q_perp2 > speed * speed).any()
+                        else LegStatus.ADVERSE
+                    )
+                    bad_f = float(fm[np.argmax(bad)])
+            if leg_status is LegStatus.OK:
+                leg_t = float((ds / vg).sum())
         legs.append((leg_status, leg_t, leg.length))
         total_d += leg.length
         if leg_status is LegStatus.OK:
@@ -634,6 +655,134 @@ def _cell_velocity(
     u = flow.ux[rr, cc] * (1 - s) + flow.ux[rr, cc + 1] * s
     v = flow.vy[rr, cc] * (1 - t) + flow.vy[rr + 1, cc] * t
     return u, v
+
+
+def _sample(
+    flow: FaceFlow, leg: _Leg, lc: LegCells, sidx: NDArray[np.int64], f: FloatArray
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """``(u, v, e_east, e_north)`` at fractions ``f`` of the leg, each with the flow of
+    its stretch ``sidx`` (the mean of both cells on a grid line)."""
+    _x, _y, ex, ey = leg.at(f)
+    fx, fy = leg.index(f)
+    u, v = _cell_velocity(flow, lc.cells[sidx], fx, fy)
+    on = lc.on_line[sidx]
+    if on.any():
+        us, vs = _cell_velocity(flow, lc.side[sidx][on], fx[on], fy[on])
+        u[on] = 0.5 * (u[on] + us)
+        v[on] = 0.5 * (v[on] + vs)
+    return u, v, ex, ey
+
+
+MAX_HALVINGS = 40
+"""Halvings of a stretch whose bounds do not decide it before it counts as failing."""
+
+
+def _slopes(flow: FaceFlow, cells: NDArray[np.int64]) -> tuple[FloatArray, FloatArray]:
+    """``|du|`` across ``s`` and ``|dv|`` across ``t`` of the given cells' flow."""
+    rr, cc = cells[:, 0], cells[:, 1]
+    du = np.abs(flow.ux[rr, cc + 1] - flow.ux[rr, cc])
+    dv = np.abs(flow.vy[rr + 1, cc] - flow.vy[rr, cc])
+    return du, dv
+
+
+def _stretch_eps(
+    flow: FaceFlow,
+    leg: _Leg,
+    lc: LegCells,
+    sidx: NDArray[np.int64],
+    fa: FloatArray,
+    fb: FloatArray,
+    qmax: FloatArray,
+) -> FloatArray:
+    """The bound ``eps`` of the module docstring for stretches ``[fa, fb]`` of stretch
+    ``sidx`` (0 on a plane); ``qmax`` is ``max |Q|`` at their ends."""
+    g = flow.geometry
+    if not isinstance(g, SphericalGeometry):
+        return np.zeros(fa.size)
+    cells = lc.cells[sidx]
+    du, dv = _slopes(flow, cells)
+    rlo = rhi = cells[:, 0]
+    on = lc.on_line[sidx]
+    if on.any():
+        side = lc.side[sidx]
+        dus, dvs = _slopes(flow, side[on])
+        du = du.copy()
+        dv = dv.copy()
+        du[on] = 0.5 * (du[on] + dus)
+        dv[on] = 0.5 * (dv[on] + dvs)
+        rlo = np.where(on, np.minimum(cells[:, 0], side[:, 0]), rlo)
+        rhi = np.where(on, np.maximum(cells[:, 0], side[:, 0]), rhi)
+    lat_lo = np.radians(g.south + rlo * g.dlat)
+    lat_hi = np.radians(g.south + (rhi + 1) * g.dlat)
+    phi = np.minimum(np.maximum(np.abs(lat_lo), np.abs(lat_hi)), np.radians(89.999999))
+    tan, cos = np.tan(phi), np.cos(phi)
+    dth = (fb - fa) * leg.omega
+    h2 = dth * dth / 8.0
+    ds = h2 * tan / cos / math.radians(g.dlon)
+    dt = h2 * tan / math.radians(g.dlat)
+    eps_q = np.hypot(du * ds, dv * dt)
+    out: FloatArray = eps_q + qmax * tan * dth / 2.0
+    return out
+
+
+def _check_stretches(
+    flow: FaceFlow, leg: _Leg, lc: LegCells, speed: float
+) -> tuple[LegStatus, float | None]:
+    """Cross-current and headway over the whole of every crossed stretch (module
+    docstring): the status and the first failing point found (fraction of the leg)."""
+    v2 = speed * speed
+    m = lc.cells.shape[0]
+    sid = np.arange(m, dtype=np.int64)
+    fa, fb = lc.f0.copy(), lc.f1.copy()
+    first: dict[LegStatus, float] = {}
+    for depth in range(MAX_HALVINGS + 1):
+        fm = 0.5 * (fa + fb)
+        k = fa.size
+        pts = np.concatenate([fa, fb, fm])
+        s3 = np.concatenate([sid, sid, sid])
+        u, v, ex, ey = _sample(flow, leg, lc, s3, pts)
+        # true values at the three points
+        p = u * ex + v * ey
+        q = u * ey - v * ex
+        cross_t = q * q > v2
+        adv_t = ~cross_t & (p + np.sqrt(np.maximum(v2 - q * q, 0.0)) <= 0)
+        for status, bad in ((LegStatus.CROSS_CURRENT, cross_t), (LegStatus.ADVERSE, adv_t)):
+            if bad.any():
+                f_bad = float(pts[bad].min())
+                first[status] = min(first.get(status, 1.0), f_bad)
+        if LegStatus.CROSS_CURRENT in first:
+            break  # decided: a cross current anywhere makes the leg cross_current
+        failed = (cross_t | adv_t).reshape(3, k).any(axis=0)
+        # bounds over the stretch from its ends and the midpoint heading
+        ua, va, ub, vb = u[:k], v[:k], u[k : 2 * k], v[k : 2 * k]
+        exm, eym = ex[2 * k :], ey[2 * k :]
+        qmax = np.maximum(np.hypot(ua, va), np.hypot(ub, vb))
+        eps = _stretch_eps(flow, leg, lc, sid, fa, fb, qmax)
+        pa, pb = ua * exm + va * eym, ub * exm + vb * eym
+        qa, qb = np.abs(ua * eym - va * exm), np.abs(ub * eym - vb * exm)
+        cross_ok = np.maximum(qa, qb) + eps <= speed
+        lb = np.minimum(
+            pa - eps + np.sqrt(np.maximum(v2 - (qa + eps) ** 2, 0.0)),
+            pb - eps + np.sqrt(np.maximum(v2 - (qb + eps) ** 2, 0.0)),
+        )
+        ok = cross_ok & (lb > 0)
+        # an adverse point closes its stretch for headway, not for the cross current
+        undecided = ~ok & ~(failed & cross_ok)
+        if not undecided.any():
+            break
+        if depth == MAX_HALVINGS:
+            status = LegStatus.ADVERSE if cross_ok[undecided].all() else LegStatus.CROSS_CURRENT
+            first[status] = min(first.get(status, 1.0), float(fm[undecided].min()))
+            break
+        fa, fb, sid = (
+            np.concatenate([fa[undecided], fm[undecided]]),
+            np.concatenate([fm[undecided], fb[undecided]]),
+            np.concatenate([sid[undecided], sid[undecided]]),
+        )
+    for status in (LegStatus.CROSS_CURRENT, LegStatus.ADVERSE):
+        if status in first:
+            return status, first[status]
+    return LegStatus.OK, None
 
 
 def midpoint_cells(
