@@ -128,13 +128,17 @@ class PlanarGeometry:
 @dataclass(frozen=True, slots=True)
 class SphericalGeometry:
     """A lon/lat grid on a sphere: cell ``(r, c)`` spans ``[west + c dlon, ...]`` x
-    ``[south + r dlat, ...]`` degrees (as :class:`~eranshahr.data.grid.GridSpec`)."""
+    ``[south + r dlat, ...]`` degrees (as :class:`~eranshahr.data.grid.GridSpec`).
+    ``row0`` (default 0) makes this grid the rows from ``row0`` of a parent grid with the
+    same ``south``: latitudes are computed as the parent's, ``south + (row0 + r) dlat``,
+    so a tile reproduces the parent's areas and lengths bit for bit."""
 
     west: float
     south: float
     dlon: float
     dlat: float
     radius: float = EARTH_RADIUS
+    row0: int = 0
 
     def __post_init__(self) -> None:
         if not (self.dlon > 0 and self.dlat > 0 and self.radius > 0):
@@ -143,7 +147,7 @@ class SphericalGeometry:
             raise ValueError(f"south edge {self.south} outside [-90, 90)")
 
     def _edges(self, ny: int) -> FloatArray:
-        lat = self.south + np.arange(ny + 1) * self.dlat
+        lat = self.south + (self.row0 + np.arange(ny + 1)) * self.dlat
         if lat[-1] > 90.0 + 1e-9:
             raise ValueError(f"grid of {ny} rows from {self.south} passes the pole")
         out: FloatArray = np.radians(np.clip(lat, -90.0, 90.0))
@@ -165,7 +169,9 @@ class SphericalGeometry:
 
     def coarse_dx(self, ny: int, ky: int, kx: int) -> FloatArray:
         nyc = ny // ky
-        lat_c = self.south + (np.arange(nyc) + 0.5) * ky * self.dlat
+        if self.row0 % ky:
+            raise ValueError(f"row0 {self.row0} is not a multiple of the factor {ky}")
+        lat_c = self.south + (self.row0 // ky + np.arange(nyc) + 0.5) * ky * self.dlat
         out: FloatArray = self.radius * math.radians(kx * self.dlon) * np.cos(np.radians(lat_c))
         return out
 
@@ -174,7 +180,8 @@ class SphericalGeometry:
 
     def centres(self, ny: int, nx: int) -> tuple[FloatArray, FloatArray]:
         lon: FloatArray = self.west + (np.arange(nx, dtype=np.float64) + 0.5) * self.dlon
-        lat: FloatArray = self.south + (np.arange(ny, dtype=np.float64) + 0.5) * self.dlat
+        rows = self.row0 + np.arange(ny, dtype=np.float64)
+        lat: FloatArray = self.south + (rows + 0.5) * self.dlat
         return lon, lat
 
 

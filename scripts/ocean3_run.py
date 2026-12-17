@@ -8,7 +8,9 @@ Topographic experiments, not era estimates: the modern GLORYS12V1 monthly climat
 (15.81 m level) on ETOPO 2022 15" terrain with the sea level set to 0, -50, -100 and
 -120 m. For each sea level, domain (small 42-45 E x 11-14 N, large 40-48 E x 10-18 N),
 computation grid (factor 4 = 1', factor 16 = 4' of the 15" mask; factor 1 = the 15" grid
-itself on the small domain) and correction length ell (50, 200, 500 km, provisional):
+itself on the small domain); step 4 adds the whole Red Sea and Gulf of Aden (32-52 E x
+8-30 N, the wide area itself) and samples every domain from the ``red-sea-aden``
+subset) and correction length ell (50, 200, 500 km, provisional):
 
 - the sea is decided on a wide area (32-52 E x 8-30 N) from an open-ocean seed in the
   Gulf of Aden, then cut; whether the Red Sea stays connected is reported on the 15"
@@ -66,16 +68,72 @@ from eranshahr.ocean.domain import Surface, block_mean_sea, sea_domain  # noqa: 
 from eranshahr.ocean.fill import Q0Class, ReferenceFiller  # noqa: E402
 from eranshahr.ocean.watergrid import EARTH_RADIUS  # noqa: E402
 
-WIDE = (32.0, 8.0, 52.0, 30.0)
-SEED = (50.0, 13.0)  # Gulf of Aden, ~2 km deep
-RED_SEA = (38.0, 20.0)  # a deep point of the central Red Sea
+REGIONS: dict[str, dict[str, Any]] = {
+    "bab-el-mandeb": {
+        "WIDE": (32.0, 8.0, 52.0, 30.0),
+        "SEED": (50.0, 13.0),  # Gulf of Aden, ~2 km deep
+        "PROBE": (38.0, 20.0),  # a deep point of the central Red Sea
+        "PROBE_BOX": None,  # connectivity on the whole wide area
+        "DOMAINS": {
+            "small": (42.0, 11.0, 45.0, 14.0),
+            "large": (40.0, 10.0, 48.0, 18.0),
+            "whole": (32.0, 8.0, 52.0, 30.0),  # the whole Red Sea and Gulf of Aden (step 4)
+        },
+        "REFERENCE": ("red-sea-aden", (32.0, 8.0, 52.0, 30.0)),
+        "SECTION_LAT": 12.8,  # coast to coast: 43.09-43.49 E on the 15" grid at 0 m
+        "SECTION_LON": (42.9, 43.7),
+        "VERTICAL": True,
+    },
+    "lombok": {
+        "WIDE": (105.0, -15.0, 135.0, 0.0),
+        "SEED": (110.0, -12.0),  # Indian Ocean south of Java, ~5 km deep
+        # the strait's own connectivity: from its southern entrance to its northern one,
+        # inside a box around the strait only (the basins also join through other straits)
+        "PROBE": (115.85, -8.05),
+        "PROBE_SEED": (115.85, -9.15),
+        "PROBE_BOX": (115.2, -9.3, 116.4, -7.9),
+        "DOMAINS": {
+            "small": (114.0, -10.5, 118.0, -6.5),
+            "large": (110.0, -14.0, 122.0, -3.0),
+            "whole": (105.0, -15.0, 135.0, 0.0),
+        },
+        "REFERENCE": ("global", (105.0, -15.0, 135.0, 0.0)),
+        "SECTION_LAT": -8.5,  # Bali (east coast ~115.6 E) to Lombok (west coast ~116.05 E)
+        "SECTION_LON": (115.3, 116.4),
+        "VERTICAL": False,
+    },
+}
+REGION = "bab-el-mandeb"
+WIDE: tuple[float, float, float, float] = REGIONS[REGION]["WIDE"]
+SEED: tuple[float, float] = REGIONS[REGION]["SEED"]
+PROBE: tuple[float, float] = REGIONS[REGION]["PROBE"]
+PROBE_SEED: tuple[float, float] | None = None
+PROBE_BOX: tuple[float, float, float, float] | None = None
+DOMAINS: dict[str, tuple[float, float, float, float]] = REGIONS[REGION]["DOMAINS"]
+REFERENCE: tuple[str, tuple[float, float, float, float]] = REGIONS[REGION]["REFERENCE"]
+"""The GLORYS subset sampled for every domain (it covers them all; on the cells it shares
+with the smaller subsets the values are the same dataset's)."""
+SECTION_LAT: float = REGIONS[REGION]["SECTION_LAT"]
+SECTION_LON: tuple[float, float] = REGIONS[REGION]["SECTION_LON"]
+VERTICAL = True
 LEVELS = (0.0, -50.0, -100.0, -120.0)
-DOMAINS = {"small": (42.0, 11.0, 45.0, 14.0), "large": (40.0, 10.0, 48.0, 18.0)}
-FACTORS = {"small": (1, 4, 16), "large": (4, 16)}
+FACTORS = {"small": (1, 4, 16), "large": (4, 16), "whole": (4, 16)}
+SERIAL = frozenset({"whole"})
+"""Domains whose tasks run one at a time (memory: ~3-5 GB each)."""
 ELLS_KM = (50.0, 200.0, 500.0)
 MONTHS = tuple(range(1, 13))
-SECTION_LAT = 12.8  # coast to coast: 43.09-43.49 E on the 15" grid at 0 m
-SECTION_LON = (42.9, 43.7)
+
+
+def use_region(name: str) -> None:
+    """Set the module's region settings (in every worker process too)."""
+    global REGION, PROBE_SEED, PROBE_BOX
+    cfg = REGIONS[name]
+    REGION = name
+    globals().update({k: v for k, v in cfg.items()})
+    PROBE_SEED = cfg.get("PROBE_SEED")
+    PROBE_BOX = cfg.get("PROBE_BOX")
+
+
 BLOCK_FACTORS = {4: "1'", 16: "4'", 20: "5' (GLORYS 1/12)", 60: "15' (0.25)"}
 DIST_BINS_KM = (0.0, 5.0, 10.0, 20.0, 50.0, 100.0, np.inf)
 
@@ -103,19 +161,45 @@ def prepare(paths: DataPaths, out: Path) -> dict[str, Any]:
         ),
         "levels": {},
     }
-    rj = int((RED_SEA[1] - grid.south) / grid.dlat)
-    ri = int((RED_SEA[0] - grid.west) / grid.dlon)
+    rj = int((PROBE[1] - grid.south) / grid.dlat)
+    ri = int((PROBE[0] - grid.west) / grid.dlon)
+    if PROBE_BOX is not None:
+        # the strait alone: a sub-grid around it, seeded at its other entrance
+        w0, s0, e0, n0 = PROBE_BOX
+        i0, i1 = int((w0 - grid.west) / grid.dlon), int((e0 - grid.west) / grid.dlon)
+        j0, j1 = int((s0 - grid.south) / grid.dlat), int((n0 - grid.south) / grid.dlat)
+        pgrid = GridSpec(
+            grid.west + i0 * grid.dlon,
+            grid.south + j0 * grid.dlat,
+            grid.dlon,
+            grid.dlat,
+            i1 - i0,
+            j1 - j0,
+        )
+        pz = z[j0:j1, i0:i1]
+        pseed = PROBE_SEED
+        pj, pi = rj - j0, ri - i0
+    else:
+        pgrid, pz, pseed, pj, pi = grid, z, SEED, rj, ri
+
+    def connected(level: float) -> bool:
+        assert pseed is not None
+        return bool(sea_domain(pgrid, pz, level, pseed).surface[pj, pi] == Surface.SEA)
+
     for level in LEVELS:
         d = sea_domain(grid, z, level, SEED)
-        lv: dict[str, Any] = {"red_sea_connected_15s": bool(d.surface[rj, ri] == Surface.SEA)}
-        blocks = {}
+        lv: dict[str, Any] = {"probe_connected_15s": connected(level)}
+        blocks: dict[str, bool | None] = {}
         for k, name in BLOCK_FACTORS.items():
-            ny, nx = (grid.ny // k) * k, (grid.nx // k) * k
-            g2 = GridSpec(grid.west, grid.south, grid.dlon, grid.dlat, nx, ny)
-            c = block_mean_sea(g2, z[:ny, :nx], level, SEED, k)
-            blocks[name] = bool(c.surface[rj // k, ri // k] == Surface.SEA)
-        lv["red_sea_connected_block_mean"] = blocks
-        # the strait's minimum depth along the best path: the level at which it closes
+            ny, nx = (pgrid.ny // k) * k, (pgrid.nx // k) * k
+            g2 = GridSpec(pgrid.west, pgrid.south, pgrid.dlon, pgrid.dlat, nx, ny)
+            assert pseed is not None
+            if pj // k >= ny // k or pi // k >= nx // k:
+                blocks[name] = None
+                continue
+            c = block_mean_sea(g2, pz[:ny, :nx], level, pseed, k)
+            blocks[name] = bool(c.surface[pj // k, pi // k] == Surface.SEA)
+        lv["probe_connected_block_mean"] = blocks
         for dname, bbox in DOMAINS.items():
             cut = d.cut(bbox)
             np.savez_compressed(
@@ -126,18 +210,18 @@ def prepare(paths: DataPaths, out: Path) -> dict[str, Any]:
             )
             lv[f"{dname}_counts"] = cut.counts()
         info["levels"][str(int(level))] = lv
-    # the sill: highest level at which the Red Sea is cut off on the 15" grid (bisection)
-    lo, hi = -400.0, 0.0  # closed at lo, open at hi (checked)
-    if sea_domain(grid, z, lo, SEED).surface[rj, ri] != Surface.SEA:
-        for _ in range(14):
+    # the sill: highest level at which the probe is cut off on the 15" grid (bisection)
+    lo, hi = -1000.0, 0.0  # closed at lo, open at hi (checked)
+    if not connected(lo):
+        for _ in range(16):
             mid = 0.5 * (lo + hi)
-            if sea_domain(grid, z, mid, SEED).surface[rj, ri] == Surface.SEA:
+            if connected(mid):
                 hi = mid
             else:
                 lo = mid
-        info["red_sea_closes_below_m"] = round(hi, 2)
+        info["probe_closes_below_m"] = round(hi, 2)
     else:
-        info["red_sea_closes_below_m"] = None
+        info["probe_closes_below_m"] = None
     info["prepare_seconds"] = time.perf_counter() - t0
     return info
 
@@ -158,8 +242,9 @@ def _section(grid: Any, lon_c: np.ndarray) -> tuple[np.ndarray, float]:
     return fsel, float(edges[b])
 
 
-def run_task(args: tuple[str, float, int, str, str]) -> dict[str, Any]:
-    dname, level, factor, outs, quick = args
+def run_task(args: tuple[str, float, int, str, str, str]) -> dict[str, Any]:
+    dname, level, factor, outs, quick, region = args
+    use_region(region)
     out = Path(outs)
     t_start = time.perf_counter()
     data = np.load(out / f"sea_{dname}_{int(level)}.npz")
@@ -170,11 +255,7 @@ def run_task(args: tuple[str, float, int, str, str]) -> dict[str, Any]:
     geo = SphericalGeometry(west, south, dlon, dlat)
     lon_c, lat_c = geo.centres(*sea.shape)
     paths = DataPaths.default()
-    ref = load_currents(
-        Glorys12Climatology("bab-el-mandeb-wide").extract(
-            paths, "currents", (39.5, 9.5, 48.5, 18.5)
-        )
-    )
+    ref = load_currents(Glorys12Climatology(REFERENCE[0]).extract(paths, "currents", REFERENCE[1]))
     timing: dict[str, float] = {}
     t = time.perf_counter()
     grid = build_water_grid(sea, geo, factor=factor, boundary=Boundary())
@@ -361,7 +442,7 @@ def figures(out: Path) -> None:
                 xx, yy = np.meshgrid(lon[s], lat[s])
                 ax.quiver(xx[wet], yy[wet], u[s, s][wet], v[s, s][wet], scale=8, width=0.003)
                 ax.set_title(f"sea level {int(level)} m, month {m}: {title}")
-                ax.set_aspect(1 / np.cos(np.radians(12.5)))
+                ax.set_aspect(1 / np.cos(np.radians(float(lat.mean()))))
         fig.text(
             0.01,
             0.001,
@@ -375,20 +456,20 @@ def figures(out: Path) -> None:
 
 
 def tables(results: dict[str, Any]) -> str:
-    lines = ["# Ocean step 3: Bab el-Mandeb", ""]
+    lines = [f"# Ocean steps 3-4: {REGION}", ""]
     prep = results["prepare"]
-    lines += ["## Red Sea connected to the Gulf of Aden", ""]
+    lines += [f"## probe {PROBE} connected to the seed (box {PROBE_BOX})", ""]
     lines += ['| level (m) | 15" | ' + " | ".join(BLOCK_FACTORS.values()) + " |"]
     lines += ["|---" * (2 + len(BLOCK_FACTORS)) + "|"]
     for lv, d in prep["levels"].items():
-        bm = d["red_sea_connected_block_mean"]
+        bm = d["probe_connected_block_mean"]
         lines += [
-            f"| {lv} | {d['red_sea_connected_15s']} | "
+            f"| {lv} | {d['probe_connected_15s']} | "
             + " | ".join(str(bm[n]) for n in BLOCK_FACTORS.values())
             + " |"
         ]
-    lines += ["", f"closes below: {prep['red_sea_closes_below_m']} m", ""]
-    lines += ["## Section flux (m^2/s, + into the Red Sea), Jan / Aug, before -> after", ""]
+    lines += ["", f"closes below: {prep['probe_closes_below_m']} m", ""]
+    lines += ["## Section flux (m^2/s, + northward), Jan / Aug, before -> after", ""]
     lines += [
         "| domain | factor | level | ell km | Jan before | Jan after | Aug before | "
         "Aug after | interp share (section) | width km |"
@@ -424,35 +505,41 @@ def tables(results: dict[str, Any]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--region", default="bab-el-mandeb", choices=sorted(REGIONS))
     ap.add_argument("--out", default="data/cache/runs/ocean3-bab-el-mandeb")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--quick", action="store_true", help="one ell, for a smoke test")
     a = ap.parse_args()
+    use_region(a.region)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     paths = DataPaths.default()
-    results: dict[str, Any] = {"prepare": prepare(paths, out)}
+    results: dict[str, Any] = {"region": REGION, "prepare": prepare(paths, out)}
     print(json.dumps(results["prepare"], indent=1), flush=True)
     tasks = [
-        (dname, level, factor, str(out), "1" if a.quick else "0")
+        (dname, level, factor, str(out), "1" if a.quick else "0", REGION)
         for dname in DOMAINS
         for level in LEVELS
         for factor in FACTORS[dname]
     ]
     ctx = mp.get_context("spawn")
-    with ProcessPoolExecutor(a.workers, mp_context=ctx, max_tasks_per_child=1) as ex:
-        results["tasks"] = []
-        for r in ex.map(run_task, tasks):
-            print(
-                r["domain"],
-                r["level"],
-                r["factor"],
-                f"{r['total_s']:.1f}s",
-                f"{r['peak_rss_mb']:.0f}MB",
-                flush=True,
-            )
-            results["tasks"].append(r)
-    results["vertical"] = vertical_structure(paths)
+    results["tasks"] = []
+    parallel = [t for t in tasks if t[0] not in SERIAL]
+    serial = [t for t in tasks if t[0] in SERIAL]
+    for batch, workers in ((parallel, a.workers), (serial, 1)):
+        with ProcessPoolExecutor(workers, mp_context=ctx, max_tasks_per_child=1) as ex:
+            for r in ex.map(run_task, batch):
+                print(
+                    r["domain"],
+                    r["level"],
+                    r["factor"],
+                    f"{r['total_s']:.1f}s",
+                    f"{r['peak_rss_mb']:.0f}MB",
+                    flush=True,
+                )
+                results["tasks"].append(r)
+    if VERTICAL:
+        results["vertical"] = vertical_structure(paths)
     (out / "results.json").write_text(json.dumps(results, indent=1))
     (out / "tables.md").write_text(tables(results))
     figures(out)
