@@ -1259,7 +1259,7 @@ Modal の実行器は別パッケージのプラグイン（gmsh と同じく `p
   - **所有者の決定**（推奨つき、`docs/g6-expansion-diagnosis.md` §12.4）：A. 分岐の年の単位を統合済みに（推奨：そのまま）、
     B. 開戦の項も前線で（推奨：切のまま）、C. τ_I = 25 年（推奨：そのまま。感度は別に）、D. `WorldModelled` の既定に (a)+(b)
     （推奨：このまま入れ、遊牧の動員の後で読み直す）。
-- **直し方 2「遊牧の動員」（2026-12-18、ブランチ `g6-herders`（`g6-review` f5bc20f の上）、未マージ。設計は
+- **直し方 2「遊牧の動員」（2026-12-18、`p2-space` にマージ済（`g6-review`・`g6-criteria`・`g6-renewal` と一緒に）。既定に入れる（決定 E）。設計は
   `docs/g6-expansion-diagnosis.md` §14、結果 §15、決定 A–E は §15.4）**：診断の §9 の候補 1。牧民（G4 の生計の `pastoral`＋
   `transhumant` の労働、牧畜が農の労働の半分以上のノード）の μ_h = 0.1【仮置】が兵で、家畜で養われ国の穀物を使わない
   （`PolityParams.herder_mobilization`・`herder_threshold`。既定は切、`WorldModelled` だけ入：`WORLD_HERDER_PARAMS`）。境界のモデルの
