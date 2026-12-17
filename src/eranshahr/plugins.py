@@ -22,7 +22,7 @@ Plugins come from three places, consulted in this order:
 2. installed distributions, via ``[project.entry-points."<group>"]`` in their metadata;
 3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``,
    ``rivers`` and ``irrigation`` effects, the ``partition``/``area``/``network``/``river``
-   feature kinds, the ``chelsa``/``etopo``/``grwl``/``hyde35``/``hydrorivers``/
+   feature kinds, the ``chelsa``/``etopo``/``glorys12``/``grwl``/``hyde35``/``hydrorivers``/
    ``naturalearth``/``pleiades``/``reba2016`` data sources and the ``production``/``demography``/
    ``local_exchange``/``migration``/``diffusion``/``trade``/``polity``/``war`` systems and
    the livelihoods of the regional and global tables).
@@ -77,6 +77,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
     DATASOURCES: {
         "chelsa": "eranshahr.data.sources.chelsa:ChelsaTrace21k",
         "etopo": "eranshahr.data.sources.etopo:Etopo2022",
+        "glorys12": "eranshahr.data.sources.glorys:Glorys12Climatology",
         "grwl": "eranshahr.data.sources.grwl:Grwl",
         "hyde35": "eranshahr.data.sources.hyde:Hyde35",
         "hydrorivers": "eranshahr.data.sources.hydrorivers:HydroRivers",

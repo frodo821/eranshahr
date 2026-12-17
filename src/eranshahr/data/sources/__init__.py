@@ -10,6 +10,8 @@ name                  source
 ``hyde35``            :class:`~.hyde.Hyde35` (HYDE 3.5, base variant; manual download)
 ``hydrorivers``       :class:`~.hydrorivers.HydroRivers` (HydroRIVERS v1.0, ``eu`` region;
                       any of the 9 regions)
+``glorys12``          :class:`~.glorys.Glorys12Climatology` (GLORYS12V1 monthly climatology of
+                      currents, Copernicus Marine; CLI subsets, licence to be confirmed)
 ``grwl``              :class:`~.grwl.Grwl` (GRWL v01.01 river widths)
 ``naturalearth``      :class:`~.naturalearth.NaturalEarth` (Natural Earth 10m coast, land,
                       lakes)
@@ -24,6 +26,7 @@ Every source reads a window across the antimeridian (a bbox with east up to 360,
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
 from eranshahr.data.sources.cliopatria import Cliopatria
 from eranshahr.data.sources.etopo import Etopo2022
+from eranshahr.data.sources.glorys import Glorys12Climatology
 from eranshahr.data.sources.grwl import Grwl
 from eranshahr.data.sources.hyde import Hyde35
 from eranshahr.data.sources.hydrorivers import HydroRivers
@@ -35,6 +38,7 @@ __all__ = [
     "ChelsaTrace21k",
     "Cliopatria",
     "Etopo2022",
+    "Glorys12Climatology",
     "Grwl",
     "Hyde35",
     "HydroRivers",

@@ -27,6 +27,7 @@
 | Garsoïan 1997 | 引用の頁（92–95）は同書の Garsoïan の 2 章（アルシャク朝の章と「The Marzpanate (428–652)」）の境にあたる。どちらの章か |
 | Gyselen | 年の指定なし。行政地理の基準として 1989 年の *La géographie administrative de l'empire sassanide* と推定 |
 | Hopkins | 年・題の指定なし（ローマ期パレスティナの播種収量比の出典） |
+| Copernicus Marine の利用条件 | GLORYS12V1（`glorys12`）の派生データの再配布の条件。利用条件のページを読めず、DataCite に権利の記載が無い |
 | Hughes 1995 | Lanchester の法則の前近代の会戦への適用。同定できない（W. P. Hughes 1995 は艦隊のサルヴォ・モデルで別物） |
 | Kempe & Degens | 年の指定なし（ヴァン湖の完新世の水位）。候補は Landmann, Reimer & Kempe 1996 または Degens & Kurtman (eds.) 1978 |
 | Lee 1987 | Lee (1987) *Demography* 24 と推定。前近代イングランドの実質賃金弾力性の推定は Lee (1981, Wrigley & Schofield 所収) の可能性もある |
@@ -87,6 +88,14 @@
   — 版 v1.0、eu 地域。HydroSHEDS v1 License Agreement（**restricted**：派生物の一部としてのみ再配布、帰属）。
   https://www.hydrosheds.org/terms-of-use
   — 引用箇所: `src/eranshahr/data/sources/hydrorivers.py:34–65`; `docs/requirements.md:189`.
+- Lellouche, J.-M., et al. (2021). The Copernicus Global 1/12° Oceanic and Sea Ice GLORYS12 Reanalysis. *Frontiers in Earth
+  Science*, 9, 698876. https://doi.org/10.3389/feart.2021.698876 。データ：E.U. Copernicus Marine Service Information (CMEMS).
+  Global Ocean Physics Reanalysis (GLOBAL_MULTIYEAR_PHY_001_030). Mercator Ocean International. https://doi.org/10.48670/moi-00021
+  — データセット `cmems_mod_glo_phy_my_0.083deg-climatology_P1M-m`、版 202311（月別気候値、1993–2016 年）。バブ・エル・マンデブの
+  切り出し（東経 41–45°、北緯 11–15°、0–30 m）1,756,352 バイト、sha256 `fbe82b189aa033f551b45eef2a4b369ba1d1d739ae13b1593b6d806fea078969`。
+  Copernicus Marine Service の利用条件（帰属表記「Generated using E.U. Copernicus Marine Service Information」）。派生物の再配布の
+  条件は**要確認**（restricted として扱う）。DOI は Crossref・DataCite で照合（2026-12-18）。
+  — 引用箇所: `src/eranshahr/data/sources/glorys.py`; `docs/ocean-currents.md` §5.
 - Natural Earth (2022). 1:10m Physical Vectors (coastline, land), version 5.1.1. https://www.naturalearthdata.com/
   — パブリックドメイン。
   — 引用箇所: `src/eranshahr/data/sources/naturalearth.py:3, 26–34`; `docs/requirements.md:191`.
