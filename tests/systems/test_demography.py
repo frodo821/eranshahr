@@ -151,6 +151,28 @@ def test_war_and_epidemic_mortality() -> None:
         MortalityShock("x", 0, 1, 1.5)
 
 
+def test_an_epidemic_on_fixed_nodes() -> None:
+    """A shock with ``nodes`` strikes only those nodes, whoever holds them (G6)."""
+    w = make_world()
+    n = w.n_nodes
+    hit = (0, 2, 3)
+    plague = MortalityShock("plague", 0.0, 2.0, 0.1, nodes=hit)
+    params = DemographyParams(birth_rate=0.0, shocks=(plague,))
+    sim = run(
+        w,
+        [DemographySystem(params)],
+        {"population": np.full(n, 1000.0), **fixed_inputs(n, 2000.0, 2.0)},
+        years=2.0,
+    )
+    pop = np.asarray(sim.state["population"].value)
+    mask = np.isin(np.arange(n), hit)
+    np.testing.assert_allclose(pop[mask], 1000.0 * 0.9**2)
+    np.testing.assert_allclose(pop[~mask], 1000.0)
+    events = sim.log.query(kind="epidemic")
+    assert len(events) == 2
+    assert sorted(events[0].nodes.tolist()) == list(hit)
+
+
 def test_the_event_log_explains_a_famine() -> None:
     """A drought override on precipitation makes a famine; the famine's causes carry the
     precipitation with the override in its provenance, so ``because_of`` finds it."""

@@ -102,7 +102,7 @@
   Center and Institute for the Study of the Ancient World. https://pleiades.stoa.org/
   — places の日次ダンプ `20261212`、6,854,815 バイト、sha256 `af448c0df3525e8cacf295b77430e078a5f5be477b4db7c22086172de840308a`。
   CC-BY-3.0（attribution）。
-  — 引用箇所: `src/eranshahr/data/sources/pleiades.py:52–72`; `docs/requirements.md:192`; `docs/p6-borders.md:644`.
+  — 引用箇所: `src/eranshahr/data/sources/pleiades.py:52–72`; `docs/requirements.md:192`; `docs/p6-borders.md:644`; `scenarios/world_model.py`（`WORLD_CAPITALS` の点、Pleiades の id）.
 
 候補として言及（取り込んでいない）：
 
@@ -550,6 +550,24 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
   Milner, N. P. (trans.) (1993). *Vegetius: Epitome of Military Science*. Liverpool University Press.
   https://doi.org/10.3828/978-0-85323-910-9 — 引用箇所: `docs/p6-borders.md:1437`; `border_model.py:331`.
 
+#### G6 の首都の史料（2026-12-17 に足したもの。版の安定な URL は未確定、節の番号は**要確認**のものがある）
+
+- 司馬遷『史記』（*Shiji*）巻 110 匈奴列伝；班固『漢書』巻 28 地理志（京兆尹、長安）、巻 94 匈奴伝、巻 96 西域伝（大月氏の監氏城、
+  烏孫の赤谷城）。中華書局の標点本。 — 引用箇所: `scenarios/world_model.py`（`WORLD_CAPITALS`）.
+- 金富軾『三国史記』（*Samguk sagi*）巻 13 高句麗本紀（卒本、3 年の国内への遷都）。 — 引用箇所: 同上.
+- *Mahāvaṃsa* 10（アヌラーダプラの建設）. Geiger, W. (trans.) (1912). *The Mahāvaṃsa or the Great Chronicle of Ceylon*. Pali
+  Text Society. — 引用箇所: 同上.
+- *Milindapañha*（メナンドロスの都サーガラ）. — 引用箇所: 同上.
+- *Periplus Maris Erythraei* 4（アクスム）, 23（サファル、ヒムヤルの都）, 27（シャブワ）。訳と注は下の Casson 1989.
+  — 引用箇所: 同上.
+- Pliny the Elder. *Naturalis Historia* 6.29（カバラカ、カフカスのアルバニア）, 6.155（サボタ、ハドラマウト）. Rackham, H.
+  (trans.), Loeb. — 引用箇所: 同上.
+- Ptolemy. *Geographia* 7.1（バイタナ、オルトゥーラ、モドゥーラ：インドの王の座。節の番号は**要確認**）. — 引用箇所: 同上.
+- Strabo. *Geographica* 7.4.4（パンティカパイオン）, 7 fr. 48（ビジエ、**要確認**）, 11.14.6（アルタクサタ）, 12.2.7–9（マザカ）,
+  12.3.31（ピュトドリスのカベイラ＝セバステ）, 16.1.16（クテシフォン、パルティアの王の冬の居所）. Jones, H. L. (trans.), Loeb,
+  LacusCurtius: https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Strabo/home.html — 引用箇所: 同上.
+- Josephus. *Antiquitates Iudaicae* 17（アルケラオスのエルサレム）. — 引用箇所: 同上.
+
 ### 二次文献
 
 - **要確認** Bosworth, C. E.（とリポジトリは書く）. "Lakhmids". *Encyclopaedia of Islam, Second Edition*. Brill. EI2 の
@@ -621,6 +639,46 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
   該当の頁は**要確認**）。西域長史（123 年）と後漢の西域。 — 引用箇所: `scenarios/world_borders.py`（`CURATED_RELATIONS`）.
 - Whitby, M. (1988). *The Emperor Maurice and his Historian: Theophylact Simocatta on Persian and Balkan Warfare*. Clarendon
   Press. https://openlibrary.org/works/OL4982094W — 引用箇所: `scenarios/sasanian_borders.py:289`; `docs/p6-borders.md:767`.
+
+#### G6 の首都の二次文献（2026-12-17 に Crossref で照合して足したもの）
+
+首都の表（`scenarios/world_model.py` の `WORLD_CAPITALS`）の出典。点の経緯度は Pleiades（上のデータの項）の代表点を、
+Pleiades に無いもの・位置の無いものは遺跡の位置を使った。どれも首都の**位置**の出典で、値を合わせるものではない。
+
+- Barnes, G. L. (2001). *State Formation in Korea: Historical and Archaeological Perspectives*. Curzon.
+  https://doi.org/10.4324/9781315028392 （DOI は Routledge 2013 年の再刊）。卒本と国内（**要確認**：頁）。
+- Bielenstein, H. (1980). *The Bureaucracy of Han Times*. Cambridge University Press. https://doi.org/10.1017/CBO9780511759727
+  — 長安（前漢の都）。
+- Bivar, A. D. H. (1983). The political history of Iran under the Arsacids. In E. Yarshater (ed.), *The Cambridge History of
+  Iran*, vol. 3(1) (pp. 21–99). Cambridge University Press. https://doi.org/10.1017/CHOL9780521200929.004 （頁は**要確認**）
+  — アルサケス朝の居所（クテシフォン、エクバタナ、ヘカトンピュロス）。
+- Casson, L. (1989). *The Periplus Maris Erythraei: Text with Introduction, Translation, and Commentary*. Princeton University
+  Press. https://doi.org/10.1515/9781400843206 （DOI は 2012 年の電子版）。
+- Coningham, R. A. E. (1999). *Anuradhapura: The British-Sri Lankan Excavations at Anuradhapura Salgaha Watta 2*, vol. I. BAR
+  International Series. https://doi.org/10.30861/9781841710365 （**要確認**：首都の記述の頁）。
+- Di Cosmo, N. (2002). *Ancient China and Its Enemies: The Rise of Nomadic Power in East Asian History*. Cambridge University
+  Press. https://doi.org/10.1017/CBO9780511511967 — 匈奴の単于の庭と龍城の集会（位置は不明）。
+- Edwards, D. N. (2004). *The Nubian Past: An Archaeology of the Sudan*. Routledge. https://doi.org/10.4324/9780203482766
+  — メロエ。
+- Hulsewé, A. F. P., & Loewe, M. A. N. (1979). *China in Central Asia: The Early Stage, 125 B.C.–A.D. 23*. Brill.
+  https://doi.org/10.1163/9789004482876 — 『漢書』西域伝の訳と注（大月氏の監氏城、烏孫の赤谷城）。
+- Marcus, J., & Flannery, K. V. (1996). *Zapotec Civilization: How Urban Society Evolved in Mexico's Oaxaca Valley*. Thames &
+  Hudson. DOI なし（*Antiquity* 等の書評で存在を確認）。 — モンテ・アルバン。
+- Marshall, J. (1951). *Taxila: An Illustrated Account of Archaeological Excavations*. 3 vols. Cambridge University Press. DOI なし
+  （*Artibus Asiae*、*AJA* 1953 の書評で存在を確認）。 — タキシラ（シルカップ）。
+- Narain, A. K. (1957). *The Indo-Greeks*. Clarendon Press. DOI なし（*Classical Review*、*BSOAS* 1959 の書評で存在を確認）。
+  — 最後のインド・ギリシアの王とサーガラ（**要確認**）。
+- Phillipson, D. W. (1998). *Ancient Ethiopia: Aksum, its Antecedents and Successors*. British Museum Press. DOI なし（書評で存在を
+  確認）。 — アクスム。
+- Roller, D. W. (2003). *The World of Juba II and Kleopatra Selene*. Routledge. https://doi.org/10.4324/9780203321928 （Crossref
+  の年は電子版の 2004）。 — イオル・カエサレア。
+- Sullivan, R. D. (1990). *Near Eastern Royalty and Rome, 100–30 BC*. University of Toronto Press.
+  https://doi.org/10.3138/9781442677593 — トラキアの王国の座（ビジエ、**要確認**）。
+- Thapar, R. (2002). *Early India: From the Origins to AD 1300*. Allen Lane / University of California Press. DOI なし（書評で存在を
+  確認）。 — サータヴァーハナ、インド・スキタイ、インド・パルティア。
+- Twitchett, D., & Loewe, M. (eds.) (1986). *The Cambridge History of China*, vol. 1: *The Ch'in and Han Empires, 221 B.C.–A.D.
+  220*. Cambridge University Press. https://doi.org/10.1017/CHOL9780521243278 — 長安と洛陽。
+- 上のほか、既出の Garsoïan 1997（アルタクサタ。章は**要確認**）と Talbert (ed.) 2000 の *Barrington Atlas*（ローマ）。
 
 ## ソフトウェア（主要ライブラリ）
 
