@@ -168,6 +168,11 @@ borders(BorderModel) → production → war → demography → local_exchange �
   `D_SEED` = 50 km 以上離す（【仮置】、設計の 50–100 km）。
 - **作り方**：経路グラフの費用で単位を作る（`features/units.py`）。陸の割合 < 0.5 は水とする。単位は 221 個。
 - **帰属**：区切りの年ごとに、単位の重み（面積×陸の割合）の 0.5 以上を覆う政体を所有者とする（`data/borders.py`）。
+- **全球（G5、`scenarios/world_borders.py`）**：全球の閉じた球には `PartitionLayer` の平面が無いので、単位は**メッシュの
+  ノードの集合**（`features/node_units.py` の `NodeUnits`。ノードの中線双対のセルの和、ノードの割合は 0/1）。種は Reba et al.
+  の都市（優先）と、HYDE の 0 年の人口密度で 150–250 km に縮む間隔の最遠点（`SeedSpacing`）。陸の単位は約 2,000。帰属は
+  Cliopatria の多角形にノードの経緯度が入るかの多数決（同じ規則）。史実モードは単位の形を動かさないので、これで足りる。
+  境界のモデル（G6）は辺の曲線を要る（`NodeUnits.edge_polyline` は `NotImplementedError`）。詳細は `docs/global.md` §6 G5。
 
 ### 3.5 環境（`Simulation._environment`、`simulation.py:422-464`）
 
@@ -387,6 +392,10 @@ exported   = surplus − soldier_cost·soldiers − 占領の損失   （研究�
 - 単位ごとの `owner`（主権者）と `controller`（実際に持つ者、占領中は違う）；
 - 政体の記録 `PolityRecord`：性質、`capital`、`external`；
 - 関係 `Relation`：client か alliance で、期間つき。
+
+境界のモデルは状態ごとに「宗主 → 属国の関係」の索引（`client_index`、状態の版ごとに一度）と、まだ講和していない戦争の
+索引（`_open_wars`：講和した戦争は落ちる。順序は全戦争の走査と同じ）を持つ（G5、`docs/global.md` §4.6 の 2・3。地域の結果は
+ビット単位で同じ）。
 
 境界のモデル自身が持つ状態（`_reset`、`border_model.py:760-806`）：
 - 占領の記録；

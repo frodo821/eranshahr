@@ -4,10 +4,11 @@ before and after a refactor.
     uv run python scripts/g4_identity.py run <out> [--which p4 p6d]
     uv run python scripts/g4_identity.py compare <a> <b>
 
-``run`` writes the P4 baseline (``Baseline``, seed 1, 200-700) and the P6d model mode
-(``Modelled``, seed 0, 200-700) to ``<out>/<which>``; ``compare`` compares every table
-(Parquet, by value with NaN equal), the snapshots and ``run.json`` (except the scenario
-fingerprint and timings) of two such directories, or of one against a stored run.
+``run`` writes the P4 baseline (``Baseline``, seed 1, 200-700), the P6d model mode
+(``Modelled``, seed 0, 200-700) and the P6c historical mode (``Historical``, seed 1,
+200-700; G5) to ``<out>/<which>``; ``compare`` compares every table (Parquet, by value
+with NaN equal), the snapshots and ``run.json`` (except the scenario fingerprint and
+timings) of two such directories, or of one against a stored run.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import numpy as np  # noqa: E402
 RUNS = {
     "p4": ("scenarios.sasanian", "Baseline", 1),
     "p6d": ("scenarios.sasanian_borders", "Modelled", 0),
+    "p6c": ("scenarios.sasanian_borders", "Historical", 1),
 }
 
 

@@ -30,6 +30,7 @@ from eranshahr.state.borders import (
     Occupy,
     PolityRecord,
     PolityState,
+    Relation,
     Transfer,
 )
 from eranshahr.state.polity import War
@@ -45,7 +46,7 @@ from eranshahr.systems import (
     TradeParams,
     TradeSystem,
 )
-from eranshahr.systems.border_model import capture_probability, supply_costs
+from eranshahr.systems.border_model import capture_probability, client_index, supply_costs
 
 
 def NoArmies(**kw: Any) -> BorderModelParams:  # noqa: N802
@@ -2023,3 +2024,37 @@ def test_the_field_army_cost_is_proportional_to_the_whole_committed_force(
     (one, b1), (two, b2) = rows
     assert b1 > 0
     assert b2 / two == pytest.approx(b1 / one)
+
+
+# -- the vassal and war indexes (docs/global.md §4.6 2-3, G5) ----------------------------
+
+
+def test_client_index_matches_a_scan_of_the_relations() -> None:
+    own = {NW: W, SW: R, NE: E, SE: E}
+    recs = {p: PolityRecord(p, PROPS) for p in (W, R, E)}
+    rels = (
+        Relation("client", R, W, 0.0, 3.0),
+        Relation("alliance", W, E, 0.0, 9.0),
+        Relation("client", R, E, 5.0, 9.0),
+    )
+    st = PolityState(layer(), own, own, recs, relations=rels)
+    idx = client_index(st)
+    assert idx is client_index(st)  # once per state
+    for side in (W, E, R):
+        scan = tuple(r for r in st.relations if r.kind == "client" and r.b == side)
+        assert idx.get(side, ()) == scan
+
+
+def test_war_index_holds_the_unsettled_wars_in_order() -> None:
+    wars = (War("a", 1.0, 3.0, (W, E)), War("b", 2.0, 6.0, (W, E)), War("c", 9.0, 12.0, (W, E)))
+    model = BorderModel(bargain(wars=wars))
+    full = model._wars()
+    for t in (0.0, 1.5, 2.5, 4.0, 10.0):
+        assert model._active_wars(t) == [w for w in full if w.active(t)]
+    model._settle("a")
+    assert [w.name for w in model._open_wars()] == ["b", "c"]
+    assert model._active_wars(2.5) == [w for w in full if w.active(2.5) and w.name != "a"]
+    late = War("a", 20.0, 21.0, (W, E))  # a settled name stays settled (as the scan)
+    model._add_war(3, late)
+    assert late in model._wars()
+    assert late not in model._open_wars()
