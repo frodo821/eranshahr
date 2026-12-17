@@ -26,20 +26,34 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+import criteria as cr
 from eranshahr.analysis import Ensemble
 from eranshahr.data import DataPaths
+from eranshahr.state.borders import UNOWNED
 from eranshahr.systems.border_model import BorderModelParams
-from p6d_onset import driver, wars
+from p6d_onset import driver, war_ends, wars
+from scenarios.sasanian import ROME as ROME_ID
 from scenarios.sasanian import build, places
-from scenarios.sasanian_borders import ARAB_CONQUEST, ONSET_PARAMS, ROME_PERSIA_BEFORE, history_data
+from scenarios.sasanian_borders import (
+    ARAB_CONQUEST,
+    CLIENTS,
+    ONSET_PARAMS,
+    ROME_PERSIA_BEFORE,
+    entry_units,
+    history_data,
+    units_at,
+)
+from scenarios.sasanian_borders import RASHIDUN as RASHIDUN_ID
 
 LO, HI, T0, T1 = 300.0, 630.0, 200.0, 700.0
 SAS, ROME, RASHIDUN = "polity:sasanian", "polity:rome", "polity:rashidun"
 RP = frozenset((SAS, ROME))
 WINDOWS = ((300, 350), (350, 400), (400, 450), (450, 500), (500, 550), (550, 600), (600, 630))
-ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "open")
+ENDS = ("information", "costs", "collapse", "weariness", "cap", "merged", "stopped", "open")
 """How a war ended; ``weariness``: only the weariness of the war shrinking the demands opened
-the range (``war_weariness_terms``, §13.21; none at 989c18e)."""
+the range (``war_weariness_terms``, §13.21; none at 989c18e); ``stopped``: a side ended
+(``war_stopped``, ``docs/p6-borders.md`` §13.26 1; the end is the first of the peace, the
+merge and the stop, :func:`p6d_onset.war_ends`)."""
 FIG_PREFIX = "p6d_dist"
 """The figures' file name prefix (``scripts/p6d_dist.py --fig-prefix``)."""
 END_COLOURS = {
@@ -49,6 +63,7 @@ END_COLOURS = {
     "weariness": "#8e44ad",
     "cap": "#7f8c8d",
     "merged": "#f39c12",
+    "stopped": "#2c3e50",
     "open": "#d5d8dc",
 }
 MAJOR = (SAS, ROME, "polity:armenia", "polity:lakhmid", "polity:ghassanid", RASHIDUN)
@@ -189,18 +204,21 @@ def reconstruct_cessions(
 
 def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int]) -> MemberData:
     evs = list(ens.events(seed).events)
-    treaties: dict[str, Any] = {}
-    merged: set[str] = set()
+    ends = war_ends(evs)
     starts_onset: dict[str, str] = {}
     for ev in evs:
         s = str(ev.summary)
-        if ev.kind == "treaty":
-            treaties[s.split("peace ending ", 1)[1].split(": ", 1)[0]] = ev
-        elif ev.kind == "war_merged":
-            merged.add(s.split(" goes on as ", 1)[0])
-        elif ev.kind == "war" and "(onset" in s:
+        if ev.kind == "war" and "(onset" in s:
             name, rest = s.split(": ", 1)
             starts_onset[name] = rest.split(" against ", 1)[0]
+
+    def how_of(name: str) -> str:
+        """How a war ended (one of ``ENDS``): the first of its peace, merge and stop."""
+        if name not in ends:
+            return "open"
+        _, why, ev = ends[name]
+        return end_type(ev) if why == "treaty" else why
+
     b = ens.table(seed, "borders").select(["t", "unit", "owner", "controller"]).to_pydict()
     years = np.arange(T0, T1 + 1.0)
     col = {u: k for k, u in enumerate(units)}
@@ -238,8 +256,7 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
     out: list[WarSpell] = []
     for name, sides, a, e, is_onset in wars(evs):
         kind = "onset" if is_onset else ("renewal" if "renewal" in name else "hook")
-        tr = treaties.get(name)
-        how = end_type(tr) if tr is not None else ("merged" if name in merged else "open")
+        how = how_of(name)
         w = gains(WarSpell(name, sides, a, e, kind, how, starts_onset.get(name, "")))
         if kind == "onset":
             x, y = sorted(sides)
@@ -248,16 +265,16 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
                 w.balance = float(rows["balance"][hit][0])
         out.append(w)
     # hooks: the Arab conquest (not logged as a war event by the border model)
-    ac = treaties.get(ARAB_CONQUEST.name)
+    ac = ends.get(ARAB_CONQUEST.name)
     out.append(
         gains(
             WarSpell(
                 ARAB_CONQUEST.name,
                 frozenset(ARAB_CONQUEST.sides),
                 ARAB_CONQUEST.start,
-                float(ac.t) if ac is not None else ARAB_CONQUEST.end,
+                ac[0] if ac is not None else ARAB_CONQUEST.end,
                 "hook",
-                end_type(ac) if ac is not None else "open",
+                how_of(ARAB_CONQUEST.name),
             )
         )
     )
@@ -266,8 +283,8 @@ def load_member(ens: Ensemble, seed: int, units: list[str], codes: dict[str, int
         s = str(ev.summary)
         if ev.kind == "secession" and " secede as " in s:
             rb = s.split(" secede as ", 1)[1].split(" ", 1)[0]
-            tr = treaties.get(f"civil war {rb}")
-            civil.append((rb, float(ev.t), float(tr.t) if tr else T1, tr is not None))
+            ce = ends.get(f"civil war {rb}")  # its peace or its stop (review 2026-12-18)
+            civil.append((rb, float(ev.t), ce[0] if ce else T1, ce is not None))
     trace: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in ens.table(seed, "war_trace").to_pylist():
         trace[r["war"]].append(r)
@@ -402,7 +419,8 @@ def spells(members: Sequence[MemberData]) -> dict[str, Any]:
                     ev.append(ended)
                     how.append(w.how if ended else "open")
                 # peace spells: from each war's end in the window to the pair's next war
-                prev_end = [w.end for w in ws]
+                # (a stopped war leaves no peace: a side is gone, criteria Z-4)
+                prev_end = [w.end for w in ws if w.how != "stopped"]
                 if pair == RP:  # the spell from the last war before the branch
                     prev_end = [ROME_PERSIA_BEFORE[-1].end, *prev_end]
                 for e in prev_end:
@@ -883,6 +901,174 @@ def post630(members: Sequence[MemberData], codes: Mapping[str, int]) -> dict[str
     }
 
 
+# -- the evaluation criteria v1 (docs/evaluation-criteria.md §2, §4) ---------------------------
+
+
+def regional_criteria(
+    ens: Ensemble,
+    members: Sequence[MemberData],
+    h: Any,
+    units: list[str],
+    land: np.ndarray,
+    codes: Mapping[str, int],
+) -> dict[str, Any]:
+    """The criteria of a regional run (``ModelledOnset``, 300-630): Z-1 (water units held),
+    Z-2 (the camps' land contact the year before each onset and renewal, with the scenario's
+    clients and gateways: Rome from the branch through its units of 300, the Rashidun from
+    the Arab conquest through their entry units), Z-3 (polities without a unit for more
+    than a year, the gateways apart), Z-4 (a stopped war or a gone side counted after the
+    stop), L-1-L-3 (未判定: the history is 要確認; the members' distributions), L-4 (D) and
+    L-5. Per ID the values per member, the members in range and the judgment."""
+    col = {u: k for k, u in enumerate(units)}
+    adj = h.units.adjacency()
+    pairs = sorted(
+        {
+            (min(col[str(a)], col[str(b)]), max(col[str(a)], col[str(b)]))
+            for a in adj
+            for b in adj[a]
+        }
+    )
+    ia = np.array([p[0] for p in pairs], dtype=np.intp)
+    ib = np.array([p[1] for p in pairs], dtype=np.intp)
+    water = ~land.astype(bool)
+    relations = [
+        (str(r.a), str(r.b), float(r.start), float(r.end) if r.end is not None else math.inf)
+        for r in CLIENTS
+    ]
+    gateways = {
+        ROME: (
+            LO,
+            np.array([col[str(u)] for u in units_at(h.timeline, ROME_ID, LO)], dtype=np.intp),
+        ),
+        RASHIDUN: (
+            ARAB_CONQUEST.start,
+            np.array([col[str(u)] for u in entry_units(h.timeline, RASHIDUN_ID)], dtype=np.intp),
+        ),
+    }
+    none = codes.get(str(UNOWNED), -1)
+    names = {c: p for p, c in codes.items()}
+    seeds = [m.seed for m in members]
+    z1, z3, z4 = [], [], []
+    z3_rows = z4_stops = z4_agg = 0
+    rows: list[tuple[int, cr.WarStart, str]] = []
+    l1, l2, l3, l4 = [], [], [], []
+    l5: dict[str, list[float]] = defaultdict(list)
+    for m in members:
+        evs = list(ens.events(m.seed).events)
+        held = ((m.owner != none) | (m.controller != none)).any(axis=0)
+        z1.append(int((held & water).sum()))
+        # Z-3: the model's polities (after the branch) holding no unit, more than a year
+        bad = 0
+        run: dict[str, int] = defaultdict(int)
+        for i, t in enumerate(m.years):
+            if t <= LO:
+                continue
+            have = {names[c] for c in np.unique(m.owner[i]).tolist()} | {
+                names[c] for c in np.unique(m.controller[i]).tolist()
+            }
+            for p in m.polities.get(float(t), ()):
+                if p in gateways or p == str(UNOWNED):
+                    continue
+                if p in have:
+                    run[p] = 0
+                    continue
+                z3_rows += 1
+                run[p] += 1
+                bad += run[p] == 2
+        z3.append(bad)
+        # Z-4
+        ends = war_ends(evs)
+        stops = {n: (t, ev) for n, (t, why, ev) in ends.items() if why == "stopped"}
+        n_bad = 0
+        for n, (ts, ev) in stops.items():
+            gone = str(ev.summary).split(" stops: ", 1)[1].split(" is no polity", 1)[0].split(", ")
+            for e in evs:
+                if e.t <= ts or e.kind not in ("war", "treaty"):
+                    continue
+                own = (
+                    e.kind == "treaty"
+                    and str(e.summary).split("peace ending ", 1)[-1].split(": ", 1)[0] == n
+                )
+                if own or any(g in str(e.region).split("|") for g in gone):
+                    n_bad += 1
+        agg = sum(1 for w in m.wars if w.name in stops and w.end != stops[w.name][0])
+        agg += sum(
+            1
+            for rb, _, e, _ in m.civil
+            if f"civil war {rb}" in stops and e != stops[f"civil war {rb}"][0]
+        )
+        z4_stops += len(stops)
+        z4_agg += agg
+        z4.append(n_bad + agg)
+        # Z-2
+        for w in cr.war_starts(evs, lambda ev, k: getattr(ev, k)):
+            heads = cr.heads_at(codes, relations, w.t)
+            ca = {codes[p] for p in cr.camp(w.a, heads) if p in codes}
+            cb = {codes[p] for p in cr.camp(w.b, heads) if p in codes}
+            entries = {}
+            for key, side, other in (("a", w.a, cb), ("b", w.b, ca)):
+                g = heads.get(side, side)
+                if g in gateways and w.t >= gateways[g][0] - 1e-9:
+                    entries[key] = (gateways[g][1], other)
+            row = m.controller[int(w.t - T0) - 1]
+            rows.append((m.seed, w, cr.contact(row, ca, cb, ia, ib, water=water, entries=entries)))
+        # L-1-L-5
+        rp = [w for w in m.wars if w.sides == RP and in_window(w)]
+        l1.append(float(len(rp)))
+        l2.append(
+            len({y for w in rp for y in range(int(w.start), int(max(min(w.end, HI), w.start + 1)))})
+            / (HI - LO)
+        )
+        l3.append(max((min(w.end, HI) - w.start for w in rp), default=0.0))
+        i630 = int(630 - T0)
+        sas, rome = codes.get(SAS, -2), codes.get(ROME, -2)
+        l4.append(
+            float(
+                int((m.owner[i630] == sas).sum()) > cr.SURVIVOR_UNITS
+                and int((m.owner[i630] == rome).sum()) > cr.SURVIVOR_UNITS
+            )
+        )
+        ended = [
+            w.end - w.start for w in m.wars if w.kind != "hook" and in_window(w) and w.how != "open"
+        ]
+        l5["L-5 1y"].append(float(np.mean(np.array(ended) <= 1)) if ended else math.nan)
+        l5["L-5 cap"].append(
+            float(np.mean(np.array(ended) >= cr.CAP_YEARS - 1e-9)) if ended else math.nan
+        )
+    crit: dict[str, Any] = {}
+    crit["Z-1"] = cr.criterion("Z-1", {"water units": cr.judge_z(z1)})
+    z2 = cr.audit_summary(rows, seeds)
+    crit["Z-2"] = cr.criterion(
+        "Z-2",
+        {"no land contact": z2["judgment"]},
+        audit={k: v for k, v in z2.items() if k != "judgment"},
+    )
+    crit["Z-3"] = cr.criterion("Z-3", {"polities": cr.judge_z(z3)}, landless_polity_years=z3_rows)
+    crit["Z-4"] = cr.criterion(
+        "Z-4",
+        {"after stop": cr.judge_z(z4)},
+        stopped_wars=z4_stops,
+        aggregate_end_mismatches=z4_agg,
+    )
+    crit["Z-5"] = cr.criterion(
+        "Z-5",
+        {
+            "identity": cr.undecided(
+                "not measurable from a run: scripts/g4_identity.py at the stage"
+            )
+        },
+    )
+    why = "the historical value is not fixed (要確認, §6 1): the members' distribution only"
+    crit["L-1"] = cr.criterion("L-1", {"L-1": cr.undecided(why, **cr.spread(l1))})
+    crit["L-2"] = cr.criterion("L-2", {"L-2": cr.undecided(why, **cr.spread(l2))})
+    crit["L-3"] = cr.criterion("L-3", {"L-3": cr.undecided(why, **cr.spread(l3))})
+    crit["L-4"] = cr.criterion(
+        "L-4", {}, both_survive_630_share=float(np.mean(l4)), members=len(l4)
+    )
+    crit["L-5"] = cr.criterion("L-5", {k: cr.judge_r(v, cr.RANGES[k]) for k, v in l5.items()})
+    return {"members": len(members), "seeds": seeds, "criteria": crit}
+
+
 # -- figures -----------------------------------------------------------------------------
 
 
@@ -996,7 +1182,7 @@ def fig_termination(tm: Mapping[str, Any], figs: Path) -> Path:
         tab = tm[who]["by_duration"]
         keys = list(tab)
         bottom = np.zeros(len(keys))
-        for e in ENDS[:6]:
+        for e in ENDS[:-1]:
             v = np.array([tab[k][e] for k in keys])
             ax.bar(keys, v, bottom=bottom, color=END_COLOURS[e], label=e)
             bottom += np.nan_to_num(v)
@@ -1008,7 +1194,7 @@ def fig_termination(tm: Mapping[str, Any], figs: Path) -> Path:
         al = tm[who]["all"]
         ax.set_title(
             f"{who}: all {al['n']} ended wars: "
-            + ", ".join(f"{e} {al[e]:.2f}" for e in ENDS[:6] if al[e] > 0),
+            + ", ".join(f"{e} {al[e]:.2f}" for e in ENDS[:-1] if al[e] > 0),
             fontsize=9,
         )
     axes[0].legend(fontsize=8, loc="lower right")
@@ -1428,8 +1614,11 @@ def fig_dyad(dy: Mapping[str, Any], figs: Path) -> Path:
 # -- entry -------------------------------------------------------------------------------
 
 
-def analyse(paths: DataPaths, runs: Path, numbers_name: str = "dist.json") -> dict[str, Any]:
-    """The figures (``FIG_PREFIX``) and the numbers ``runs/<numbers_name>``."""
+def analyse(
+    paths: DataPaths, runs: Path, numbers_name: str = "dist.json", out: Path | None = None
+) -> dict[str, Any]:
+    """The figures (``FIG_PREFIX``) and the numbers ``<out or runs>/<numbers_name>`` (with
+    the evaluation criteria, :func:`regional_criteria`)."""
     figs = paths.cache_dir("figures")
     figs.mkdir(parents=True, exist_ok=True)
     directory = next(p.parent for p in sorted(runs.glob("*/*/manifest.json")))
@@ -1620,7 +1809,14 @@ def analyse(paths: DataPaths, runs: Path, numbers_name: str = "dist.json") -> di
         },
         "figures": [str(p) for p in paths_out],
     }
-    (runs / numbers_name).write_text(json.dumps(numbers, indent=1, default=float))
+    numbers["criteria"] = regional_criteria(ens, members, h, units, land, codes)
+    for line in cr.table(numbers["criteria"]["criteria"]):
+        print("  " + line, flush=True)
+    dest = out or runs
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / numbers_name).write_text(
+        json.dumps(numbers, indent=1, default=float, ensure_ascii=False)
+    )
     for p in paths_out:
         print(p)
     return numbers

@@ -52,6 +52,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
 
+import criteria as cr  # noqa: E402
+from criteria import G6_HOLD_YEARS, SETTLED_HERDERS  # noqa: E402
 from eranshahr.data import DataPaths  # noqa: E402
 
 T0, T1, BRANCH = 0, 200, 1
@@ -177,6 +179,7 @@ class Member:
     exhaustion: dict[str, list[Any]]
     onset: dict[str, list[Any]]
     extra: dict[str, dict[str, list[Any]]] = field(default_factory=dict)
+    controller: np.ndarray | None = None  # (years, units) codes (of ``codes``), if loaded
     _pol: dict[tuple[int, str], dict[str, float]] | None = None
 
     def code(self, p: str) -> int:
@@ -209,17 +212,34 @@ def table(d: Path, name: str) -> dict[str, list[Any]]:
     return pq.read_table(f).to_pydict() if f.exists() else {}
 
 
-def load_member(d: Path, geo: Geo, extra: Sequence[str] = ()) -> Member:
-    b = pq.read_table(d / "borders.parquet", columns=["t", "unit", "owner"])
+def load_member(d: Path, geo: Geo, extra: Sequence[str] = (), controller: bool = False) -> Member:
+    b = pq.read_table(
+        d / "borders.parquet",
+        columns=["t", "unit", "owner", *(["controller"] if controller else [])],
+    )
     t = np.asarray(b["t"].to_numpy(), dtype=np.int64) - T0
     units = b["unit"].to_pylist()
     enc = b["owner"].dictionary_encode().combine_chunks()
     codes = [str(x) for x in enc.dictionary.to_pylist()]
     idx = enc.indices.to_numpy()
+    cols = [geo.col[u] for u in units]
     owner = np.full((YEARS, len(geo.ids)), -1, dtype=np.int32)
-    owner[t, [geo.col[u] for u in units]] = idx
+    owner[t, cols] = idx
+    ctrl = None
+    if controller:
+        ce = b["controller"].dictionary_encode().combine_chunks()
+        pos = {p: k for k, p in enumerate(codes)}
+        for p in ce.dictionary.to_pylist():
+            if str(p) not in pos:
+                pos[str(p)] = len(codes)
+                codes.append(str(p))
+        remap = np.array([pos[str(p)] for p in ce.dictionary.to_pylist()], dtype=np.int32)
+        ctrl = np.full_like(owner, -1)
+        ctrl[t, cols] = remap[ce.indices.to_numpy()]
     evs = json.loads((d / "events.json").read_text())
-    evs = [e for e in evs if e["system"] == "borders"]
+    # the border model's events, and every war_stopped: runs before docs/p6-borders.md
+    # §13.26 1 (g6-r4, g6-dist-*) have it from the war system only (review 2026-12-18, 3)
+    evs = [e for e in evs if e["system"] == "borders" or e["kind"] == "war_stopped"]
     m = Member(
         int(d.name.split("-")[1]),
         owner,
@@ -230,18 +250,21 @@ def load_member(d: Path, geo: Geo, extra: Sequence[str] = ()) -> Member:
         table(d, "cohesion"),
         table(d, "war_exhaustion"),
         table(d, "war_onset"),
+        controller=ctrl,
     )
     for name in extra:
         m.extra[name] = table(d, name)
     return m
 
 
-def members(run: Path, geo: Geo, extra: Sequence[str] = ()) -> list[Member]:
+def members(
+    run: Path, geo: Geo, extra: Sequence[str] = (), controller: bool = False
+) -> list[Member]:
     ds = sorted(
         (d for d in (run / "members" / "members").glob("seed-*") if d.name.split("-")[1].isdigit()),
         key=lambda p: int(p.name.split("-")[1]),
     )
-    return [load_member(d, geo, extra) for d in ds if (d / "run.json").exists()]
+    return [load_member(d, geo, extra, controller) for d in ds if (d / "run.json").exists()]
 
 
 def cause(ev: dict[str, Any], name: str) -> Any:
@@ -279,8 +302,10 @@ def wars_of(m: Member) -> list[War]:
     for e in m.events:
         if e["kind"] == "treaty":
             treaties[e["summary"].split("peace ending ", 1)[1].split(": ", 1)[0]] = e
-        elif e["kind"] == "war_stopped":
-            stops.setdefault(e["summary"].split(" stops: ", 1)[0], e)
+        elif e["kind"] == "war_stopped":  # the first, of either system
+            name = e["summary"].split(" stops: ", 1)[0]
+            if name not in stops or e["t"] < stops[name]["t"]:
+                stops[name] = e
 
     def war(name: str, sides: tuple[str, str], t: float, kind: str, onset: Any) -> War:
         tr, st = treaties.get(name), stops.get(name)
@@ -325,14 +350,22 @@ def capital_at(caps: dict[str, list[tuple[float, str]]], p: str, t: float) -> st
 
 
 def a_cap(ms: Sequence[Member]) -> dict[str, Any]:
-    """Which limit of the soldiers binds; the army without the 1 % cap."""
+    """Which limit of the settled soldiers binds; the army without the 1 % cap. With
+    herder mobilisation (G6 fix 2, the ``herders`` columns) the cap is the settled one,
+    ``mobilization · (population - herders)``, against the grain soldiers (``tax / cost``);
+    the herders' soldiers come on top (review 2026-12-18, 4). ``cap_binds_share_old_rule``:
+    whether the cap of the rule before fix 2 (``mobilization · population``) would bind."""
     rows = []
     for m in ms:
         pt = m.polity
+        h_col = pt.get("herders")
+        hs_col = pt.get("herder_soldiers")
         for i in range(len(pt["t"])):
             if pt["t"][i] < BRANCH or pt["population"][i] <= 0:
                 continue
             pop, tax, sol = pt["population"][i], pt["tax"][i], pt["soldiers"][i]
+            h = min(float(h_col[i]), pop) if h_col is not None else 0.0
+            hs = float(hs_col[i]) if hs_col is not None else 0.0
             rows.append(
                 (
                     m.seed,
@@ -340,17 +373,24 @@ def a_cap(ms: Sequence[Member]) -> dict[str, Any]:
                     pt["polity"][i],
                     pop,
                     max(tax, 0.0) / SOLDIER_COST,
-                    MOBILIZATION * pop,
+                    MOBILIZATION * (pop - h),
                     sol,
+                    hs,
+                    MOBILIZATION * pop,
                 )
             )
     pop = np.array([r[3] for r in rows])
     grain = np.array([r[4] for r in rows])
     cap = np.array([r[5] for r in rows])
     capped = grain > cap * (1 + 1e-9)
+    old_cap = np.array([r[8] for r in rows])
     out: dict[str, Any] = {
         "polity_years": len(rows),
         "cap_binds_share": float(capped.mean()),
+        "cap_binds_share_old_rule": float((grain > old_cap * (1 + 1e-9)).mean()),
+        "herder_soldiers_share": float(
+            sum(r[7] for r in rows) / max(sum(r[6] for r in rows), 1e-9)
+        ),
         "cap_binds_share_pop_weighted": float((pop * capped).sum() / pop.sum()),
         "grain_over_cap_quantiles_when_capped": q((grain / cap)[capped]),
         "soldiers_per_person_when_grain_binds": q((grain / pop)[~capped]),
@@ -1111,7 +1151,7 @@ def herder_polities(ms: Sequence[Member], share: float = 0.5) -> list[str]:
 
 def a_herders(ms: Sequence[Member], geo: Geo, herders: Sequence[str]) -> dict[str, Any]:
     """G6 fix 2 (``docs/g6-expansion-diagnosis.md`` §15): the Xiongnu's soldiers per head
-    and the Han:Xiongnu ratio (at the branch and at the onsets of their wars), the
+    and the Han:Xiongnu ratio (at the branch and the year before the onsets of their wars), the
     Xiongnu's last year with land, and the fate of the herder polities (``herders``: alive
     at 200, land at 1 and 200, soldiers at the branch)."""
     x_ratio, hx_branch, hx_onset, last = [], [], [], []
@@ -1125,8 +1165,8 @@ def a_herders(ms: Sequence[Member], geo: Geo, herders: Sequence[str]) -> dict[st
         if rx and rh and rx["soldiers"] > 0:
             hx_branch.append(rh["soldiers"] / rx["soldiers"])
         for w in wars_of(m):
-            if set(w.sides) == {HAN, XIONGNU}:
-                a, b = m.prow(HAN, int(w.start)), m.prow(XIONGNU, int(w.start))
+            if set(w.sides) == {HAN, XIONGNU}:  # the year before the onset (a_war_outcomes)
+                a, b = m.prow(HAN, int(w.start) - 1), m.prow(XIONGNU, int(w.start) - 1)
                 if a and b and b["soldiers"] > 0:
                     hx_onset.append(a["soldiers"] / b["soldiers"])
         kx = m.code(XIONGNU)
@@ -1303,6 +1343,392 @@ def compare_runs(
     return out
 
 
+# ----------------------------------------------------------------------------- criteria
+
+
+@dataclass
+class Reference:
+    """What the criteria need beyond the runs (``world_reference``): the units (land
+    km², latitude, longitude span, water), the adjacency with the pairs touching only across
+    water, the client relations and the timeline's owners (years 0-200)."""
+
+    ids: list[str]
+    land: np.ndarray
+    lat: np.ndarray
+    lon_span: np.ndarray
+    water: np.ndarray
+    ia: np.ndarray
+    ib: np.ndarray
+    sea: np.ndarray  # per adjacency row
+    relations: list[tuple[str, str, float, float]]
+    tl_codes: list[str]
+    tl_owner: np.ndarray  # (years, units)
+    herding_land: np.ndarray | None = None
+    """G-6: per unit, the land (km²) of its herding nodes at year 1; ``None``: not recorded."""
+
+
+def world_reference(path: Path) -> Reference:
+    """The globe's reference (:class:`Reference`), built once from the world inputs and the
+    timeline (``g6_run.geography``, ``world_history``) and cached in ``path`` (npz). A
+    ``herding.npz`` next to it (``unit``, ``land_km2``: the herding land per unit at year 1)
+    gives G-6."""
+    if not path.exists():
+        from g6_run import geography, timeline_matrix
+        from scenarios.world import world_inputs
+        from scenarios.world_borders import world_history
+
+        inputs = world_inputs()
+        hist = world_history(inputs)
+        g = geography(inputs, hist.units)
+        col = {u: k for k, u in enumerate(g.ids)}
+        pairs = sorted(
+            {(min(col[a], col[b]), max(col[a], col[b])) for a, bs in g.adj.items() for b in bs}
+        )
+        sea = [frozenset((g.ids[i], g.ids[j])) in g.sea_pairs for i, j in pairs]
+        rel = [r for r in hist.relations if r.kind == "client"]
+        codes: dict[str, int] = {}
+        tl = timeline_matrix(hist.timeline, hist.units, codes)
+        tl_codes = [""] * len(codes)
+        for k, v in codes.items():
+            tl_codes[v] = k
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            path,
+            ids=np.array(g.ids), land=g.land / 1e6, lat=g.lat, lon_span=g.lon_span, water=g.water,
+            edges=np.array(pairs), sea=np.array(sea),
+            rel_a=np.array([str(r.a) for r in rel]), rel_b=np.array([str(r.b) for r in rel]),
+            rel_start=np.array([float(r.start) for r in rel]),
+            rel_end=np.array([float(r.end) if r.end is not None else math.inf for r in rel]),
+            tl_codes=np.array(tl_codes), tl_owner=tl,
+        )  # fmt: skip
+    z = np.load(path, allow_pickle=False)
+    herding = None
+    hf = path.parent / "herding.npz"
+    if hf.exists():
+        h = np.load(hf, allow_pickle=False)
+        ids = [str(x) for x in z["ids"]]
+        herding = np.zeros(len(ids))
+        pos = {u: k for k, u in enumerate(ids)}
+        for u, a in zip(h["unit"].tolist(), h["land_km2"].tolist(), strict=True):
+            herding[pos[str(u)]] = a
+    return Reference(
+        [str(x) for x in z["ids"]], z["land"], z["lat"], z["lon_span"], z["water"].astype(bool),
+        z["edges"][:, 0], z["edges"][:, 1], z["sea"].astype(bool),
+        list(zip([str(x) for x in z["rel_a"]], [str(x) for x in z["rel_b"]],
+                 z["rel_start"].tolist(), z["rel_end"].tolist(), strict=True)),
+        [str(x) for x in z["tl_codes"]], z["tl_owner"], herding,
+    )  # fmt: skip
+
+
+def areas_by_code(owner: np.ndarray, land: np.ndarray, n: int, none: int) -> np.ndarray:
+    """(years, codes) land (km²) per owner; the unowned column is 0."""
+    out = np.stack([np.bincount(row, weights=land, minlength=n)[:n] for row in owner])
+    if none >= 0:
+        out[:, none] = 0.0
+    return out
+
+
+def turnover_of(owner: np.ndarray, land: np.ndarray, none: int, a: int, b: int) -> float:
+    """The share of the land held at ``a`` that another polity (not unowned) holds at ``b``
+    (``g6_run.turnover``)."""
+    i, j = a - T0, b - T0
+    held = owner[i] != none
+    other = held & (owner[j] != owner[i]) & (owner[j] != none)
+    tot = land[held].sum()
+    return float(land[other].sum() / tot) if tot else math.nan
+
+
+def timeline_values(ref: Reference) -> dict[str, float]:
+    """The timeline's values of G-1, G-3, G-4 and G-12 (measured as in the model)."""
+    none = ref.tl_codes.index(NONE) if NONE in ref.tl_codes else -1
+    a = areas_by_code(ref.tl_owner, ref.land, len(ref.tl_codes), none)
+    gain = (a[BRANCH + 50 :] - a[BRANCH:-50]).max()
+    return {
+        "polities_200": float((a[T1 - T0] > 0).sum()),
+        "largest_200_Mkm2": float(a[T1 - T0].max() / 1e6),
+        "largest_1_200_Mkm2": float(a[BRANCH - T0 :].max() / 1e6),
+        "gain_50y_Mkm2": float(gain / 1e6),
+        "turnover_1_101": turnover_of(ref.tl_owner, ref.land, none, 1, 101),
+        "turnover_100_200": turnover_of(ref.tl_owner, ref.land, none, 100, 200),
+        "turnover_0_100": turnover_of(ref.tl_owner, ref.land, none, 0, 100),
+    }
+
+
+def stop_audit(m: Member) -> tuple[int, int, int]:
+    """Z-4 for a member: (stopped wars, events after a stop that count a stopped war or a
+    gone side: a peace of the war, a war or peace with a gone side, the aggregate's end
+    differing from the stop)."""
+    stops: dict[str, dict[str, Any]] = {}
+    for e in m.events:
+        if e["kind"] == "war_stopped":
+            n = e["summary"].split(" stops: ", 1)[0]
+            if n not in stops or e["t"] < stops[n]["t"]:
+                stops[n] = e
+    bad = 0
+    for n, st in stops.items():
+        gone = st["summary"].split(" stops: ", 1)[1].split(" is no polity", 1)[0].split(", ")
+        for e in m.events:
+            if e["t"] <= st["t"] or e["kind"] not in ("war", "treaty"):
+                continue
+            sides = str(e.get("region", "")).split("|")
+            own = (
+                e["kind"] == "treaty"
+                and e["summary"].split("peace ending ", 1)[-1].split(": ", 1)[0] == n
+            )
+            if own or any(g in sides for g in gone):
+                bad += 1
+    agg = sum(1 for w in wars_of(m) if w.name in stops and w.end != stops[w.name]["t"])
+    return len(stops), bad, agg
+
+
+def g5_rows(m: Member, geo: Geo) -> list[tuple[float, bool]]:
+    """G-5: per interstate war ended by a peace (from the branch), the soldiers' ratio the
+    year before the onset (the larger side over the smaller) and whether the larger side
+    gained land on net by the peace (the ``cessions`` of the war, km²)."""
+    ce = m.cessions
+    gained: dict[tuple[str, str], float] = defaultdict(float)
+    for i in range(len(ce.get("t", []))):
+        a = geo.land[geo.col[ce["unit"][i]]]
+        gained[(ce["war"][i], ce["owner_after"][i])] += a
+        gained[(ce["war"][i], ce["owner_before"][i])] -= a
+    out = []
+    for w in wars_of(m):
+        if w.kind == "civil" or w.treaty is None or w.start < BRANCH:
+            continue
+        a, b = w.sides
+        ra, rb = m.prow(a, int(w.start) - 1), m.prow(b, int(w.start) - 1)
+        if ra is None or rb is None:
+            continue
+        sa, sb = ra["soldiers"], rb["soldiers"]
+        if max(sa, sb) <= 0:
+            continue
+        big = a if sa >= sb else b
+        ratio = max(sa, sb) / max(min(sa, sb), 1e-9)
+        out.append((ratio, gained[(w.name, big)] > 0))
+    return out
+
+
+def g6_shares(m: Member, herd: np.ndarray) -> dict[str, float] | None:
+    """G-6 for a member: the share of the herding land (fixed at year 1) held by settled
+    polities (herders / population < 0.5, the ``polity`` table's ``herders``), per year,
+    over (a) all of it and (b) the part some polity held at year 1; ``None`` without the
+    ``herders`` column (the herder-free runs need the livelihoods' table)."""
+    pol = m.polity
+    if "herders" not in pol:
+        return None
+    settled: dict[int, set[int]] = defaultdict(set)
+    for i in range(len(pol["t"])):
+        pop = pol["population"][i]
+        if pop > 0 and pol["herders"][i] / pop < SETTLED_HERDERS:
+            k = m.code(pol["polity"][i])
+            if k >= 0:
+                settled[int(pol["t"][i])].add(k)
+    none = m.code(NONE)
+    held1 = m.owner[BRANCH - T0] != none
+    tot_a, tot_b = herd.sum(), herd[held1].sum()
+    share: dict[str, list[float]] = {"a": [], "b": []}
+    for y in range(BRANCH, T1 + 1):
+        s = np.isin(m.owner[y - T0], list(settled[y]))
+        share["a"].append(float(herd[s].sum() / tot_a) if tot_a else math.nan)
+        share["b"].append(float(herd[s & held1].sum() / tot_b) if tot_b else math.nan)
+    lo, hi = (y - BRANCH for y in G6_HOLD_YEARS)
+    out: dict[str, float] = {}
+    for den, v in share.items():
+        out[f"{den}_200"] = v[-1] - v[0]
+        out[f"{den}_hold"] = float(np.mean(v[lo : hi + 1])) - v[0]
+        out[f"{den}_max"] = max(v) - v[0]
+        out[f"{den}_1"] = v[0]
+    return out
+
+
+def a_criteria(ms: Sequence[Member], geo: Geo, ref: Reference, run: Path) -> dict[str, Any]:
+    """The evaluation criteria v1 (``docs/evaluation-criteria.md`` §2-§3) of a global run:
+    per ID the values per member, the members in range and the judgment (``criteria.py``).
+    The members need the controllers (``members(..., controller=True)``)."""
+    if ref.ids != geo.ids:
+        raise ValueError("the reference's units differ from the runs' geography")
+    tlv = timeline_values(ref)
+    seeds = [m.seed for m in ms]
+    v: dict[str, list[float]] = defaultdict(list)
+    z1: list[int] = []
+    z3: list[int] = []
+    z3_rows = 0
+    z4: list[int] = []
+    z4_stops = z4_agg = 0
+    contacts: list[tuple[int, cr.WarStart, str]] = []
+    g5: list[tuple[int, float, bool]] = []
+    g6: dict[str, list[float]] = defaultdict(list)
+    big_names: list[str] = []
+    polar = np.abs(ref.lat) > cr.POLAR_LAT
+    dateline = ref.lon_span > 180.0
+    for m in ms:
+        assert m.controller is not None
+        none = m.code(NONE)
+        nc = len(m.codes)
+        a = areas_by_code(m.owner, geo.land, nc, none)
+        b1, e = BRANCH - T0, T1 - T0
+        v["G-1"].append(float((a[e] > 0).sum()))
+        alive1 = np.flatnonzero(a[b1] > 0)
+        v["G-2"].append(float(np.mean(a[e, alive1] > 0)))
+        v["G-3 largest"].append(float(a[e].max() / 1e6))
+        v["G-3 gain 50y"].append(float((a[b1 + 50 :] - a[b1:-50]).max() / 1e6))
+        v["G-4 1-101"].append(turnover_of(m.owner, geo.land, none, 1, 101))
+        v["G-4 100-200"].append(turnover_of(m.owner, geo.land, none, 100, 200))
+        rb = [k for k, p in enumerate(m.codes) if rebel(p)]
+        tot = a[b1:].sum(axis=1)
+        share = a[b1:, rb].sum(axis=1) / np.where(tot > 0, tot, 1.0) if rb else np.zeros(len(tot))
+        v["G-10 200"].append(float(share[-1]))
+        v["G-10 max"].append(float(share.max()))
+        v["G-11"].append(a_flicker([m])["reverted_share"])
+        ws = [w for w in wars_of(m) if w.kind != "civil" and w.start >= BRANCH]
+        ended = [w.end - w.start for w in ws if w.end <= T1]
+        v["G-9 1y"].append(float(np.mean(np.array(ended) <= 1)) if ended else math.nan)
+        v["G-9 cap"].append(
+            float(np.mean(np.array(ended) >= cr.CAP_YEARS - 1e-9)) if ended else math.nan
+        )
+        # G-7, G-8: the 12 largest polities of year 1 (the same map in every member)
+        if not big_names:
+            big_names = [m.codes[k] for k in np.argsort(-a[b1])[: cr.BIG_POLITIES] if a[b1, k] > 0]
+        n_w = n_y = n_war = 0
+        for p in big_names:
+            k = m.code(p)
+            alive = set((np.flatnonzero(a[b1:, k] > 0) + BRANCH).tolist()) if k >= 0 else set()
+            if len(alive) < cr.BIG_MIN_YEARS:
+                continue
+            mine = [w for w in ws if p in w.sides and int(w.start) in alive]
+            at = {
+                y
+                for w in ws
+                if p in w.sides
+                for y in range(int(w.start), int(max(min(w.end, T1 + 1), w.start + 1)))
+            }
+            n_w += len(mine)
+            n_y += len(alive)
+            n_war += len(at & alive)
+        v["G-7"].append(100.0 * n_w / n_y if n_y else math.nan)
+        v["G-8"].append(n_war / n_y if n_y else math.nan)
+        g5 += [(m.seed, r, g) for r, g in g5_rows(m, geo)]
+        if ref.herding_land is not None:
+            sh = g6_shares(m, ref.herding_land)
+            for k_, x in (sh or {}).items():
+                g6[k_].append(x)
+        # Z-1: water, polar and date-line units ever owned or controlled
+        held = ((m.owner != none) | (m.controller != none)).any(axis=0)
+        z1.append(int((held & (ref.water | polar | dateline)).sum()))
+        # Z-3: polities in the polity table (from the branch) holding no unit, > 1 year
+        holders = [
+            set(np.unique(m.owner[y]).tolist()) | set(np.unique(m.controller[y]).tolist())
+            for y in range(YEARS)
+        ]
+        run_len: dict[str, int] = defaultdict(int)
+        last: dict[str, int] = {}
+        bad = 0
+        pt = m.polity
+        for i in sorted(range(len(pt["t"])), key=lambda i: pt["t"][i]):
+            t, p = int(pt["t"][i]), pt["polity"][i]
+            if t < BRANCH:
+                continue
+            if m.code(p) in holders[t - T0]:
+                run_len[p] = 0
+                continue
+            z3_rows += 1
+            run_len[p] = run_len[p] + 1 if last.get(p) == t - 1 else 1
+            last[p] = t
+            bad += run_len[p] == 2
+        z3.append(bad)
+        # Z-4
+        n_stop, n_bad, n_agg = stop_audit(m)
+        z4_stops += n_stop
+        z4_agg += n_agg
+        z4.append(n_bad + n_agg)
+        # Z-2: both camps' land contact the year before each onset and renewal
+        for w in cr.war_starts(m.events, lambda ev, k: ev[k]):
+            if w.t < BRANCH:
+                continue
+            heads = cr.heads_at(m.codes, ref.relations, w.t)
+            ca = {m.code(p) for p in cr.camp(w.a, heads)} - {-1}
+            cb = {m.code(p) for p in cr.camp(w.b, heads)} - {-1}
+            c = cr.contact(m.controller[int(w.t) - 1 - T0], ca, cb, ref.ia, ref.ib, ref.sea)
+            contacts.append((m.seed, w, c))
+    crit: dict[str, Any] = {}
+    crit["Z-1"] = cr.criterion("Z-1", {"units": cr.judge_z(z1)})
+    z2 = cr.audit_summary(contacts, seeds)
+    crit["Z-2"] = cr.criterion(
+        "Z-2",
+        {"no land contact": z2["judgment"]},
+        audit={k: x for k, x in z2.items() if k != "judgment"},
+    )
+    crit["Z-3"] = cr.criterion("Z-3", {"polities": cr.judge_z(z3)}, landless_polity_years=z3_rows)
+    crit["Z-4"] = cr.criterion(
+        "Z-4",
+        {"after stop": cr.judge_z(z4)},
+        stopped_wars=z4_stops,
+        aggregate_end_mismatches=z4_agg,
+    )
+    crit["Z-5"] = cr.criterion(
+        "Z-5",
+        {
+            "identity": cr.undecided(
+                "not measurable from a run: scripts/g4_identity.py at the stage"
+            )
+        },
+    )
+    summ = json.loads((run / "summary.json").read_text()) if (run / "summary.json").exists() else {}
+    crit["D-1"] = cr.criterion(
+        "D-1", {}, timing=summ.get("timing", "not recorded in the run's summary.json")
+    )
+    for cid in ("G-1", "G-2", "G-7", "G-8", "G-11"):
+        crit[cid] = cr.criterion(cid, {cid: cr.judge_r(v[cid], cr.RANGES[cid])})
+    for cid, subs in (("G-3", ("largest", "gain 50y")), ("G-4", ("1-101", "100-200")),
+                      ("G-9", ("1y", "cap")), ("G-10", ("200", "max"))):  # fmt: skip
+        crit[cid] = cr.criterion(
+            cid,
+            {f"{cid} {s_}": cr.judge_r(v[f"{cid} {s_}"], cr.RANGES[f"{cid} {s_}"]) for s_ in subs},
+        )
+    crit["G-7"]["big_polities"] = big_names
+    crit["G-8"]["big_polities"] = big_names
+    # G-5 (D): the share of the larger side's net gains, by the soldiers' ratio
+    bins = {}
+    for lo, hi in (*cr.G5_BINS, (cr.G5_ASYMMETRIC, math.inf)):
+        sel = [(s_, g) for s_, r, g in g5 if lo <= r < hi]
+        per = [
+            np.mean([g for s2, g in sel if s2 == s_])
+            for s_ in seeds
+            if any(s2 == s_ for s2, _ in sel)
+        ]
+        bins[f"{lo:g}-{hi:g}"] = {
+            "wars": len(sel),
+            "larger_gains_share": round(float(np.mean([g for _, g in sel])), 4)
+            if sel
+            else math.nan,
+            "member_median": round(float(np.median(per)), 4) if per else math.nan,
+        }
+    crit["G-5"] = cr.criterion("G-5", {}, by_ratio=bins, guide=list(cr.G5_GUIDE),
+                               soldiers="the year before the onset; wars ended by a peace")  # fmt: skip
+    if ref.herding_land is None:
+        crit["G-6"] = cr.criterion("G-6", {"G-6": cr.undecided(
+            "missing observation: the herding nodes of year 1 (livelihoods.labour) are not stored by any run; "
+            "needs a one-year run of the branch recording them (not run)")})  # fmt: skip
+    elif not g6:
+        crit["G-6"] = cr.criterion("G-6", {"G-6": cr.undecided(
+            "missing observation: no herders column (herder mobilisation off): the settled polities need "
+            "the livelihoods per polity and year")})  # fmt: skip
+    else:
+        crit["G-6"] = cr.criterion(
+            "G-6", {"G-6 (a)": cr.judge_r(g6["a_200"], cr.RANGES["G-6"])},
+            denominator_b=cr.spread(g6["b_200"]), hold_181_200=cr.spread(g6["a_hold"]),
+            yearly_max=cr.spread(g6["a_max"]), share_1=cr.spread(g6["a_1"]),
+        )  # fmt: skip
+    hist = {
+        "polities 200": ("G-1", tlv["polities_200"]),
+        "largest 200": ("G-3 largest", tlv["largest_200_Mkm2"]),
+        "turnover 1-101": ("G-4 1-101", tlv["turnover_1_101"]),
+        "turnover 100-200": ("G-4 100-200", tlv["turnover_100_200"]),
+    }
+    crit["G-12"] = cr.criterion("G-12", {k: cr.judge_e(v[x], h) for k, (x, h) in hist.items()})
+    return {"members": len(ms), "seeds": seeds, "timeline": tlv, "criteria": crit}
+
+
 # ----------------------------------------------------------------------------- main
 
 
@@ -1323,11 +1749,33 @@ def main() -> int:
                     help="the directory under runs/ of compare.json (keeps an earlier one's)")  # fmt: skip
     ap.add_argument("--compare-fig", default="g6_dist_compare",
                     help="the comparison figure's name (keeps an earlier one's)")  # fmt: skip
+    ap.add_argument("--criteria", type=Path, nargs="+", default=None,
+                    help="only the evaluation criteria v1 of these runs (docs/evaluation-criteria.md)")  # fmt: skip
+    ap.add_argument("--criteria-out", default="g6-criteria-analysis",
+                    help="the directory under runs/ of criteria.json and the reference")  # fmt: skip
     args = ap.parse_args()
     out_dir = paths.cache_dir("runs", "g6-diag-analysis")
     out_dir.mkdir(parents=True, exist_ok=True)
     figs = paths.cache_dir("figures")
     geo = load_geo(out_dir / "geo.npz")
+    if args.criteria:
+        crit_dir = paths.cache_dir("runs", args.criteria_out)
+        crit_dir.mkdir(parents=True, exist_ok=True)
+        ref = world_reference(crit_dir / "reference.npz")
+        f = crit_dir / "criteria.json"
+        cres: dict[str, Any] = json.loads(f.read_text()) if f.exists() else {}
+        for run in args.criteria:
+            ms = members(run, geo, controller=True)
+            cres[run.name] = {"run": str(run), **a_criteria(ms, geo, ref, run)}
+            cres[run.name]["cap"] = {
+                k: v for k, v in a_cap(ms).items() if not k.startswith("_") and k != "per_polity"
+            }
+            print(f"criteria {run.name}: {len(ms)} members", flush=True)
+            for line in cr.table(cres[run.name]["criteria"]):
+                print("  " + line, flush=True)
+            f.write_text(json.dumps(cres, indent=1, default=str, ensure_ascii=False))
+        print(f"wrote {f}", flush=True)
+        return 0
     if args.compare:
         dist_dir = paths.cache_dir("runs", args.compare_out)
         dist_dir.mkdir(parents=True, exist_ok=True)

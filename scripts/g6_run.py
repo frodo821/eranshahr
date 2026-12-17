@@ -23,7 +23,7 @@ regional ``ModelledOnset`` on the globe, branching from the G5 historical mode a
 4. Figures ``data/cache/figures/<fig>_*.png`` (and ``<fig>_polities.mp4``; ``--fig``, default
    ``g6``: the first runs' figures; ``g6r4`` for ``runs/g6-r4``).
 
-Writes ``summary.json`` to ``--out``.
+Writes ``summary.json`` to ``--out`` (``--analyse-only --summary-out PATH``: to PATH instead).
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 
+import criteria as cr  # noqa: E402
 from eranshahr.analysis import Ensemble, run_ensemble  # noqa: E402
 from eranshahr.data import DataPaths  # noqa: E402
 from eranshahr.data.landmask import land_fraction_raster  # noqa: E402
@@ -92,6 +93,9 @@ END_COLOURS = {
 P = BorderModelParams(**WORLD_ONSET_PARAMS)
 CAP_YEARS = float(P.onset_max_years)  # type: ignore[arg-type]
 FIG = "g6"
+FIGURES = True
+MOBILIZATION = 0.01  # PolityParams.mobilization (every scenario here)
+SOLDIER_COST = 1500.0  # PolityParams.soldier_cost, kg of grain a year
 
 
 class WorldModelledDistance(WorldModelled):
@@ -299,6 +303,7 @@ class Member:
     capitals: int
     events: Counter[str] = field(default_factory=Counter)
     cessions: list[tuple[float, str, str, str, str]] = field(default_factory=list)
+    events_list: list[Any] = field(default_factory=list)
 
 
 def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Member:
@@ -376,11 +381,10 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
             capitals += 1
     onset = {k: np.asarray(v) for k, v in ens.table(seed, "war_onset").to_pydict().items()}
     rows: dict[tuple[float, str], dict[str, Any]] = {}
-    for r in (
-        ens.table(seed, "polity")
-        .select(["t", "polity", "population", "soldiers", "military_strength", "at_war"])
-        .to_pylist()
-    ):
+    pt = ens.table(seed, "polity")
+    cols = ["t", "polity", "population", "soldiers", "military_strength", "at_war", "tax"]
+    cols += [c for c in ("herders", "herder_soldiers") if c in pt.column_names]
+    for r in pt.select(cols).to_pylist():
         rows[(float(r["t"]), str(r["polity"]))] = r
     cess = ens.table(seed, "cessions")
     cl: list[tuple[float, str, str, str, str]] = []
@@ -390,7 +394,7 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
             zip(c["t"], c["war"], c["unit"], c["owner_before"], c["owner_after"], strict=True)
         )
     return Member(seed, owner, controller, spells, onset, rows, crises, secessions, joins, capitals,
-                  Counter(ev.kind for ev in evs), cl)  # fmt: skip
+                  Counter(ev.kind for ev in evs), cl, evs)  # fmt: skip
 
 
 # ----------------------------------------------------------------------------- statistics
@@ -572,6 +576,23 @@ def onset_terms(
     }  # fmt: skip
 
 
+def cap_binding(rows: Mapping[tuple[float, str], Mapping[str, Any]]) -> tuple[float, float]:
+    """The share of a member's polity-years (from the branch, people > 0) whose settled
+    soldiers reach the settled cap, ``soldiers - herder_soldiers >= mobilization ·
+    (population - herders)`` (the current model; without the herder columns: all
+    soldiers and people), and the share whose grain soldiers would reach the cap of the
+    rule before herder mobilisation, ``tax / soldier_cost >= mobilization · population``
+    (review 2026-12-18, 4)."""
+    now, old = [], []
+    for (t, _), r in rows.items():
+        if t < BRANCH or r["population"] <= 0:
+            continue
+        h, hs = r.get("herders") or 0.0, r.get("herder_soldiers") or 0.0
+        now.append(r["soldiers"] - hs >= MOBILIZATION * (r["population"] - h) * (1 - 1e-6))
+        old.append(r["tax"] / SOLDIER_COST >= MOBILIZATION * r["population"] * (1 - 1e-6))
+    return (float(np.mean(now)), float(np.mean(old))) if now else (math.nan, math.nan)
+
+
 # ----------------------------------------------------------------------------- analysis
 
 
@@ -739,7 +760,8 @@ def analyse(
         "model_100_200": spread([turnover(m.owner, geo.land, none, 100, 200)["net"] for m in members]),
         "model_ever_1_101": spread([turnover(m.owner, geo.land, none, 1, 101)["ever"] for m in members]),
         "model_ever_100_200": spread([turnover(m.owner, geo.land, none, 100, 200)["ever"] for m in members]),
-        "timeline_0_100": turnover(tlm, geo.land, none, 0, 100), "timeline_100_200": turnover(tlm, geo.land, none, 100, 200),
+        "timeline_1_101": turnover(tlm, geo.land, none, 1, 101), "timeline_100_200": turnover(tlm, geo.land, none, 100, 200),
+        "timeline_0_100": turnover(tlm, geo.land, none, 0, 100),  # the pair reported before 2026-12-18
         "cessions_per_member": spread([len(m.cessions) for m in members]),
     }  # fmt: skip
     pops = [
@@ -747,14 +769,12 @@ def analyse(
         for m in members
     ]
     pops_all = [x for v in pops for x in v]
-    capped = []
-    for m in members:
-        prow = [r for (t, _), r in m.polity_rows.items() if t >= BRANCH and r["population"] > 0]
-        capped.append(np.mean([r["soldiers"] >= 0.01 * r["population"] * (1 - 1e-6) for r in prow]))
+    capped = [cap_binding(m.polity_rows) for m in members]
     summary["population"] = {
         "per_polity_200_quantiles": q(pops_all), "max_200": spread([max(v) for v in pops if v]),
         "over_10M_200": spread([sum(x > 1e7 for x in v) for v in pops]),
-        "mobilisation_cap_binding_share": spread(capped),
+        "mobilisation_cap_binding_share": spread([c[0] for c in capped]),
+        "mobilisation_cap_binding_share_old_rule": spread([c[1] for c in capped]),
     }  # fmt: skip
 
     # -- checks: flicker, the date line, the poles, water -----------------------------------
@@ -780,7 +800,31 @@ def analyse(
                 sea_wars.append(
                     (m.seed, w.name, sorted({frozenset(x) for x in touch}, key=str)[:3])
                 )
+    # Z-2 (docs/evaluation-criteria.md): both camps' land contact the year before each onset
+    # and renewal (the check above sees only the wars whose sides touch at the start)
+    col = {u: k for k, u in enumerate(geo.ids)}
+    pairs_ = sorted(
+        {(min(col[a], col[b]), max(col[a], col[b])) for a, bs in geo.adj.items() for b in bs}
+    )
+    ia = np.array([x for x, _ in pairs_], dtype=np.intp)
+    ib = np.array([y for _, y in pairs_], dtype=np.intp)
+    sea = np.array([frozenset((geo.ids[x], geo.ids[y])) in geo.sea_pairs for x, y in pairs_])
+    rel = [(str(r.a), str(r.b), float(r.start), float(r.end) if r.end is not None else math.inf)
+           for r in hist.relations if r.kind == "client"]  # fmt: skip
+    audit: list[tuple[int, cr.WarStart, str]] = []
+    for m in members:
+        for st in cr.war_starts(m.events_list, lambda ev, k: getattr(ev, k)):
+            if st.t < BRANCH:
+                continue
+            heads = cr.heads_at(codes, rel, st.t)
+            camp_a = {codes[p] for p in cr.camp(st.a, heads) if p in codes}
+            camp_b = {codes[p] for p in cr.camp(st.b, heads) if p in codes}
+            row = m.controller[int(st.t - T0) - 1]
+            audit.append((m.seed, st, cr.contact(row, camp_a, camp_b, ia, ib, sea)))
+    contact = cr.audit_summary(audit, [m.seed for m in members])
     summary["checks"] = {
+        "war_contact_audit": {k: v for k, v in contact.items() if k != "judgment"}
+        | {"members_with_wars_without_land_contact": contact["judgment"]["members_with"]},
         "flicker_reverted_share": spread([f["share"] for f in fl]), "flicker_changes": spread([f["changes"] for f in fl]),
         "units_changing_owner_6_or_more": spread([f["units_changing_6_or_more"] for f in fl]),
         "dateline_units": [geo.ids[k] for k in dl], "dateline_units_ever_owned": sum(ever_owned(int(k)) for k in dl),
@@ -937,6 +981,8 @@ def analyse(
     # -- figures ---------------------------------------------------------------------------------
     rep = int(np.argsort([c[0][-1] for c in counts])[len(counts) // 2])
     summary["representative_member"] = members[rep].seed
+    if not FIGURES:
+        return summary
     made = figures(figs, inputs, units, hist, geo, members, codes, codes_r, none, rep, counts, tl_count,
                    ar, tl_area, big, inter, civil, lengths, peace, by_dur, on, stn, reg, summary, say)  # fmt: skip
     summary["figures"] = made
@@ -1404,6 +1450,13 @@ def main() -> int:
     ap.add_argument("--analyse-only", action="store_true")
     ap.add_argument("--timing", action="store_true", help="only the timing of one member each")
     ap.add_argument("--fig", default=FIG, help="prefix of the figures (keeps an earlier run's)")
+    ap.add_argument(
+        "--summary-out",
+        type=Path,
+        default=None,
+        help="with --analyse-only: write the summary here (keeps the run's summary.json)",
+    )
+    ap.add_argument("--no-figures", action="store_true", help="the numbers only")  # fmt: skip
     ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab+herd",
                     help="ab+herd (default: WorldModelled), ab+feed, ab+herd0; ab (g6-rev-ab), a, b, none (g6-rev-none)")  # fmt: skip
     args = ap.parse_args()
@@ -1437,6 +1490,10 @@ def main() -> int:
         summary["ensemble"] = {"members": args.n, "workers": args.workers, "variant": args.variant,
                                "wall_seconds": time.perf_counter() - t, "member_seconds": secs}  # fmt: skip
         summary_path.write_text(json.dumps(summary, indent=1, default=str))
+    if args.summary_out is not None:
+        summary_path = args.summary_out
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+    globals()["FIGURES"] = not args.no_figures
     summary = analyse(out, figs, say, summary)
     summary_path.write_text(json.dumps(summary, indent=1, default=str))
     say(f"wrote {summary_path}")
