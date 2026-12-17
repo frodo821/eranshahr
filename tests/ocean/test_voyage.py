@@ -376,3 +376,137 @@ def test_great_circle_cells_match_dense_sampling() -> None:
         for k, c in enumerate(lc.cells):
             if tuple(c) not in dense:
                 assert (lc.f1[k] - lc.f0[k]) * leg.length < spacing
+
+
+# --- cross current and headway over the whole stretch (owner approval 2026-12-18) ---
+
+BIG = SphericalGeometry(0.0, 44.0, 10.0, 0.3)  # one large cell: the track bends inside it
+P0, P1 = (0.0, 44.24), (10.0, 44.02)  # the great circle peaks near f = 0.25
+
+
+def _one_cell(uw: float, ue: float, vs: float, vn: float, geo: Any = BIG) -> Any:
+    from eranshahr.ocean.voyage import FaceFlow
+
+    return FaceFlow(
+        geo,
+        np.array([[uw, ue]], dtype=float),
+        np.array([[vs], [vn]], dtype=float),
+        np.ones((1, 1), dtype=np.int8),
+    )
+
+
+def _dense(f: Any, p0: Any, p1: Any, speed: float, n: int = 100_001) -> Any:
+    """``(f, v_g, |Q_perp|)`` densely along the leg (the reference truth)."""
+    from eranshahr.ocean.voyage import _Leg
+
+    leg = _Leg(f.geometry, p0, p1)
+    ff = np.linspace(0.0, 1.0, n)
+    x, y, ex, ey = leg.at(ff)
+    ny, nx = f.shape
+    g = f.geometry
+    fx = (x - getattr(g, "west", getattr(g, "x0", 0.0))) / getattr(g, "dlon", getattr(g, "dx", 1))
+    fy = (y - getattr(g, "south", getattr(g, "y0", 0.0))) / getattr(g, "dlat", getattr(g, "dy", 1))
+    c = np.clip(np.floor(fx).astype(int), 0, nx - 1)
+    r = np.clip(np.floor(fy).astype(int), 0, ny - 1)
+    s, t = np.clip(fx - c, 0, 1), np.clip(fy - r, 0, 1)
+    u = f.ux[r, c] * (1 - s) + f.ux[r, c + 1] * s
+    v = f.vy[r, c] * (1 - t) + f.vy[r + 1, c] * t
+    p, q = u * ex + v * ey, u * ey - v * ex
+    return ff, p + np.sqrt(np.maximum(speed**2 - q * q, 0.0)), np.abs(q)
+
+
+def test_no_headway_only_mid_stretch_on_a_sphere() -> None:
+    # a westward 0.8 m/s current and a northward one growing with latitude: |Q| > v
+    # only near the top of the great circle (f ~ 0.25), where v_g < 0
+    f = _one_cell(-0.8, -0.8, -0.25, 0.75)
+    ff, vg, q = _dense(f, P0, P1, V)
+    assert q.max() < V  # never a cross current
+    assert vg.min() < -0.03
+    worst = ff[vg.argmin()]
+    assert 0.1 < worst < 0.4
+    # the superseded check (stretch ends and one midpoint per piece) sees only positive v_g
+    for x in (0.0, 0.5, 1.0):
+        assert vg[round(x * (ff.size - 1))] > 0.03
+    for step in (1e9, 1e5, 1e3, 1.0):
+        r = voyage(f, [P0, P1], V, step=step)
+        assert r.status is LegStatus.ADVERSE
+        assert r.where is not None
+        u, v, _ = f.velocity(np.array([r.where[0]]), np.array([r.where[1]]))
+        assert u[0] ** 2 + v[0] ** 2 > V**2  # a real failing point
+    # the other direction is helped by the westward current
+    assert voyage(f, [P1, P0], V).status is LegStatus.OK
+
+
+def test_cross_current_only_mid_stretch_on_a_sphere() -> None:
+    f = _one_cell(0.3, 0.3, -0.7, 1.3)
+    ff, _vg, q = _dense(f, P0, P1, V)
+    assert q.max() > 1.07 * V
+    assert 0.1 < ff[q.argmax()] < 0.4
+    for x in (0.0, 0.5, 1.0):
+        assert q[round(x * (ff.size - 1))] < 0.91 * V
+    for step in (1e9, 1e3, 1.0):
+        assert voyage(f, [P0, P1], V, step=step).status is LegStatus.CROSS_CURRENT
+    # just slower: the bound certifies the leg
+    assert voyage(f, [P0, P1], 1.2 * V).status is LegStatus.OK
+
+
+def test_plane_extremes_are_at_stretch_ends() -> None:
+    # affine flow along a straight stretch: v_g is concave and |Q_perp| convex, so the
+    # ends decide; the check never needs more points (compare with dense sampling)
+    rng = np.random.default_rng(7)
+    geo = PlanarGeometry(1_000.0, 1_000.0)
+    agree = 0
+    for _ in range(300):
+        uw, ue, vs, vn = rng.uniform(-1.5, 1.5, 4)
+        f = _one_cell(uw, ue, vs, vn, geo)
+        p0, p1 = rng.uniform(0.0, 1_000.0, 2), rng.uniform(0.0, 1_000.0, 2)
+        if np.hypot(*(p1 - p0)) < 1.0:
+            continue
+        _ff, vg, q = _dense(f, p0, p1, V, n=20_001)
+        ends_vg = min(vg[0], vg[-1])
+        ends_q = max(q[0], q[-1])
+        assert q.max() <= ends_q + 1e-12
+        if (q <= V).all():
+            assert vg.min() >= ends_vg - 1e-12
+        truth = (
+            LegStatus.CROSS_CURRENT
+            if (q > V).any()
+            else LegStatus.ADVERSE
+            if (vg <= 0).any()
+            else LegStatus.OK
+        )
+        assert voyage(f, [tuple(p0), tuple(p1)], V, step=1e9).status is truth
+        agree += 1
+    assert agree > 250
+
+
+@pytest.mark.parametrize("lat0", [0.0, 35.0, 62.0, -78.0])
+def test_sphere_status_matches_dense_sampling(lat0: float) -> None:
+    # random affine cell flows on a 3 x 3 grid of 0.5 degree cells and random legs
+    # through it: wherever the dense samples are clear of the limits by 1e-4 m/s, the
+    # status must be theirs
+    rng = np.random.default_rng(int(abs(lat0)) + 1)
+    geo = SphericalGeometry(10.0, lat0, 0.5, 0.5)
+    seen: dict[LegStatus, int] = {}
+    for _ in range(160):
+        ux = rng.uniform(-1.3, 1.3, (3, 4))
+        vy = rng.uniform(-1.3, 1.3, (4, 3))
+        from eranshahr.ocean.voyage import FaceFlow
+
+        f = FaceFlow(geo, ux, vy, np.ones((3, 3), dtype=np.int8))
+        p0 = (10.0 + rng.uniform(0.01, 1.49), lat0 + rng.uniform(0.01, 1.49))
+        p1 = (10.0 + rng.uniform(0.01, 1.49), lat0 + rng.uniform(0.01, 1.49))
+        _ff, vg, q = _dense(f, p0, p1, V, n=50_001)
+        if np.abs(q - V).min() < 1e-4 or np.abs(vg).min() < 1e-4:
+            continue
+        truth = (
+            LegStatus.CROSS_CURRENT
+            if (q > V).any()
+            else LegStatus.ADVERSE
+            if (vg <= 0).any()
+            else LegStatus.OK
+        )
+        assert voyage(f, [p0, p1], V, step=1e9).status is truth
+        seen[truth] = seen.get(truth, 0) + 1
+    assert sum(seen.values()) > 60
+    assert len(seen) == 3

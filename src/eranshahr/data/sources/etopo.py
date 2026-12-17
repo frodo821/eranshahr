@@ -19,6 +19,13 @@ in strips of block rows, so a global extract never holds the whole file).
 
 Cache keys: the 60" source has its own ``version`` (``2022v1-60s-surface``), so its
 products never share a key with the 15" ones, and the 15" keys are unchanged.
+
+Where the 15" tiles are: ``raw/etopo/`` first (the tiles fetched one by one, a real
+directory), then ``raw/etopo-15s-global/`` (:data:`ETOPO_GLOBAL_DIR`: the full set of 288
+tiles, a link to the external drive, ``scripts/ocean6_etopo_global.py``). The place
+does not enter the cache key (only the source, version, bbox and options do). A tile in
+neither place is reported missing (with a hint if the drive is not mounted); ``fetch``
+still downloads into ``raw/etopo/``.
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ from eranshahr.data.sources.base import (
 __all__ = [
     "ETOPO_60S_FILE",
     "ETOPO_60S_URL",
+    "ETOPO_GLOBAL_DIR",
     "ETOPO_LICENCE",
     "ETOPO_RESOLUTIONS",
     "ETOPO_URL",
@@ -68,6 +76,9 @@ ETOPO_60S_SIZE: Final = 465_969_062
 """Bytes of the 60" file (``Content-Length`` on 2026-12-15)."""
 ETOPO_RESOLUTIONS: Final = ("15s", "60s")
 TILE_DEGREES: Final = 15
+ETOPO_GLOBAL_DIR: Final = "etopo-15s-global"
+"""Directory under ``raw/`` with the full set of 15" tiles (a link to the external
+drive); searched after ``raw/etopo/``."""
 
 ETOPO_LICENCE: Final = Licence(
     spdx="CC0-1.0",
@@ -156,7 +167,17 @@ class Etopo2022(SourceBase):
     ) -> tuple[Path, ...]:
         if bbox is None:
             raise ValueError(f"{self.id}: required files depend on the bbox")
-        return tuple(paths.raw_dir(self.id, f.filename) for f in self.tile_files(bbox))
+        return tuple(self.locate(paths, f.filename) for f in self.tile_files(bbox))
+
+    def locate(self, paths: DataPaths, filename: str) -> Path:
+        """Where a raw file is: ``raw/etopo/<filename>`` if present, else (15" tiles)
+        ``raw/etopo-15s-global/<filename>`` if present there; otherwise the first path
+        (where ``fetch`` puts it)."""
+        own = paths.raw_dir(self.id, filename)
+        if self.global_file or own.is_file():
+            return own
+        other = paths.raw / ETOPO_GLOBAL_DIR / filename
+        return other if other.is_file() else own
 
     def fetch(
         self,
@@ -216,9 +237,16 @@ class Etopo2022(SourceBase):
         files = self.required_files(paths, bbox=bbox)
         missing = [p for p in files if not p.is_file()]
         if missing:
+            link = paths.raw / ETOPO_GLOBAL_DIR
+            hint = (
+                f" ({link} points to {link.resolve()}, which is not there: is the external "
+                "drive mounted?)"
+                if link.is_symlink() and not link.exists()
+                else ""
+            )
             raise FileNotFoundError(
-                f"{self.id}: missing tiles {[p.name for p in missing]}; download them with "
-                f"get_source({self.id!r}).fetch(paths, bbox={tuple(bbox)})"
+                f"{self.id}: missing tiles {[p.name for p in missing]}{hint}; download them "
+                f"with get_source({self.id!r}).fetch(paths, bbox={tuple(bbox)})"
             )
         return files
 

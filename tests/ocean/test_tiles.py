@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import scipy.sparse.linalg as spla
 
 from eranshahr.ocean import PlanarGeometry, build_water_grid
 from eranshahr.ocean.tiles import build_coarse_system, correction_matrix
@@ -63,3 +64,151 @@ def test_matrix_matches_the_correction_operator() -> None:
     water = _islands((32, 40), 9, 0.2)
     g = build_water_grid(water, geo, factor=4)
     assert (correction_matrix(g, 20e3) != CorrectionOperator(g, 20e3).matrix).nnz == 0
+
+
+# --- periodic grids, the sea domain and the reference terms in tiles ---
+
+
+def test_periodic_tiled_system_equals_whole_grid() -> None:
+    from eranshahr.ocean import Boundary
+
+    geo = SphericalGeometry(-180.0, -30.0, 2.0, 2.0)  # 180 columns: the whole circle
+    shape = (4 * 7, 180)
+    water = _islands(shape, 11, 0.3)
+    water[:, 0] = water[:, -1] = True  # channels across the antimeridian
+    whole = build_water_grid(water, geo, factor=4, boundary=Boundary(periodic_x=True))
+    for tile in ((3, 10), (7, 45), (2, 7)):
+        tiled = build_coarse_system(
+            lambda r0, r1, c0, c1: water[r0:r1, c0:c1], shape, geo, 4, tile, periodic_x=True
+        )
+        assert tiled.n == whole.n
+        np.testing.assert_array_equal(tiled.area, whole.area)
+        np.testing.assert_array_equal(tiled.op_i, whole.openings.i)
+        np.testing.assert_array_equal(tiled.op_j, whole.openings.j)
+        np.testing.assert_array_equal(tiled.op_width, whole.openings.width)
+        np.testing.assert_array_equal(tiled.op_dist, whole.openings.dist)
+        assert (correction_matrix(tiled, 3e5) != correction_matrix(whole, 3e5)).nnz == 0
+    # openings across the antimeridian exist (minus side: the last computation column)
+    nxc = 180 // 4
+    assert ((whole.comp_cell[whole.openings.i] % nxc == nxc - 1)
+            & (whole.comp_cell[whole.openings.j] % nxc == 0)).any()  # fmt: skip
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("tile", [(7, 9), (16, 5), (100, 100)])
+def test_tiled_sea_domain_equals_whole(periodic: bool, tile: tuple[int, int]) -> None:
+    from eranshahr.data.grid import GridSpec
+    from eranshahr.ocean.domain import sea_domain
+    from eranshahr.ocean.tiles import tiled_sea_domain
+
+    rng = np.random.default_rng(3)
+    z = rng.normal(0.0, 1.0, (40, 60))
+    z = (z + np.roll(z, 1, 0) + np.roll(z, 1, 1)) / 3  # some structure
+    grid = GridSpec(0.0, 0.0, 1.0, 1.0, 60, 40)
+    level = float(np.quantile(z, 0.55))
+    below = np.isfinite(z) & (z < level)
+    import scipy.ndimage as ndi
+
+    lab, _n = ndi.label(below)
+    big = np.argmax(np.bincount(lab.ravel())[1:]) + 1
+    sr, sc = (int(x[0]) for x in np.nonzero(lab == big))
+    whole = sea_domain(grid, z, level, (sc + 0.5, sr + 0.5), periodic_x=periodic).sea
+    tiled = tiled_sea_domain(
+        lambda r0, r1, c0, c1: below[r0:r1, c0:c1], (40, 60), (sr, sc), tile, periodic_x=periodic
+    )
+    np.testing.assert_array_equal(tiled, whole)
+    assert whole.sum() > 200
+    assert (below & ~whole).sum() > 50  # a real test: lakes exist
+
+
+def _ref_case(periodic: bool) -> Any:
+    """A spherical fine grid (factor 4), its era and modern seas, and a 1/2-resolution
+    source with missing cells: kept, missing, new sea and an unresolved island lake."""
+    from eranshahr.ocean.reference import MonthlyCurrents
+
+    nxf = 192 if periodic else 96
+    d = 360.0 / nxf if periodic else 0.25
+    geo = SphericalGeometry(-180.0 if periodic else 30.0, -20.0, d, 0.25)
+    shape = (64, nxf)
+    era = _islands(shape, 21, 0.15)
+    modern = era.copy()
+    rng = np.random.default_rng(4)
+    modern[rng.random(shape) < 0.08] = False  # new sea of the era
+    era[30:40, 40:52] = False
+    era[33:37, 44:48] = True  # an enclosed lake: no source value there
+    lon_c, lat_c = geo.centres(*shape)
+    # source cells of 2 fine cells, centred like a real grid
+    slon = lon_c[0] + 0.5 * d + 2 * d * np.arange(nxf // 2) - 0.5 * d
+    slat = lat_c[0] + 0.125 + 0.5 * np.arange(32) - 0.125
+    u = rng.normal(0.0, 0.4, (2, 32, nxf // 2))
+    v = rng.normal(0.0, 0.4, (2, 32, nxf // 2))
+    hole = rng.random((32, nxf // 2)) < 0.1
+    hole[15:20, 20:26] = True  # covers the lake
+    u[:, hole] = np.nan
+    v[:, hole] = np.nan
+    ref = MonthlyCurrents(slon, slat, (1, 8), u, v, 15.0)
+    return geo, shape, era, modern, ref
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_tiled_reference_and_coast_terms_match_whole(periodic: bool) -> None:
+    from eranshahr.ocean import Boundary, CorrectionOperator, sample_reference
+    from eranshahr.ocean.fill import Q0Class, ReferenceFiller, xyz_to_east_north
+    from eranshahr.ocean.tiles import (
+        ReferenceSampler,
+        TiledReference,
+        build_tiled_system,
+        resolved_matrix,
+    )
+
+    geo, shape, era, modern, ref = _ref_case(periodic)
+    bnd = Boundary(periodic_x=periodic)
+    lon_c, lat_c = geo.centres(*shape)
+    grid = build_water_grid(era, geo, factor=4, boundary=bnd)
+    u1, v1, valid1 = sample_reference(ref, 1, lon_c, lat_c)
+    filler = ReferenceFiller(grid, valid1, modern)
+    first = filler.fill(u1, v1)
+    resolved = first.resolved_water
+    assert (first.cls == Q0Class.UNRESOLVED).any()
+    assert (first.cls == Q0Class.NEW_SEA).any()
+    assert (first.cls == Q0Class.MISSING).any()
+    g2 = build_water_grid(resolved, geo, factor=4, boundary=bnd)
+    system, terms = build_tiled_system(
+        lambda r0, r1, c0, c1: era[r0:r1, c0:c1],
+        lambda r0, r1, c0, c1: modern[r0:r1, c0:c1],
+        shape,
+        geo,
+        4,
+        (5, 7),
+        ReferenceSampler.of(ref, 1),
+        periodic_x=periodic,
+    )
+    tr = TiledReference(system, terms)
+    assert tr.resolved.sum() == g2.n
+    ell = 150e3
+    m_whole = CorrectionOperator(g2, ell)
+    assert (resolved_matrix(system, tr.resolved, ell) != m_whole.matrix).nnz == 0
+    for month in (1, 8):
+        k = ref.index(month)
+        u, v, _ = sample_reference(ref, month, lon_c, lat_c)
+        q = filler.fill(u, v)
+        # the fill: every filled fine cell is its component's vector on its own plane
+        cval = tr.fill(ref.u[k].ravel(), ref.v[k].ravel())
+        comp = grid.component
+        filled = resolved & (first.cls != Q0Class.REFERENCE)
+        fu, fv = xyz_to_east_north(
+            cval[comp[filled]],
+            np.broadcast_to(lon_c[None, :], shape)[filled],
+            np.broadcast_to(lat_c[:, None], shape)[filled],
+        )
+        np.testing.assert_allclose(fu, q.u[filled], rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(fv, q.v[filled], rtol=1e-12, atol=1e-14)
+        # the right-hand side and the solution
+        u0, v0 = np.nan_to_num(q.u), np.nan_to_num(q.v)
+        b_whole = m_whole.rhs(u0, v0)
+        b_tiled = -(ell**2) * tr.coast_sum(ref.u[k].ravel(), ref.v[k].ravel(), cval)[tr.resolved]
+        scale = np.abs(b_whole).max()
+        assert np.abs(b_tiled - b_whole).max() <= 1e-12 * scale
+        phi_whole = m_whole.solve(u0, v0).phi
+        phi_tiled = spla.splu(resolved_matrix(system, tr.resolved, ell)).solve(b_tiled)
+        assert np.abs(phi_tiled - phi_whole).max() <= 1e-10 * np.abs(phi_whole).max()
