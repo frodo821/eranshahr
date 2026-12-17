@@ -2545,7 +2545,12 @@ def test_new_land_over_the_holding_capacity_goes_back_or_breaks_away() -> None:
 
 
 def test_the_holding_conditions_need_holding_capacity() -> None:
-    for name in ("holding_resistance", "holding_supply_order", "holding_mobilization"):
+    for name in (
+        "holding_resistance",
+        "holding_supply_order",
+        "holding_mobilization",
+        "holding_exclude_self",
+    ):
         with pytest.raises(ValueError, match=name):
             BorderModelParams(**{name: True})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="holding_record"):
@@ -2694,3 +2699,40 @@ def test_new_land_is_raised_as_far_as_it_is_integrated() -> None:
         node_share = np.asarray(shares.T @ mine).reshape(-1)
         expect = float((node_share * half).sum() / node_share.sum())
         assert soldiers[True][str(pol)] / soldiers[False][str(pol)] == pytest.approx(expect)
+
+
+# -- the double count of κ (docs/g6-expansion-diagnosis.md §19)
+
+
+def test_a_new_unit_is_no_supply_source_of_its_own_holding() -> None:
+    """``holding_exclude_self``: with ``supply_integration`` a new unit becomes a source
+    of its own at ``-λ ln κ``; the holding's cost leaves it out (the cost from the other
+    sources: the same as in the year it was taken, when ``κ`` = 0), the armies' does not."""
+    own = {NW: E, SW: W, NE: E, SE: E}
+    p = bargain(
+        holding_capacity=True,
+        holding_rate=1e-9,
+        holding_record=True,
+        supply_integration=True,
+        integration_years=1.0,
+        holding_supply_order=True,
+    )
+    plain = go([_Ceded(p)], state(owner=own), years=4.0)
+    fixed = go([_Ceded(replace(p, holding_exclude_self=True))], state(owner=own), years=4.0)
+    assert owners(plain) == owners(fixed)
+    a = {r["t"]: r for r in plain.recorder.rows("holding_units")}
+    b = {r["t"]: r for r in fixed.recorder.rows("holding_units")}
+    assert "cost_hold" not in a[0.0]
+    for t in (0.0, 1.0, 2.0, 3.0):
+        assert b[t]["cost"] == pytest.approx(a[t]["cost"])  # all sources: as before
+        assert b[t]["cost_hold"] == pytest.approx(b[0.0]["cost"])  # the other sources
+    # by year 3 the unit supplies itself: its cost is -ln κ, below the others'
+    k3 = b[3.0]["kappa"]
+    assert b[3.0]["cost"] == pytest.approx(-math.log(k3))
+    assert b[3.0]["cost"] < b[3.0]["cost_hold"]
+    # the load reads the cost without the unit: (1 - κ) P / exp(-c_hold)
+    for t in (0.0, 3.0):
+        r = b[t]
+        assert r["load"] == pytest.approx((1 - r["kappa"]) * r["people"] * math.exp(r["cost_hold"]))
+    assert b[3.0]["load"] > a[3.0]["load"]
+    assert b[0.0]["load"] == pytest.approx(a[0.0]["load"])  # κ = 0: no source yet

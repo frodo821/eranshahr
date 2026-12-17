@@ -205,12 +205,23 @@ class WorldModelledHoldB4(WorldModelled):
     herder_params: ClassVar[Mapping[str, Any]] = {**RAISED, "integrated_mobilization": True}
 
 
+class WorldModelledHoldB3x(WorldModelled):
+    """B3' (``docs/g6-expansion-diagnosis.md`` §19): B3 with the new unit no supply source
+    of its own holding (``holding_exclude_self``: κ counted once)."""
+
+    model_params = world_model_params(
+        **HOLD, holding_resistance=True, holding_supply_order=True, holding_exclude_self=True
+    )
+    herder_params: ClassVar[Mapping[str, Any]] = RAISED
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
     "hold-base": WorldModelledHoldBase,
     "hold-b1": WorldModelledHoldB1,
     "hold-b2": WorldModelledHoldB2,
     "hold-b3": WorldModelledHoldB3,
     "hold-b4": WorldModelledHoldB4,
+    "hold-b3x": WorldModelledHoldB3x,
     "ab+herd+area": WorldModelledAreaCap,
     "ab+herd+people": WorldModelledPeopleCap,
     "ab+herd+hold": WorldModelledHolding,
