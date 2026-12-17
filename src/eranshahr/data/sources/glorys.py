@@ -158,10 +158,19 @@ GLORYS_SUBSETS: Final = {
         597928,
         "ef4bc99e588dcb2e02c700d089afaad1ed92492081d5fec691d23d0302c99382",
     ),
+    "red-sea-aden": GlorysSubset(
+        "red-sea-aden",
+        (32.0, 8.0, 52.0, 30.0),
+        (15.0, 16.0),
+        "glorys12-clim_202311_uo-vo_32-52E_8-30N_15.8m.nc",
+        3095208,
+        "dd0eeec4a3e37c1356668341dc3f6747798978375d5d393dfd616f302b9c814e",
+    ),
 }
 """Known subsets (downloaded 2026-12-18 with copernicusmarine 2.3.0, 12 months each):
 ``bab-el-mandeb`` 49 x 49 cells, 15 levels 0.49 .. 29.44 m; ``bab-el-mandeb-wide``
-109 x 109 cells, the 15.81 m level only."""
+109 x 109 cells and ``red-sea-aden`` (the whole Red Sea and Gulf of Aden) 241 x 265
+cells, the 15.81 m level only."""
 
 
 _TIME_UNITS = re.compile(

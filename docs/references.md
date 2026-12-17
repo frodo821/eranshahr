@@ -100,6 +100,8 @@
   DOI は Crossref・DataCite で照合（2026-12-18）。
   — 切り出し（東経 39.5–48.5°、北緯 9.5–18.5°、15.81 m の 1 層）597,928 バイト、sha256
   `ef4bc99e588dcb2e02c700d089afaad1ed92492081d5fec691d23d0302c99382`。
+  — 切り出し（紅海全体とアデン湾、東経 32–52°、北緯 8–30°、15.81 m の 1 層）3,095,208 バイト、sha256
+  `dd0eeec4a3e37c1356668341dc3f6747798978375d5d393dfd616f302b9c814e`。
   — 引用箇所: `src/eranshahr/data/sources/glorys.py`; `docs/ocean-currents.md` §5.
 - Natural Earth (2022). 1:10m Physical Vectors (coastline, land), version 5.1.1. https://www.naturalearthdata.com/
   — パブリックドメイン。

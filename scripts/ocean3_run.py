@@ -8,7 +8,9 @@ Topographic experiments, not era estimates: the modern GLORYS12V1 monthly climat
 (15.81 m level) on ETOPO 2022 15" terrain with the sea level set to 0, -50, -100 and
 -120 m. For each sea level, domain (small 42-45 E x 11-14 N, large 40-48 E x 10-18 N),
 computation grid (factor 4 = 1', factor 16 = 4' of the 15" mask; factor 1 = the 15" grid
-itself on the small domain) and correction length ell (50, 200, 500 km, provisional):
+itself on the small domain); step 4 adds the whole Red Sea and Gulf of Aden (32-52 E x
+8-30 N, the wide area itself) and samples every domain from the ``red-sea-aden``
+subset) and correction length ell (50, 200, 500 km, provisional):
 
 - the sea is decided on a wide area (32-52 E x 8-30 N) from an open-ocean seed in the
   Gulf of Aden, then cut; whether the Red Sea stays connected is reported on the 15"
@@ -70,8 +72,17 @@ WIDE = (32.0, 8.0, 52.0, 30.0)
 SEED = (50.0, 13.0)  # Gulf of Aden, ~2 km deep
 RED_SEA = (38.0, 20.0)  # a deep point of the central Red Sea
 LEVELS = (0.0, -50.0, -100.0, -120.0)
-DOMAINS = {"small": (42.0, 11.0, 45.0, 14.0), "large": (40.0, 10.0, 48.0, 18.0)}
-FACTORS = {"small": (1, 4, 16), "large": (4, 16)}
+DOMAINS = {
+    "small": (42.0, 11.0, 45.0, 14.0),
+    "large": (40.0, 10.0, 48.0, 18.0),
+    "whole": WIDE,  # the whole Red Sea and Gulf of Aden (step 4)
+}
+FACTORS = {"small": (1, 4, 16), "large": (4, 16), "whole": (4, 16)}
+SERIAL = frozenset({"whole"})
+"""Domains whose tasks run one at a time (memory: ~2-3 GB each)."""
+REFERENCE = ("red-sea-aden", WIDE)
+"""The GLORYS subset sampled for every domain (it covers them all; on the cells it shares
+with the smaller subsets the values are the same dataset's)."""
 ELLS_KM = (50.0, 200.0, 500.0)
 MONTHS = tuple(range(1, 13))
 SECTION_LAT = 12.8  # coast to coast: 43.09-43.49 E on the 15" grid at 0 m
@@ -170,11 +181,7 @@ def run_task(args: tuple[str, float, int, str, str]) -> dict[str, Any]:
     geo = SphericalGeometry(west, south, dlon, dlat)
     lon_c, lat_c = geo.centres(*sea.shape)
     paths = DataPaths.default()
-    ref = load_currents(
-        Glorys12Climatology("bab-el-mandeb-wide").extract(
-            paths, "currents", (39.5, 9.5, 48.5, 18.5)
-        )
-    )
+    ref = load_currents(Glorys12Climatology(REFERENCE[0]).extract(paths, "currents", REFERENCE[1]))
     timing: dict[str, float] = {}
     t = time.perf_counter()
     grid = build_water_grid(sea, geo, factor=factor, boundary=Boundary())
@@ -440,18 +447,21 @@ def main() -> None:
         for factor in FACTORS[dname]
     ]
     ctx = mp.get_context("spawn")
-    with ProcessPoolExecutor(a.workers, mp_context=ctx, max_tasks_per_child=1) as ex:
-        results["tasks"] = []
-        for r in ex.map(run_task, tasks):
-            print(
-                r["domain"],
-                r["level"],
-                r["factor"],
-                f"{r['total_s']:.1f}s",
-                f"{r['peak_rss_mb']:.0f}MB",
-                flush=True,
-            )
-            results["tasks"].append(r)
+    results["tasks"] = []
+    parallel = [t for t in tasks if t[0] not in SERIAL]
+    serial = [t for t in tasks if t[0] in SERIAL]
+    for batch, workers in ((parallel, a.workers), (serial, 1)):
+        with ProcessPoolExecutor(workers, mp_context=ctx, max_tasks_per_child=1) as ex:
+            for r in ex.map(run_task, batch):
+                print(
+                    r["domain"],
+                    r["level"],
+                    r["factor"],
+                    f"{r['total_s']:.1f}s",
+                    f"{r['peak_rss_mb']:.0f}MB",
+                    flush=True,
+                )
+                results["tasks"].append(r)
     results["vertical"] = vertical_structure(paths)
     (out / "results.json").write_text(json.dumps(results, indent=1))
     (out / "tables.md").write_text(tables(results))
