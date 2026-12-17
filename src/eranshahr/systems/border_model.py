@@ -134,6 +134,7 @@ from eranshahr.state.borders import (
     Occupy,
     PolityRecord,
     PolityState,
+    Relation,
     Release,
     Suppression,
     Transfer,
@@ -166,6 +167,28 @@ __all__ = [
     "supply_costs",
     "weary_limits",
 ]
+
+
+def client_index(state: PolityState) -> Mapping[FeatureId, tuple[Relation, ...]]:
+    """The vassal index (``docs/global.md`` §4.6 2): overlord -> its client relations
+    (``kind == "client"``, in the state's order), once per state version (cached on the
+    state, which is immutable). Whether a relation is active at ``t`` and its client
+    alive is checked by the caller."""
+
+    def make() -> Mapping[FeatureId, tuple[Relation, ...]]:
+        out: dict[FeatureId, list[Relation]] = {}
+        for r in state.relations:
+            if r.kind == "client":
+                out.setdefault(r.b, []).append(r)
+        return MappingProxyType({k: tuple(v) for k, v in out.items()})
+
+    idx: Mapping[FeatureId, tuple[Relation, ...]] = cached(state, ("client_index",), make)
+    return idx
+
+
+def _active_set(state: PolityState) -> frozenset[FeatureId]:
+    out: frozenset[FeatureId] = cached(state, ("active_set",), lambda: frozenset(state.active))
+    return out
 
 
 @dataclass(frozen=True)
@@ -1045,6 +1068,15 @@ class BorderModel(HistoricalBorders):
         self._truces: dict[frozenset[FeatureId], _Truce] = {}
         self._renewed: list[War] = []
         self._onsets: list[War] = []
+        # the war index (docs/global.md §4.6 3): per kind, the wars not yet settled, in
+        # the order of _wars(); a settled war leaves it (its record stays in the events
+        # and tables, and in the full lists above)
+        self._open: tuple[list[War], list[War], list[War], list[War]] = (
+            [w for w in self.params.wars if w.name not in self._settled],
+            [],
+            [],
+            [],
+        )
         self._renew_h: dict[frozenset[FeatureId], float] = {}
         self._onset_ready = False
         self._onset_mean: dict[frozenset[FeatureId], float] = {}
@@ -1235,13 +1267,9 @@ class BorderModel(HistoricalBorders):
     def _members(self, state: PolityState, side: FeatureId, t: float) -> tuple[FeatureId, ...]:
         if not self.params.clients_fight:
             return (side,)
-        active = set(state.active)
+        active = _active_set(state)
         clients = sorted(
-            {
-                r.a
-                for r in state.relations
-                if r.kind == "client" and r.b == side and r.active(t) and r.a in active
-            },
+            {r.a for r in client_index(state).get(side, ()) if r.active(t) and r.a in active},
             key=str,
         )
         return (side, *clients)
@@ -1682,7 +1710,7 @@ class BorderModel(HistoricalBorders):
                 # its weariness (else a fresh rebel "wins" by the exhaustion difference)
                 self._weariness[rid] = self._weariness.get(pol, 0.0)
                 war = War(f"civil war {rid}", t, max(crisis.end, t + ctx.dt), (pol, rid))
-                self._civil.append(war)
+                self._add_war(1, war)
                 if p.one_revolt_per_crisis:
                     self._pretenders[crisis.event] = rid
                 ctx.log.event(
@@ -1868,7 +1896,28 @@ class BorderModel(HistoricalBorders):
         return Source(SourceKind.MODEL, _SOURCE, detail)
 
     def _active_wars(self, t: float) -> list[War]:
-        return [w for w in self._wars() if w.active(t) and w.name not in self._settled]
+        """The wars active at ``t`` and not settled, in the order of :meth:`_wars` (from
+        the index of open wars: the same list as filtering every war ever fought)."""
+        return [w for w in self._open_wars() if w.active(t)]
+
+    def _open_wars(self) -> tuple[War, ...]:
+        """The wars not settled, in the order of :meth:`_wars` (the war index)."""
+        hooks, civil, renewed, onsets = self._open
+        return (*hooks, *civil, *renewed, *onsets)
+
+    def _add_war(self, kind: int, war: War) -> None:
+        """Record a new war of ``kind`` (1 civil, 2 renewed, 3 onset) and index it unless
+        its name is settled already."""
+        (None, self._civil, self._renewed, self._onsets)[kind].append(war)  # type: ignore[union-attr]
+        if war.name not in self._settled:
+            self._open[kind].append(war)
+
+    def _settle(self, name: str) -> None:
+        """Mark the wars named ``name`` settled and drop them from the war index."""
+        self._settled.add(name)
+        for lst in self._open:
+            if any(w.name == name for w in lst):
+                lst[:] = [w for w in lst if w.name != name]
 
     def _wars(self) -> tuple[War, ...]:
         """The scenario's wars, the civil wars of secessions (§13.3) and the renewed
@@ -2116,7 +2165,7 @@ class BorderModel(HistoricalBorders):
                 end=t + param(p.renewal_max_years),
                 outcome=None,
             )
-            self._renewed.append(w)
+            self._add_war(2, w)
             src = self._source(f"truce of {tr.t:g} renewed")
             ctx.log.event(
                 "war",
@@ -2428,7 +2477,7 @@ class BorderModel(HistoricalBorders):
             other = b if who == a else a
             name = f"{str(who).split(':', 1)[-1]}-{str(other).split(':', 1)[-1]} war of {t:g}"
             w = War(name, t, t + param(p.onset_max_years), (who, other))
-            self._onsets.append(w)
+            self._add_war(3, w)
             fighting.add(key)
             src = self._source("war onset")
             ctx.log.event(
@@ -2474,7 +2523,7 @@ class BorderModel(HistoricalBorders):
             for r in self._renewed:
                 if r.name in self._settled or not r.active(t) or frozenset(r.sides) != key:
                     continue
-                self._settled.add(r.name)
+                self._settle(r.name)
                 self._ended_early[r.name] = t
                 for o in self._occupations.values():
                     if o.war == r.name:
@@ -2908,13 +2957,13 @@ class BorderModel(HistoricalBorders):
         out = []
         peaces: list[_Peace] = []
         ended_occupations: list[FeatureId] = []
-        for w in self._wars():
+        for w in self._open_wars():
             if w.name in self._settled:
                 continue
             early = None if t >= w.end - 1e-9 else self._early_peace(ctx, w, state)
             if t < w.end - 1e-9 and early is None:
                 continue
-            self._settled.add(w.name)
+            self._settle(w.name)
             if early is not None:
                 self._ended_early[w.name] = t
             if w.end <= self._start:

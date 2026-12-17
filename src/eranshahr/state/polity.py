@@ -203,7 +203,18 @@ class UnitShares:
 
     @classmethod
     def of(cls, layer: Any, mesh: Mesh) -> UnitShares:
-        """A full cut of every face of ``layer`` (a ``PartitionLayer``)."""
+        """A full cut of every face of ``layer`` (a ``PartitionLayer``). A layer that
+        gives its own node shares (``node_shares(mesh) -> (weights, shares)``: the
+        node-set units of ``features.node_units``, G5) is not cut: its weights and shares
+        are taken as they are."""
+        own = getattr(layer, "node_shares", None)
+        if own is not None:
+            weights, shares = own(mesh)
+            ref = np.asarray(weights.sum(axis=0)).reshape(-1)
+            ref.setflags(write=False)
+            out = cls(layer, mesh, weights, 0, ref)
+            out.__dict__["shares"] = shares  # exactly 0/1, not weights / mass
+            return out
         weights = cut_matrix(mesh, [layer.geometry(f) for f in layer.ids])
         ref = np.asarray(weights.sum(axis=0)).reshape(-1)
         ref.setflags(write=False)

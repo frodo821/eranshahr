@@ -489,6 +489,12 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - *Codex Iustinianus* 4.32.26（528 年。通常の法定利率 6 %）. Blume, F. H. (trans.), *Annotated Justinian Code* (ed. T. Kearley),
   University of Wyoming. https://www.uwyo.edu/lawlib/blume-justinian/
   — リポジトリはサーサーン朝への適用を要確認とする。 — 引用箇所: `src/eranshahr/systems/border_model.py:351–352`.
+- 班固『漢書』（*Hanshu*）巻 28 地理志（2 年の戸口）、巻 99 王莽伝；范曄『後漢書』（*Hou Hanshu*）巻 1 光武帝紀、巻 24 馬援伝、
+  巻 47 班勇伝、巻 86 南蛮伝、巻 88 西域伝。中華書局の標点本（1962、1965）。版の安定な URL は未確定（**要確認**）。
+  — 引用箇所: `scenarios/world_borders.py`（`CURATED`）; `scripts/g5_run.py`.
+- Cassius Dio. *Roman History* 73.14（189 年のローマの疫病）. Cary, E. (trans.), Loeb, LacusCurtius:
+  https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Cassius_Dio/home.html — G5 では含めない再発として言及。
+  — 引用箇所: `scenarios/world_borders.py`（`ANTONINE_SPAN`）.
 - Joshua the Stylite. *Chronicle*. Wright, W. (trans.) (1882). *The Chronicle of Joshua the Stylite, Composed in Syriac A.D. 507*.
   Cambridge University Press. https://archive.org/details/chronicleofjoshu00josh — 502–506 年の税の免除、冬営。 — 引用箇所: `docs/war-weariness-survey.md`.
 - Maurice. *Strategikon* VIII. Dennis, G. T. (trans.) (1984). *Maurice's Strategikon: Handbook of Byzantine Military Strategy*.
@@ -517,6 +523,17 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 
 - **要確認** Bosworth, C. E.（とリポジトリは書く）. "Lakhmids". *Encyclopaedia of Islam, Second Edition*. Brill. EI2 の
   「Lakhmids」の著者は I. Shahîd と見られる。DOI 未確定。 — 引用箇所: `scenarios/sasanian_borders.py:301`; `docs/p6-borders.md:768`.
+- Bielenstein, H. (1947). The census of China during the period 2–742 A.D. *Bulletin of the Museum of Far Eastern
+  Antiquities*, 19, 125–163. DOI なし（Crossref の書誌検索で見つからない）。**要確認**（ページ）。2 年の戸口調査
+  （『漢書』地理志の 59,594,978 人）の読み。 — 引用箇所: `scripts/g5_run.py`（`LITERATURE`）; `docs/global.md` §6 G5.
+- Bielenstein, H. (1986). Wang Mang, the restoration of the Han dynasty, and Later Han. In D. Twitchett & M. Loewe (eds.),
+  *The Cambridge History of China*, vol. 1 (pp. 223–290). Cambridge University Press.
+  https://doi.org/10.1017/CHOL9780521243278.005 （2026-12-17 に Crossref で照合）。新の始まり（9 年）と終わり（23 年）。
+  — 引用箇所: `scenarios/world_borders.py`（`CURATED`）; `docs/global.md` §6 G5.
+- Duncan-Jones, R. P. (1996). The impact of the Antonine plague. *Journal of Roman Archaeology*, 9, 108–136.
+  https://doi.org/10.1017/S1047759400016524 （2026-12-17 に Crossref で照合）。帝国全体の死亡率の一つの値は出さない
+  （影響の証拠の整理。**要確認**）。続編 Duncan-Jones, "The Antonine Plague Revisited", *Arctos* 52 (2018; Crossref の発行日は 2019), 41–72,
+  https://doi.org/10.71390/arctos.84955 。 — 引用箇所: `scenarios/world_borders.py`（`ANTONINE_MORTALITY`）.
 - Dignas, B., & Winter, E. (2007). *Rome and Persia in Late Antiquity: Neighbours and Rivals*. Cambridge University Press.
   https://doi.org/10.1017/CBO9780511619182 — 引用箇所: `scenarios/sasanian_borders.py:657, 683`.
 - Dodgeon, M. H., & Lieu, S. N. C. (eds.) (1991). *The Roman Eastern Frontier and the Persian Wars AD 226–363: A Documentary
@@ -524,6 +541,13 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
   — 引用箇所: `scenarios/sasanian.py:290`; `scenarios/sasanian_borders.py:237`; `docs/p4-engine.md:639`; `docs/p6-borders.md:260, 763`.
 - Donner, F. M. (1981). *The Early Islamic Conquests*. Princeton University Press. https://doi.org/10.1515/9781400847877
   — 引用箇所: `scenarios/sasanian_borders.py:301, 328`; `docs/p6-borders.md:768`.
+- Frier, B. W. (2000). Demography. In A. K. Bowman, P. Garnsey & D. Rathbone (eds.), *The Cambridge Ancient History*, vol. XI,
+  2nd ed. (pp. 787–816). Cambridge University Press. https://doi.org/10.1017/CHOL9780521263351.028 （2026-12-17 に Crossref
+  で照合）。ローマ帝国の 14 年の人口 45.5 M。 — 引用箇所: `scripts/g5_run.py`; `docs/global.md` §1.2、§6 G5.
+- Harper, K. (2017). *The Fate of Rome: Climate, Disease, and the End of an Empire*. Princeton University Press.
+  https://doi.org/10.2307/j.ctv9b2txr （2026-12-17 に Crossref で照合）。第 3 章、アントニヌスの疫病で「ある地域で 10 %、
+  別の地域ではおそらく 20 %」（BMCR 2019.10.21 の書評の引用で確かめた。本文の頁は**要確認**）。
+  — 引用箇所: `scenarios/world_borders.py`（`ANTONINE_MORTALITY`、`ANTONINE_SPAN`）.
 - **要確認** Garsoïan, N. G. (1997). In R. G. Hovannisian (ed.), *The Armenian People from Ancient to Modern Times*, vol. I: *The
   Dynastic Periods* (pp. 92–95). St. Martin's Press. https://openlibrary.org/works/OL16982337W （章の特定が必要。上の一覧）
   — 引用箇所: `scenarios/sasanian_borders.py:276`; `docs/p6-borders.md:766`.
@@ -538,17 +562,32 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - Kennedy, H. (2007). *The Great Arab Conquests: How the Spread of Islam Changed the World We Live In*. Weidenfeld & Nicolson /
   Da Capo. https://openlibrary.org/works/OL3275651W
   — 引用箇所: `scenarios/sasanian_borders.py:342, 357, 370`; `docs/p6-borders.md:772`.
+- Littman, R. J., & Littman, M. L. (1973). Galen and the Antonine plague. *The American Journal of Philology*, 94(3),
+  243–255. https://doi.org/10.2307/293979 （2026-12-17 に Crossref で照合）。帝国の 7–10 %（pp. 253–254。二次の引用で
+  確かめた、**要確認**）。 — 引用箇所: `scenarios/world_borders.py`（`ANTONINE_MORTALITY`）.
 - Pourshariati, P. (2008). *Decline and Fall of the Sasanian Empire: The Sasanian-Parthian Confederacy and the Arab Conquest of
   Iran*. I.B. Tauris. https://doi.org/10.5040/9780755695270
   — 引用箇所: `scenarios/sasanian_borders.py:357, 856`; `docs/p6-borders.md:772, 950, 1103`.
 - Rubin, Z. (1995). The reforms of Khusro Anūshirwān. In Av. Cameron (ed.), *The Byzantine and Early Islamic Near East III:
   States, Resources and Armies* (pp. 227–297). Darwin Press. https://doi.org/10.2307/j.ctv1b9f5rq.11 （DOI は Gerlach Press 2021
   年の再刊）。リポジトリで要確認とされている（税率）。 — 引用箇所: `docs/p4-engine.md:334`.
+- Scheidel, W. (2007). Demography. In W. Scheidel, I. Morris & R. Saller (eds.), *The Cambridge Economic History of the
+  Greco-Roman World* (pp. 38–86). Cambridge University Press. https://doi.org/10.1017/CHOL9780521780537.004 （2026-12-17 に
+  Crossref で照合）。 — 引用箇所: `scripts/g5_run.py`; `docs/global.md` §1.2、§6 G5.
+- Taylor, K. W. (1983). *The Birth of Vietnam*. University of California Press. https://doi.org/10.1525/9780520343108
+  （2026-12-17 に Crossref で照合。ページ 37–41 は**要確認**）。徴姉妹の反乱（40–43 年）。
+  — 引用箇所: `scenarios/world_borders.py`（`CURATED`）.
+- Scheidel, W. (2002). A model of demographic and economic change in Roman Egypt after the Antonine plague. *Journal of
+  Roman Archaeology*, 15, 97–114. https://doi.org/10.1017/S1047759400013854 （2026-12-17 に Crossref で照合。エジプトの
+  死亡率の値は**要確認**）。 — 引用箇所: `scenarios/world_borders.py`（`ANTONINE_MORTALITY`）.
 - Talbert, R. J. A. (ed.) (2000). *Barrington Atlas of the Greek and Roman World*. Princeton University Press.
   https://openlibrary.org/works/OL5608156W — 地図 67、89–91。
   — 引用箇所: `scenarios/sasanian.py:290`; `docs/p4-engine.md:639`; `docs/p6-borders.md:259`.
 - Treadgold, W. (1995). *Byzantium and Its Army, 284–1081*. Stanford University Press. https://doi.org/10.1515/9780804779302
   — リポジトリで要確認とされている（東方野戦軍の兵力）。 — 引用箇所: `scenarios/sasanian_borders.py:164`.
+- Yü, Y.-s. (1986). Han foreign relations. In D. Twitchett & M. Loewe (eds.), *The Cambridge History of China*, vol. 1
+  (pp. 377–462). Cambridge University Press. https://doi.org/10.1017/CHOL9780521243278.008 （2026-12-17 に Crossref で照合。
+  該当の頁は**要確認**）。西域長史（123 年）と後漢の西域。 — 引用箇所: `scenarios/world_borders.py`（`CURATED_RELATIONS`）.
 - Whitby, M. (1988). *The Emperor Maurice and his Historian: Theophylact Simocatta on Persian and Balkan Warfare*. Clarendon
   Press. https://openlibrary.org/works/OL4982094W — 引用箇所: `scenarios/sasanian_borders.py:289`; `docs/p6-borders.md:767`.
 

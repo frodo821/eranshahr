@@ -46,7 +46,7 @@ from eranshahr.layers.base import as_points
 from eranshahr.mesh.spec import Mesh
 from eranshahr.space.routing import RoutingGraph
 
-__all__ = ["thin_seeds", "units_from_seeds"]
+__all__ = ["thin_seeds", "unit_labels", "units_from_seeds"]
 
 _OUT = -1
 
@@ -91,14 +91,17 @@ def _mesh_adjacency(graph: RoutingGraph, keep: NDArray[np.bool_]) -> scipy.spars
     return scipy.sparse.csr_matrix((w[first], (a[first, 0], a[first, 1])), shape=(n, n))
 
 
-def _labels(
+def unit_labels(
     mesh: Mesh,
     graph: RoutingGraph,
     seed_nodes: NDArray[np.intp],
     water: NDArray[np.bool_],
 ) -> tuple[NDArray[np.intp], int]:
-    """Unit index per node: land by cost from the seeds, then one per water body.
-    Returns the labels and the number of water units."""
+    """Unit index per node: land by cost from the seeds (index of the seed in
+    ``seed_nodes``; land no seed reaches: the seed nearest in a straight line), then one
+    per water body (``len(seed_nodes) + k``, bodies by their lowest node). Returns the
+    labels and the number of water units. Any mesh (``features.node_units`` uses it on the
+    global sphere)."""
     n = mesh.n_nodes
     land = ~water
     adj = _mesh_adjacency(graph, land)
@@ -177,7 +180,7 @@ def units_from_seeds(
     )
     if len(unit_ids) != len(pts) or len(set(unit_ids)) != len(unit_ids):
         raise ValueError("need one distinct id per seed")
-    lab, n_water = _labels(mesh, graph, seed_nodes, wet)
+    lab, n_water = unit_labels(mesh, graph, seed_nodes, wet)
     names = unit_ids + [feature_id(namespace, f"water{k}") for k in range(n_water)]
     return _build(mesh, lab, names, seed_nodes, n_water, tol=tol, simplify=simplify)
 

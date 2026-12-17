@@ -311,9 +311,12 @@ def ownership_timeline(
     min_share: float = 0.5,
     unclaimed: FeatureId = UNOWNED,
     source: Source | None = None,
+    nodes: ArrayLike | None = None,
 ) -> Timeline:
     """Each unit's owner at each break year in ``period = (t0, t1)`` (see the module
-    docstring). ``period[1]`` is the timeline's end (exclusive)."""
+    docstring). ``period[1]`` is the timeline's end (exclusive). ``nodes``: the node
+    coordinates the rows' geometry is in (default ``mesh.xy``, the plane; the global
+    sphere has none: G5 passes the nodes' longitude/latitude and rows in degrees)."""
     t0, t1 = float(period[0]), float(period[1])
     if not t0 < t1:
         raise ValueError(f"need t0 < t1, got {period}")
@@ -324,7 +327,7 @@ def ownership_timeline(
     total = np.where(total > 0, total, 1.0)
     cuts = {float(r.first) for r in rows} | {float(r.last) + 1.0 for r in rows}
     breaks = sorted({t0} | {b for b in cuts if t0 < b < t1})
-    nodes = np.asarray(mesh.xy)
+    nodes = np.asarray(mesh.xy if nodes is None else nodes, dtype=np.float64)
     masks: dict[int, NDArray[np.bool_]] = {}
     ids = units.ids
     water = {u for u in ids if units.properties(u).get("water")}
@@ -415,12 +418,15 @@ def units_in_region(
     *,
     weight: ArrayLike | None = None,
     min_share: float = 0.5,
+    nodes: ArrayLike | None = None,
 ) -> tuple[FeatureId, ...]:
     """Units with at least ``min_share`` of their weight (default area) at nodes inside
-    ``region`` (planar), in unit order."""
+    ``region`` (planar; ``nodes``: the node coordinates ``region`` is in, default
+    ``mesh.xy``), in unit order."""
     uw = _unit_weights(units, mesh, weight)
     total = np.asarray(uw.sum(axis=1)).reshape(-1)
-    inside = np.asarray(uw @ _node_mask(np.asarray(mesh.xy), region).astype(float)).reshape(-1)
+    xy = np.asarray(mesh.xy if nodes is None else nodes, dtype=np.float64)
+    inside = np.asarray(uw @ _node_mask(xy, region).astype(float)).reshape(-1)
     frac = inside / np.where(total > 0, total, 1.0)
     return tuple(u for u, f in zip(units.ids, frac, strict=True) if f >= min_share)
 
@@ -587,13 +593,19 @@ def _curate(
 
 
 def _inside(
-    events: Sequence[CuratedEvent], units: PartitionLayer, mesh: Mesh, weight: ArrayLike | None
+    events: Sequence[CuratedEvent],
+    units: PartitionLayer,
+    mesh: Mesh,
+    weight: ArrayLike | None,
+    nodes: ArrayLike | None = None,
 ) -> dict[str, tuple[FeatureId, ...]]:
     names = [e.name for e in events]
     if len(set(names)) != len(names):
         raise ValueError("curated events need distinct names")
     return {
-        e.name: units_in_region(units, mesh, e.region, weight=weight, min_share=e.min_share)
+        e.name: units_in_region(
+            units, mesh, e.region, weight=weight, min_share=e.min_share, nodes=nodes
+        )
         for e in events
     }
 
@@ -610,13 +622,15 @@ def apply_curated(
     *,
     weight: ArrayLike | None = None,
     suppress: Sequence[str | Suppression] = (),
+    nodes: ArrayLike | None = None,
 ) -> Timeline:
     """The timeline corrected by ``events`` and, if given, changed by the counterfactual
     ``suppress`` (see the module docstring; water units are left alone). Event times and
     ``until`` become breaks (within the timeline's span). An event with no unit is a
     ``ValueError`` (its region or ``from_`` is wrong), so is a suppressed name that is
-    neither an event nor a dataset break (:func:`dataset_change_name`)."""
-    inside = _inside(events, units, mesh, weight)
+    neither an event nor a dataset break (:func:`dataset_change_name`). ``nodes``: the
+    node coordinates of the events' regions (default ``mesh.xy``)."""
+    inside = _inside(events, units, mesh, weight, nodes)
     return _curate(timeline, events, inside, _water(units), suppress)
 
 
@@ -754,12 +768,17 @@ class HistoricalPlan:
     weight: NDArray[np.float64] | None = None
     records: Mapping[FeatureId, PolityRecord] = field(default_factory=dict)
     relations: tuple[Relation, ...] = ()
+    nodes: NDArray[np.float64] | None = None
+    """The node coordinates of the events' regions (``None``: ``mesh.xy``; the global
+    sphere: longitude/latitude, G5)."""
 
     def __post_init__(self) -> None:
         if tuple(self.units.ids) != self.raw.units:
             raise ValueError("the timeline is of other units")
         object.__setattr__(
-            self, "_inside", _inside(self.events, self.units, self.mesh, self.weight)
+            self,
+            "_inside",
+            _inside(self.events, self.units, self.mesh, self.weight, self.nodes),
         )
         object.__setattr__(self, "_memo", {})
 
