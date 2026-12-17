@@ -366,7 +366,7 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - Bodart, G. (1916). *Losses of Life in Modern Wars: Austria-Hungary; France*. Clarendon Press (Carnegie Endowment).
   https://archive.org/details/lossesoflifeinmo00bodauoft — 引用箇所: `docs/p6-borders.md:1444`; `border_model.py:321`.
 - Boulding, K. E. (1962). *Conflict and Defense: A General Theory*. Harper & Brothers. https://openlibrary.org/works/OL1423812W
-  — 力の距離による減衰（loss-of-strength gradient）。 — 引用箇所: `docs/p6-borders.md:316`.
+  — 力の距離による減衰（loss-of-strength gradient）。 — 引用箇所: `docs/p6-borders.md:316`; `docs/g6-expansion-diagnosis.md` §11.
 - Clodfelter, M. (2017). *Warfare and Armed Conflicts: A Statistical Encyclopedia of Casualty and Other Figures, 1492–2015*
   (4th ed.). McFarland. https://openlibrary.org/works/OL2725142W — 引用箇所: `docs/p6-borders.md:1444`; `border_model.py:321`.
 - Croco, S. E. (2011). The decider's dilemma: leader culpability, war outcomes, and domestic punishment. *American Political
@@ -378,7 +378,8 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - Davis, D. R., & Weinstein, D. E. (2002). Bones, bombs, and break points: the geography of economic activity. *American Economic
   Review*, 92(5), 1269–1289. https://doi.org/10.1257/000282802762024502 — 引用箇所: `docs/war-weariness-survey.md`.
 - Engels, D. W. (1978). *Alexander the Great and the Logistics of the Macedonian Army*. University of California Press.
-  https://doi.org/10.1525/9780520352162 — 引用箇所: `docs/p6-borders.md:1136, 1146`; `border_model.py:317`.
+  https://doi.org/10.1525/9780520352162 — 引用箇所: `docs/p6-borders.md:1136, 1146`; `border_model.py:317`;
+  `docs/g6-expansion-diagnosis.md` §11.
 - Fearon, J. D. (1994). Domestic political audiences and the escalation of international disputes. *American Political Science
   Review*, 88(3), 577–592. https://doi.org/10.2307/2944796 — 引用箇所: `docs/p6-borders.md:1343`; `border_model.py:356`.
 - Fearon, J. D. (1995). Rationalist explanations for war. *International Organization*, 49(3), 379–414.
@@ -505,6 +506,29 @@ Crossref で著者・年・題・誌名を照合した。「本文」と書い�
 - Tir, J., Schafer, P., Diehl, P. F., & Goertz, G. (1998). Territorial changes, 1816–1996: procedures and data. *Conflict
   Management and Peace Science*, 16(1), 89–97. https://doi.org/10.1177/073889429801600105 — 領土の移転 817 件（年に約 4.5）。
   — 引用箇所: `docs/global.md` §6 G6.
+
+### G6 の距離の直し（2026-12-17 に Crossref で照合して足したもの）
+
+`docs/g6-expansion-diagnosis.md` §11（講和の見込みを前線の力で、補給の基地が保持の年数で育つ）の形と値の目安。合わせ込みには
+使わない。Boulding 1962 と Engels 1978 は上の項。
+
+- Bueno de Mesquita, B. (1981). *The War Trap*. Yale University Press. https://openlibrary.org/search?q=the+war+trap+bueno+de+mesquita
+  （DOI なし。Crossref には書評だけ） — 戦争の期待効用で能力を距離で割り引く。**要確認**：割引の式（章・頁）を本で確かめていない。
+  — 引用箇所: `docs/g6-expansion-diagnosis.md` §11.1; `border_model.py`（`front_balance`）.
+- Dyson, S. L. (1971). Native revolts in the Roman Empire. *Historia*, 20(2/3), 239–274. https://zenon.dainst.org/Record/000466648
+  （DOI なし。DAI Zenon の目録。JSTOR の安定な URL は未確定） — 属州の反乱は征服から一世代ほど後（征服の次の世代）に起きる
+  （要約は二次の紹介から。本文の頁は**要確認**）。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §11.1; `border_model.py`（`integration_years`）.
+- Erdkamp, P. (1998). *Hunger and the Sword: Warfare and Food Supply in Roman Republican Wars (264–30 B.C.)*. Gieben.
+  https://doi.org/10.1163/9789004525818（DOI は Brill の電子版） — 引用箇所: `docs/g6-expansion-diagnosis.md` §11.1;
+  `border_model.py`（`supply_integration`）.
+- Lemke, D. (1995). The tyranny of distance: redefining relevant dyads. *International Interactions*, 21(1), 23–38.
+  https://doi.org/10.1080/03050629508434858 — 引用箇所: `docs/g6-expansion-diagnosis.md` §11.1; `border_model.py`（`front_balance`）.
+- Roth, J. P. (1999). *The Logistics of the Roman Army at War (264 B.C.–A.D. 235)*. Brill (Columbia Studies in the Classical
+  Tradition 23). https://doi.org/10.1163/9789004236325（DOI は Brill の電子版） — 引用箇所: `docs/g6-expansion-diagnosis.md` §11.1;
+  `border_model.py`（`supply_integration`）.
+- Webb, K. (2007). The continued importance of geographic distance and Boulding's loss of strength gradient. *Comparative
+  Strategy*, 26(4), 295–310. https://doi.org/10.1080/01495930701598607 — 引用箇所: `docs/g6-expansion-diagnosis.md` §11.1.
 
 ## 史料と歴史研究（古典・二次文献）
 

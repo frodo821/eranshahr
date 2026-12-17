@@ -17,6 +17,9 @@ node-set units, 0-200 CE.
   crisis), truce and renewal, capitals, the review fixes (deterministic cession priority);
   every move is a whole-unit transfer (G5 owner's decision 1: no ``PartitionLayer`` on the
   sphere, no frontier drift);
+- **distance** (:data:`WORLD_DISTANCE_PARAMS`, G6 fix 1): the peace's balance at the
+  front and supply bases that grow with the years held (off in the regional scenarios;
+  :func:`world_model_params` chooses each);
 - **parameters** (:data:`WORLD_ONSET_PARAMS`): the regional ``ONSET_PARAMS``
   (``scenarios.sasanian_borders``) unchanged (``h_0`` = 0.01, weariness off, no fitting),
   except the two entries that are data of the Sasanian region: ``onset_history`` (the
@@ -82,12 +85,14 @@ __all__ = [
     "PLAGUE_MAP_YEAR",
     "PLAGUE_MODES",
     "WORLD_CAPITALS",
+    "WORLD_DISTANCE_PARAMS",
     "WORLD_ONSET_PARAMS",
     "WorldCapital",
     "WorldModelled",
     "WorldModelledNoWarPressure",
     "capital_units",
     "timeline_nodes",
+    "world_model_params",
 ]
 
 BRANCH: Final = 1.0
@@ -368,6 +373,35 @@ data emptied: no wars before the branch (the pairs' rivalry ``R`` starts at 0) a
 of the Sasanian capitals (the globe's, :data:`WORLD_CAPITALS`, need the units:
 :class:`WorldModelled` resolves them and adds them to these). Not re-tuned."""
 
+WORLD_DISTANCE_PARAMS: Final[Mapping[str, Any]] = {
+    "front_balance": True,
+    "supply_integration": True,
+}
+"""G6 fix 1, distance (``docs/g6-expansion-diagnosis.md`` §11; owner-approved): (a)
+``front_balance``, the peace's balance (the beliefs' prior, the truce, the renewal) at
+the front with the loss of strength over distance; (b) ``supply_integration``, supply
+from the capital and from held units whose capacity grows with the years held
+(``integration_years`` 25, 【仮置】). On in :class:`WorldModelled` only (the regional
+scenarios keep the P6d.2 rules); each can be turned off alone
+(:func:`world_model_params`)."""
+
+
+def world_model_params(
+    front_balance: bool = True, supply_integration: bool = True, **kw: Any
+) -> BorderModelParams:
+    """:data:`WORLD_ONSET_PARAMS` with the distance fixes chosen one by one (both:
+    :class:`WorldModelled`'s default; neither: the model of ``runs/g6-r4``) and any
+    other override."""
+    return BorderModelParams(
+        **{
+            **WORLD_ONSET_PARAMS,
+            "front_balance": front_balance,
+            "supply_integration": supply_integration,
+            **kw,
+        }
+    )
+
+
 PLAGUE_MAP_YEAR: Final = ANTONINE_SPAN[0]
 """The year of the timeline whose Roman Empire the Antonine plague hits in the model mode
 (165, its first year; ``WorldModelled(plague="timeline")``, the default)."""
@@ -415,13 +449,16 @@ def timeline_nodes(
 class WorldModelled(WorldHistorical):
     """The global model mode (module docstring). ``branch``: the branch year (default
     :data:`BRANCH`); ``model``: the border model's parameters (default
-    :data:`WORLD_ONSET_PARAMS`); ``capitals``: the seats at the branch (default
-    :data:`WORLD_CAPITALS`; ``()`` for none), added to ``model.capitals`` (if
+    :data:`WORLD_ONSET_PARAMS` with :data:`WORLD_DISTANCE_PARAMS`); ``capitals``: the
+    seats at the branch (default :data:`WORLD_CAPITALS`; ``()`` for none), added to
+    ``model.capitals`` (if
     ``model.capital``); ``plague``: one of :data:`PLAGUE_MODES` (default ``"timeline"``);
     the other arguments as :class:`WorldHistorical`."""
 
     branch: ClassVar[float] = BRANCH
-    model_params: ClassVar[BorderModelParams] = BorderModelParams(**WORLD_ONSET_PARAMS)
+    model_params: ClassVar[BorderModelParams] = BorderModelParams(
+        **{**WORLD_ONSET_PARAMS, **WORLD_DISTANCE_PARAMS}
+    )
     world_capitals: ClassVar[tuple[WorldCapital, ...]] = WORLD_CAPITALS
     plague_mode: ClassVar[str] = "timeline"
     war_pressure: ClassVar[bool] = True
