@@ -710,6 +710,55 @@ class BorderModelParams(BorderParams):
     (``supply_integration``). 【仮置】 one generation (Dyson 1971: native revolts came about
     a generation after the conquest, when Roman rule began to bind; no direct measure of a
     pre-modern supply base's build-up)."""
+    cession_area_cap: Param | None = None
+    """G6 fix 3, approach (1) (``docs/g6-expansion-diagnosis.md`` §16): the land one peace
+    can cede, m² (needs ``bargaining``). The winner takes the loser's front units by value
+    as before, but a unit only while the area taken so far plus half the unit's stays
+    within the cap (the value rule's half-unit test); the first unit is always allowed
+    (the unit is the model's smallest transfer). A collapsed loser's cession is exempt
+    unless ``cession_cap_collapse``. ``None``: no cap (the P6d.2 model). 【仮置】 the order
+    of one province (``docs/g6-expansion-diagnosis.md`` §16.3)."""
+    cession_people_cap: bool = False
+    """G6 fix 3, approach (2): the people one peace can cede are at most the winner's
+    garrison capacity, ``r_g g S_w`` (``holding_people_per_soldier`` ``r_g``,
+    ``holding_garrison_share`` ``g``, ``S_w`` the winner's soldiers the year before:
+    ``military_strength``), with the same half-unit test and first-unit rule as
+    ``cession_area_cap``; a collapsed loser is exempt unless ``cession_cap_collapse``. A
+    cap scaled by the receiver's mobilisation (its army), not by land. Off: the P6d.2
+    model."""
+    cession_cap_collapse: bool = False
+    """The caps of one peace (``cession_area_cap``, ``cession_people_cap``) bind a
+    collapsed loser's cession too (all it holds of the loser's front). Off: a collapsed
+    loser cedes all the winner holds, uncapped (a great empire's collapse, or a small
+    state's end in one war, stays possible)."""
+    holding_capacity: bool = False
+    """G6 fix 3, approach (3): holding capacity (``docs/g6-expansion-diagnosis.md`` §16):
+    conquering is not keeping. Each year a polity's units ceded to it by an interstate
+    peace that it still owns and holds, not yet integrated (``κ = 1 - exp(-a/τ_I)``,
+    ``a`` the years held, ``τ_I`` = ``integration_years``; not its capital) weigh on its
+    garrison: the load ``L = Σ (1 - κ_u) P_u / φ_u`` (``P_u`` the unit's people, ``φ_u =
+    exp(-c_u/λ)`` the supply factor at the unit from the polity's supply sources:
+    Boulding's loss of strength) against the capacity ``C = r_g g S`` (as
+    ``cession_people_cap``). Over capacity (``e = 1 - C/L > 0``), each such unit is lost
+    with probability ``1 - exp(-h e (1 - κ_u) dt)`` (``h`` = ``holding_rate``; keyed
+    draws): it goes back to the polity that ceded it if that polity is active and owns a
+    unit next to it, else the lost units (by connected group) found a new polity (named as
+    rebels, with no civil war). The same for an ordinary peace's and a collapse's
+    cession. Off: the P6d.2 model (ceded land is kept unless retaken or seceded in a
+    crisis)."""
+    holding_people_per_soldier: Param = 50.0
+    """``r_g``: people one soldier keeps under control in new land (``cession_people_cap``,
+    ``holding_capacity``). 【仮置】 the force ratio of contested or newly occupied land,
+    20 soldiers per 1,000 people (Quinlivan 1995; the Roman army against the whole
+    empire's people, integrated land, is about 1 to 110-200: MacMullen 1980), not a
+    pre-modern measure (``docs/g6-expansion-diagnosis.md`` §16.1)."""
+    holding_garrison_share: Param = 0.2
+    """``g``: the share of a polity's soldiers that can garrison new land
+    (``cession_people_cap``, ``holding_capacity``). 【仮置】 the field army's share
+    (``field_share``): the army that took the land holds it; the rest guards the old."""
+    holding_rate: Param = 0.2
+    """``h`` (per year): the hazard of losing a new unit at full overload
+    (``holding_capacity``; 0.2: about five years). 【仮置】 no direct measure."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -871,10 +920,26 @@ class BorderModelParams(BorderParams):
                 ("front_balance",),
             ),
             (
-                not self.supply_integration,
-                "needs supply_integration",
+                not self.supply_integration and not self.holding_capacity,
+                "needs supply_integration or holding_capacity",
                 ("integration_years",),
             ),
+            (
+                not self.bargaining,
+                "needs bargaining (the peace's cessions)",
+                ("cession_area_cap", "cession_people_cap", "cession_cap_collapse"),
+            ),
+            (
+                self.cession_area_cap is None and not self.cession_people_cap,
+                "needs cession_area_cap or cession_people_cap",
+                ("cession_cap_collapse",),
+            ),
+            (
+                not self.cession_people_cap and not self.holding_capacity,
+                "needs cession_people_cap or holding_capacity",
+                ("holding_people_per_soldier", "holding_garrison_share"),
+            ),
+            (not self.holding_capacity, "needs holding_capacity", ("holding_rate",)),
         )
         out = []
         for idle, why, names in groups:
@@ -1098,6 +1163,46 @@ class _Peace:
     lost: list[FeatureId] = field(default_factory=list)
 
 
+@dataclass
+class _Caps:
+    """The caps of one peace's cession (G6 fix 3 (1), (2)): the area (m²) and the people
+    still allowed; a unit is admitted while the amount taken so far plus half its own
+    stays within each cap, and the first unit always is."""
+
+    area: float | None
+    people: float | None
+    unit_area: Mapping[FeatureId, float]
+    unit_people: Mapping[FeatureId, float]
+    collapsed: bool
+    taken_area: float = 0.0
+    taken_people: float = 0.0
+    refused: int = 0
+
+    def admit(self, u: FeatureId, any_taken: bool) -> bool:
+        a, n = self.unit_area.get(u, 0.0), self.unit_people.get(u, 0.0)
+        ok = not any_taken or (
+            (self.area is None or self.taken_area + 0.5 * a <= self.area)
+            and (self.people is None or self.taken_people + 0.5 * n <= self.people)
+        )
+        if ok:
+            self.taken_area += a
+            self.taken_people += n
+        else:
+            self.refused += 1
+        return ok
+
+    def causes(self) -> tuple[Cause, ...]:
+        out = []
+        if self.area is not None:
+            out.append(Cause("area cap", self.area, "m2", detail=f"ceded {self.taken_area:.4g}"))
+        if self.people is not None:
+            out.append(
+                Cause("people cap", self.people, "people", detail=f"ceded {self.taken_people:.4g}")
+            )
+        out.append(Cause("units over the cap", float(self.refused), "units"))
+        return tuple(out)
+
+
 class BorderModel(HistoricalBorders):
     """The border system with the border model (see the module docstring). Arguments as
     :class:`HistoricalBorders` (``changes`` or ``plan`` replayed before ``until``) and
@@ -1222,8 +1327,11 @@ class BorderModel(HistoricalBorders):
         find it again when a change merges, splits or renames units."""
         self._held_since: dict[FeatureId, tuple[FeatureId, float]] = {}
         """Each held unit's controller and the year it took control (``-inf``: held when
-        the model started), ``supply_integration``."""
+        the model started), ``supply_integration`` (and ``holding_capacity``)."""
         self._holdings_ready = False
+        self._acquired: dict[FeatureId, tuple[FeatureId, FeatureId, str]] = {}
+        """``holding_capacity``: each unit an interstate peace ceded, by unit: (receiver,
+        the polity that ceded it, the war); valid while the receiver owns it."""
 
     def suppressed(self, *items: str | Suppression) -> BorderModel:
         p = self.params
@@ -1539,7 +1647,8 @@ class BorderModel(HistoricalBorders):
             return []
         out: list[BorderChange] = []
         self._repoint_seats(state)
-        if self.params.supply_integration:
+        track = self.params.supply_integration or self.params.holding_capacity
+        if track:
             self._update_holdings(state, t)
         self._step_treaties = []
         self._crisis_now = t
@@ -1548,7 +1657,7 @@ class BorderModel(HistoricalBorders):
             # the year a unit's controller took it is the year of the change (§13.26 2)
             work = apply_change(work, change, mesh=ctx.mesh)
             out.append(change)
-            if self.params.supply_integration:
+            if track:
                 self._update_holdings(work, t)
             return work
 
@@ -1590,6 +1699,13 @@ class BorderModel(HistoricalBorders):
             if secession is not None:
                 before = work
                 work = apply(work, secession)
+                work = self._losses(ctx, before, work, apply, ())
+                self._update_capitals(ctx, work)
+        if self.params.holding_capacity:
+            lost = self._holding(ctx, work)
+            if lost is not None:
+                before = work
+                work = apply(work, lost)
                 work = self._losses(ctx, before, work, apply, ())
                 self._update_capitals(ctx, work)
         if informed and self.params.table:
@@ -3214,6 +3330,7 @@ class BorderModel(HistoricalBorders):
         ceded: dict[FeatureId, list[FeatureId]] = {}
         target = got = 0.0
         collapsed = False
+        caps: _Caps | None = None
         if win is not None:
             lose = b if win == a else a
             units, vals = pools[lose]
@@ -3223,12 +3340,15 @@ class BorderModel(HistoricalBorders):
                 self.exhaustion(lose) >= param(self.params.collapse_exhaustion)
                 or all(state.controller[u] in sides[win] for u in units)
             )
+            caps = self._cession_caps(ctx, state, win, collapsed)
             for u in sorted(units, key=lambda u: (-vals[u], str(u))):
                 if self._held_elsewhere(u, w):  # not this peace's
                     continue
                 c = state.controller[u]
                 held = c in sides[win]
                 if (collapsed and held) or got + 0.5 * vals[u] <= target:
+                    if caps is not None and not caps.admit(u, bool(ceded)):
+                        continue
                     ceded.setdefault(c if held else win, []).append(u)
                     got += vals[u]
         # an ended polity receives nothing (its side may have won without it)
@@ -3257,8 +3377,153 @@ class BorderModel(HistoricalBorders):
             ),
             Cause("value target", target, detail="|war score| x the loser's front value"),
             Cause("value ceded", got),
+            *(caps.causes() if caps is not None else ()),
         )
         return ceded, back, causes, f"bargaining, war score {score:+.2f}"
+
+    def _cession_caps(
+        self, ctx: SystemContext, state: PolityState, win: FeatureId, collapsed: bool
+    ) -> _Caps | None:
+        """The caps of one peace's cession (G6 fix 3 (1) and (2)): ``None`` if neither is
+        on or the loser collapsed and ``cession_cap_collapse`` is off."""
+        p = self.params
+        if p.cession_area_cap is None and not p.cession_people_cap:
+            return None
+        if collapsed and not p.cession_cap_collapse:
+            return None
+        area = people = None
+        units_area: Mapping[FeatureId, float] = {}
+        units_people: Mapping[FeatureId, float] = {}
+        if p.cession_area_cap is not None:
+            area = float(param(p.cession_area_cap))
+            units_area = self._unit_areas(ctx, state)
+        if p.cession_people_cap:
+            soldiers = self._strengths(ctx).get(win, 0.0)
+            people = (
+                param(p.holding_people_per_soldier) * param(p.holding_garrison_share) * soldiers
+            )
+            units_people = self._unit_totals(ctx, state, POPULATION)
+        return _Caps(area, people, units_area, units_people, collapsed)
+
+    def _unit_areas(self, ctx: SystemContext, state: PolityState) -> dict[FeatureId, float]:
+        """Each unit's area (m², its nodes' shares of the lumped mass)."""
+        mass = np.asarray(ctx.world.mass, dtype=np.float64)
+        per = np.asarray(unit_shares(state.units, ctx.mesh).shares @ mass).reshape(-1)
+        return dict(zip(state.units.ids, per.tolist(), strict=True))
+
+    def _holding(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        """G6 fix 3 (3), ``holding_capacity``: the units a polity cannot keep this year
+        (see the parameter): each over-capacity polity's new units are lost by keyed draws,
+        back to the polity that ceded them if it is active and next to them, else as new
+        polities by connected group (no civil war). A ``holding_loss`` event per polity."""
+        p = self.params
+        t, dt = ctx.t, ctx.dt
+        lam, tau = param(p.lambda_logistics), param(p.integration_years)
+        r_g, g = param(p.holding_people_per_soldier), param(p.holding_garrison_share)
+        rate = param(p.holding_rate)
+        for u in [u for u, (to, _, _) in self._acquired.items() if state.owner.get(u) != to]:
+            del self._acquired[u]  # retaken, seceded or ceded again since
+        if not self._acquired:
+            return None
+        people = self._unit_totals(ctx, state, POPULATION)
+        strength = self._strengths(ctx)
+        places = self._places(ctx, state)
+        adj = state.units.adjacency()
+        by_pol: dict[FeatureId, list[FeatureId]] = {}
+        for u in sorted(self._acquired, key=str):
+            to = self._acquired[u][0]
+            if to in state.active and state.controller[u] == to and u != self._seat.get(to):
+                by_pol.setdefault(to, []).append(u)
+        ops: list[Any] = []
+        for pol in sorted(by_pol, key=str):
+            if state.polities[pol].external:
+                continue
+            new: list[tuple[FeatureId, float]] = []
+            for u in by_pol[pol]:
+                rec = self._held_since.get(u)
+                age = t - rec[1] if rec is not None and rec[0] == pol else 0.0
+                w_ = math.exp(-age / tau) if math.isfinite(age) else 0.0  # 1 - κ
+                if w_ > 0:
+                    new.append((u, w_))
+            if not new:
+                continue
+            cost = self._cost(ctx, state, pol, "internal")
+            load = 0.0
+            for u, w_ in new:
+                c = float(cost[places.node[u]])
+                phi = math.exp(-c / lam) if math.isfinite(c) else 0.0
+                load += w_ * people.get(u, 0.0) / max(phi, 1e-12)
+            cap = r_g * g * strength.get(pol, 0.0)
+            if not load > cap:
+                continue
+            over = 1.0 - cap / load
+            own = [
+                u for u in state.units.ids if state.owner[u] == pol and state.controller[u] == pol
+            ]
+            leaving = [
+                u
+                for u, w_ in new
+                if float(ctx.substream("holding", str(pol), f"{t:g}", str(u)).random())
+                < -math.expm1(-rate * over * w_ * dt)
+            ]
+            if not leaving or len(leaving) >= len(own):
+                continue
+            back: dict[FeatureId, list[FeatureId]] = {}
+            free: list[FeatureId] = []
+            for u in leaving:
+                giver = self._acquired[u][1]
+                if (
+                    giver in state.active
+                    and not state.polities[giver].external
+                    and any(state.owner[v] == giver for v in adj.get(u, ()))
+                ):
+                    back.setdefault(giver, []).append(u)
+                else:
+                    free.append(u)
+            founded: list[FeatureId] = []
+            for giver, us in sorted(back.items(), key=lambda kv: str(kv[0])):
+                ops.append(Transfer(tuple(us), giver, kind="secession"))
+            for group in _components(free, adj) if free else []:
+                first = min(group, key=str)
+                key = "".join(ch if ch.isalnum() or ch in "_.-" else "_" for ch in str(first))
+                rid = parse_id(f"polity:{str(pol).split(':', 1)[1]}-rebels-{t:g}-{key}")
+                props = {
+                    k_: v
+                    for k_, v in state.polities[pol].properties.items()
+                    if k_ != "external_strength"
+                }
+                ops.append(
+                    FoundPolity(PolityRecord(rid, props, founded=t, parents=(pol,)), tuple(group))
+                )
+                founded.append(rid)
+            for u in leaving:
+                del self._acquired[u]
+            ctx.log.event(
+                "holding_loss",
+                f"{pol} cannot hold {len(leaving)} new units: "
+                f"{sum(len(v) for v in back.values())} back to their former owners, "
+                f"{len(free)} independent",
+                magnitude=float(len(leaving)),
+                unit="units",
+                region=str(pol),
+                causes=(
+                    Cause("holding load", load, "people", detail="sum (1-kappa) P / phi"),
+                    Cause("holding capacity", cap, "people", detail="r_g g S"),
+                    Cause("overload", over),
+                    Cause("holding_rate", rate, "per year"),
+                    *(Cause(f"back to {gv}", float(len(us)), "units") for gv, us in back.items()),
+                    *(Cause(f"independent {r}", None) for r in founded),
+                ),
+            )
+        if not ops:
+            return None
+        return BorderChange(
+            t,
+            tuple(ops),
+            self._source("new land the holder cannot keep (holding capacity)"),
+            "secession",
+            detail="holding capacity",
+        )
 
     def _held_elsewhere(self, u: FeatureId, w: War) -> bool:
         """Whether ``u`` is occupied in a war other than ``w`` (that war's peace or
@@ -3463,6 +3728,8 @@ class BorderModel(HistoricalBorders):
                     frm = state.owner[u]
                     if frm == to:
                         continue
+                    if self.params.holding_capacity and not self._is_civil(w):
+                        self._acquired[u] = (to, frm, w.name)
                     if self.params.onset:  # the claims (§13.16)
                         self._claims.setdefault((frm, to), []).append((u, t))
                     if self.params.table:

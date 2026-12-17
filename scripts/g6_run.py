@@ -138,7 +138,35 @@ class WorldModelledAllHerders(WorldModelled):
     herder_params: ClassVar[Mapping[str, Any]] = {**WORLD_HERDER_PARAMS, "herder_threshold": 0.0}
 
 
+CESSION_AREA_CAP_M2 = 1.0e11
+"""G6 fix 3 (1): the land one peace can cede, 100,000 km² (【仮置】 the order of one
+province or commandery, ``docs/g6-expansion-diagnosis.md`` §16.3; not from the runs)."""
+
+
+class WorldModelledAreaCap(WorldModelled):
+    """G6 fix 3 (1): an area cap on one ordinary peace (a collapse is exempt)."""
+
+    model_params = world_model_params(cession_area_cap=CESSION_AREA_CAP_M2)
+
+
+class WorldModelledPeopleCap(WorldModelled):
+    """G6 fix 3 (2): the people one ordinary peace cedes are at most the winner's garrison
+    capacity (a collapse is exempt)."""
+
+    model_params = world_model_params(cession_people_cap=True)
+
+
+class WorldModelledHolding(WorldModelled):
+    """G6 fix 3 (3): holding capacity: new land over the garrison capacity is lost (back
+    to its former owner, or independent), for ordinary and collapse cessions alike."""
+
+    model_params = world_model_params(holding_capacity=True)
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
+    "ab+herd+area": WorldModelledAreaCap,
+    "ab+herd+people": WorldModelledPeopleCap,
+    "ab+herd+hold": WorldModelledHolding,
     "ab": WorldModelledDistance,
     "a": WorldModelledFront,
     "b": WorldModelledSupply,
