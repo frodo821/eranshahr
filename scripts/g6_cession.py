@@ -18,6 +18,13 @@ Retention: per ceded unit, the years the receiver keeps owning it without a brea
 first year another polity owns it, censored at 200), and who took it (the giver back, a
 rebel of the receiver, another polity).
 
+G-6' (``docs/evaluation-criteria.md`` v1.1, D; :func:`g6_prime_v11`): the share of the
+herding land an interstate peace ceded to a receiver with herders under half its people
+(by year 150) that the receiver then holds 50 years or more without a break, from the
+``cessions`` table (a unit lost again in the peace's year counts, held 0 years); with
+diagnostics 1 (25 years), 2 (the old spells from every change of owner, :func:`g6_prime`),
+3 (pastoral minus settled land, also by strata) and 4 (by the receiver's herders).
+
 Writes ``data/cache/runs/<out>/cession.json``.
 """
 
@@ -29,6 +36,7 @@ import math
 import sys
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -314,17 +322,221 @@ def analyse(ms: Sequence[gd.Member], geo: gd.Geo, labels: np.ndarray) -> dict[st
 
 
 G6P_LAST_START = 150
-"""G-6' (the v1.1 proposal, ``docs/evaluation-criteria.md`` §6 5): spells that start by
-this year (observable for 50 years)."""
+"""G-6' (``docs/evaluation-criteria.md`` v1.1, D): acquisitions by this year (observable
+for 50 years in a 200-year run)."""
 G6P_YEARS = (25, 50)
-G6P_MAX = 0.25
-"""G-6': the share of taken herding land held 50 years or more (【仮置】, not from runs)."""
+G6P_REF = 0.25
+"""The v1 draft's threshold, kept as a reference value only (v1.1: no pass/fail on it)."""
+H_BINS = ((0.0, 0.1), (0.1, 0.3), (0.3, 0.5), (0.5, 1.01))
+"""Diagnostic 4: the receiver's herders over its population at the acquisition."""
+PERIODS = ((1, 50), (51, 100), (101, 150))
+
+
+@dataclass(frozen=True)
+class Acquisition:
+    """One unit ceded by an interstate peace (a row of the ``cessions`` table): G-6''s
+    event. ``held`` is the years the receiver owns it at the year's end without a break
+    from the peace's year (0: lost in that year); ``None`` when the run ends before it is
+    lost or held ``n`` years (undetermined, :func:`kept`)."""
+
+    seed: int
+    t: int
+    unit: int
+    receiver: str
+    giver: str
+    war: str
+    collapse: bool
+    h: float
+    """The receiver's herders over its population, the ``polity`` row of the peace's year
+    (as G-6 and the v1 draft of G-6'; ``h_before``: the year before)."""
+    h_before: float
+    herding_km2: float
+    land_km2: float
+    held: int
+    open: bool
+    """Never lost by the run's end (``held`` censored)."""
+    soldiers: float
+    """The receiver's soldiers the year before the peace (its power)."""
+    dist_km: float
+    """From the receiver's capital (great circle): the stand-in for the supply cost in
+    runs without ``holding_units``."""
+    cost: float
+    """The supply cost ``c/λ`` at the acquisition (the ``holding_units`` row of the peace's
+    year), NaN without it."""
+
+
+def kept(e: Acquisition, n: int) -> bool | None:
+    """Held ``n`` years or more (``True``), lost before (``False``), undetermined
+    (``None``: still held at the run's end before ``n`` years)."""
+    if e.held >= n:
+        return True
+    return None if e.open else False
+
+
+def acquisitions(
+    m: gd.Member, herd: np.ndarray, geo: gd.Geo, cost: dict[tuple[int, str], float] | None = None
+) -> list[Acquisition]:
+    """G-6''s events of a member: every unit an interstate peace ceded (the ``cessions``
+    table, not the year-end owners: a unit lost again in the peace's year counts, held 0
+    years), from the branch; a unit ceded twice is two events. ``herd``: herding land per
+    unit (km², at the branch); ``cost``: ``(year, unit) -> c/λ`` from ``holding_units``."""
+    ce = m.cessions
+    if not ce.get("t"):
+        return []
+    hs = gd.herder_shares(m) or {}
+    kinds = {w.name: w for w in gd.wars_of(m)}
+    caps = gd.capitals(m)
+    out = []
+    for i in range(len(ce["t"])):
+        before, after = ce["owner_before"][i], ce["owner_after"][i]
+        if before == after:
+            continue
+        w = kinds.get(ce["war"][i])
+        if w is None or w.kind == "civil" or ce["war"][i].startswith("civil war"):
+            continue
+        t = int(ce["t"][i])
+        if t < gd.BRANCH:
+            continue
+        col = geo.col[ce["unit"][i]]
+        k = m.code(after)
+        seq = m.owner[t - gd.T0 :, col]
+        lost = np.flatnonzero(seq != k)
+        held = int(lost[0]) if len(lost) else len(seq)
+        row = m.prow(after, t - 1)
+        cap = gd.capital_at(caps, after, t)
+        out.append(
+            Acquisition(
+                seed=m.seed,
+                t=t,
+                unit=col,
+                receiver=after,
+                giver=before,
+                war=ce["war"][i],
+                collapse=w.treaty is not None
+                and gd.cause(w.treaty, "collapse of the loser") is not None,
+                h=hs.get(t, {}).get(after, math.nan),
+                h_before=hs.get(t - 1, {}).get(after, math.nan),
+                herding_km2=float(herd[col]),
+                land_km2=float(geo.land[col]),
+                held=held,
+                open=not len(lost),
+                soldiers=float(row["soldiers"]) if row else math.nan,
+                dist_km=gd.gc_km(geo, cap, ce["unit"][i]) if cap and cap in geo.col else math.nan,
+                cost=(cost or {}).get((t, ce["unit"][i]), math.nan),
+            )
+        )
+    return out
+
+
+def targets(es: Sequence[Acquisition], h_key: str = "h") -> list[Acquisition]:
+    """G-6''s set E: by ``G6P_LAST_START``, the receiver's herders under half its people
+    (``h_key``: ``h``, the peace's year, or ``h_before``)."""
+    return [
+        e
+        for e in es
+        if e.t <= G6P_LAST_START
+        and math.isfinite(getattr(e, h_key))
+        and getattr(e, h_key) < cr.SETTLED_HERDERS
+    ]
+
+
+def retention(es: Sequence[Acquisition], n: int, weight: str = "herding_km2") -> float:
+    """``Σ A_e 1[T_e ≥ n] / Σ A_e`` over the determined events with ``A_e > 0`` (NaN if
+    none)."""
+    num = den = 0.0
+    for e in es:
+        a = getattr(e, weight)
+        k = kept(e, n)
+        if a > 0 and k is not None:
+            den += a
+            num += a if k else 0.0
+    return num / den if den > 0 else math.nan
+
+
+def settled_events(es: Sequence[Acquisition]) -> list[Acquisition]:
+    """Diagnostic 3's settled land: the events of units without herding land."""
+    return [e for e in es if e.herding_km2 <= 0]
+
+
+def stratified_gap(es: Sequence[Acquisition], n: int = 50) -> dict[str, Any]:
+    """Diagnostic 3 with the conditions held alike: strata by the receiver's soldiers
+    (terciles over ``es``), the supply cost (terciles of ``cost``, else of the capital
+    distance), the period (``PERIODS``) and the receiver's herders (< 0.1, 0.1-0.5); in each
+    stratum with both kinds of land ``R_p - R_s`` (land-weighted), combined with the
+    Mantel-Haenszel weights ``A_p A_s / (A_p + A_s)``."""
+    if not es:
+        return {"gap": math.nan, "strata": 0}
+    use_cost = sum(math.isfinite(e.cost) for e in es) >= 0.9 * len(es)
+    dist = [e.cost if use_cost else e.dist_km for e in es]
+    sold = [e.soldiers for e in es]
+
+    def cuts(v: Sequence[float]) -> np.ndarray:
+        a = np.asarray([x for x in v if math.isfinite(x)])
+        return np.quantile(a, (1 / 3, 2 / 3)) if len(a) else np.array([math.nan, math.nan])
+
+    cd, cs = cuts(dist), cuts(sold)
+
+    def bin_of(x: float, c: np.ndarray) -> int:
+        return -1 if not math.isfinite(x) else int(np.searchsorted(c, x, side="right"))
+
+    strata: dict[tuple[int, ...], list[Acquisition]] = defaultdict(list)
+    for e, d, so in zip(es, dist, sold, strict=True):
+        per = next((k for k, (lo, hi) in enumerate(PERIODS) if lo <= e.t <= hi), -1)
+        strata[(bin_of(so, cs), bin_of(d, cd), per, int(e.h >= cr.G6D_MIXED))].append(e)
+    num = den = 0.0
+    used = 0
+    for group in strata.values():
+        past = [e for e in group if e.herding_km2 > 0]
+        sett = settled_events(group)
+        rp, rs = retention(past, n), retention(sett, n, "land_km2")
+        ap = sum(e.herding_km2 for e in past if kept(e, n) is not None)
+        as_ = sum(e.land_km2 for e in sett if kept(e, n) is not None)
+        if not (math.isfinite(rp) and math.isfinite(rs)):
+            continue
+        wt = ap * as_ / (ap + as_)
+        num += wt * (rp - rs)
+        den += wt
+        used += 1
+    return {
+        "gap": num / den if den > 0 else math.nan,
+        "strata": used,
+        "of": len(strata),
+        "supply": "cost" if use_cost else "capital distance (km)",
+    }
+
+
+def holding_costs(m: gd.Member) -> dict[tuple[int, str], float] | None:
+    """``(year, unit) -> c/λ`` of the ``holding_units`` table (``holding_record``)."""
+    assert m.path is not None
+    f = m.path / "holding_units.parquet"
+    if not f.exists():
+        return None
+    t = gd.table(m.path, "holding_units")
+    return {(int(t["t"][i]), t["unit"][i]): float(t["cost"][i]) for i in range(len(t["t"]))}
+
+
+def g6_prime_member(es: Sequence[Acquisition]) -> dict[str, float]:
+    """One member's G-6' and diagnostics 1, 3, 4 (NaN where no event)."""
+    tg = targets(es)
+    out = {
+        "g6_prime_50y": retention(tg, 50),
+        "g6_prime_25y": retention(tg, 25),
+        "g6_prime_50y_h_before": retention(targets(es, "h_before"), 50),
+        "settled_50y": retention(settled_events(tg), 50, "land_km2"),
+    }
+    out["gap_50y"] = out["g6_prime_50y"] - out["settled_50y"]
+    for lo, hi in H_BINS:
+        sel = [e for e in es if e.t <= G6P_LAST_START and math.isfinite(e.h) and lo <= e.h < hi]
+        out[f"h_{lo:g}-{hi:g}_50y"] = retention(sel, 50)
+    return out
 
 
 def g6_prime_spells(m: gd.Member, herd: np.ndarray) -> list[tuple[float, float, float, bool]]:
-    """G-6': the spells of one owner of herding land (``herd``, km² per unit at the branch)
-    that start after the branch, by year ``G6P_LAST_START``, with a holder of ``h < 0.5``
-    at the start: (length, herding land, the holder's h, open at 200)."""
+    """The old G-6' (v1 draft; v1.1 diagnostic 2): the spells of one owner of herding land
+    (``herd``, km² per unit at the branch) that start after the branch, by year
+    ``G6P_LAST_START``, with a holder of ``h < 0.5`` at the start (from the year-end owners:
+    any change of owner starts a spell): (length, herding land, the holder's h, open at
+    200)."""
     hs = gd.herder_shares(m)
     if hs is None:
         return []
@@ -377,7 +589,7 @@ def g6_prime(
             if ws.sum() > 0:
                 per_settled.append(float(ws[ln[hh < cr.G6D_MIXED] >= 50].sum() / ws.sum()))
     return {
-        "G-6' share >= 50y": cr.judge_r(per, cr.Range(0.0, G6P_MAX))
+        "G-6' share >= 50y (old, every change of owner)": cr.judge_r(per, cr.Range(0.0, G6P_REF))
         if per
         else {"judgment": cr.NA},
         "share >= 25y": cr.spread(per25),
@@ -386,6 +598,56 @@ def g6_prime(
         "spells": spells,
         "per_seed": by_seed,
     }
+
+
+def g6_prime_v11(
+    ms: Sequence[gd.Member], labels: np.ndarray, node_land: np.ndarray, geo: gd.Geo
+) -> dict[str, Any]:
+    """G-6' (v1.1, D) and its diagnostics over a run's members; the old G-6' (every change
+    of owner, :func:`g6_prime`) is diagnostic 2."""
+    per: dict[int, dict[str, float]] = {}
+    pooled: list[Acquisition] = []
+    counts = {"events": 0, "lost_in_year": 0, "undetermined_50y": 0}
+    for m in ms:
+        assert m.path is not None
+        herd = gd.herding_land(m.path, labels, node_land, len(geo.ids))
+        if herd is None:
+            continue
+        es = acquisitions(m, herd, geo, holding_costs(m))
+        tg = [e for e in targets(es) if e.herding_km2 > 0]
+        counts["events"] += len(tg)
+        counts["lost_in_year"] += sum(e.held == 0 for e in tg)
+        counts["undetermined_50y"] += sum(kept(e, 50) is None for e in tg)
+        per[m.seed] = g6_prime_member(es)
+        pooled += [e for e in es if e.t <= G6P_LAST_START]
+    keys = sorted({k for v in per.values() for k in v})
+    tg_all = targets(pooled)
+    out: dict[str, Any] = {
+        "G-6' (50y, D)": cr.spread([per[s]["g6_prime_50y"] for s in sorted(per)]),
+        "reference 0.25 (v1 draft, not judged): members <= 0.25": sum(
+            per[s]["g6_prime_50y"] <= G6P_REF for s in per
+        ),
+        "diag 1 (25y)": cr.spread([per[s]["g6_prime_25y"] for s in sorted(per)]),
+        "diag 3 gap R50 pastoral - settled": cr.spread([per[s]["gap_50y"] for s in sorted(per)]),
+        "settled R50": cr.spread([per[s]["settled_50y"] for s in sorted(per)]),
+        "diag 3 stratified (pooled)": stratified_gap(
+            [e for e in tg_all if e.herding_km2 > 0] + settled_events(tg_all)
+        ),
+        "diag 4 by receiver h (pooled)": {
+            f"{lo:g}-{hi:g}": {
+                "R50": retention([e for e in pooled if lo <= e.h < hi], 50),
+                "events": sum(lo <= e.h < hi and e.herding_km2 > 0 for e in pooled),
+            }
+            for lo, hi in H_BINS
+        },
+        "G-6' with h the year before": cr.spread(
+            [per[s]["g6_prime_50y_h_before"] for s in sorted(per)]
+        ),
+        "counts": counts,
+        "per_member": {s: per[s] for s in sorted(per)},
+        "keys": keys,
+    }
+    return out
 
 
 def member_values(ps: Sequence[dict[str, Any]], us: Sequence[dict[str, Any]]) -> dict[str, float]:
@@ -450,7 +712,11 @@ def main() -> int:
         node_land = np.load(crit_dir / "nodes.npz")["land_km2"]
         res[run.name]["g6_prime"] = g6_prime(ms, labels, node_land, len(geo.ids))
         for sd, v in res[run.name]["g6_prime"]["per_seed"].items():
-            res[run.name]["per_member"][sd]["g6_prime_50y"] = v
+            res[run.name]["per_member"][sd]["g6_prime_old_50y"] = v
+        v11 = g6_prime_v11(ms, labels, node_land, geo)
+        res[run.name]["g6_prime_v11"] = v11
+        for sd, row in v11["per_member"].items():
+            res[run.name]["per_member"].setdefault(sd, {}).update(row)
         print(f"{run.name}: {len(ms)} members", flush=True)
     if args.paired_base is not None:
         base = res[args.paired_base.name]["per_member"]
