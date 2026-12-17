@@ -249,10 +249,12 @@ class Spell:
     name: str
     sides: frozenset[str]
     start: float
-    end: float  # T1 + 1 if open
+    end: float  # T1 + 1 if open; the stop if a side ended first (how "stopped")
     kind: str  # onset, renewal, civil
     how: str
     initiator: str = ""
+    parent: str = ""  # civil wars: the polity the rebels seceded from (also a rebel or not)
+    stop: str = ""  # stopped wars: the side gone and why (the war_stopped event)
 
 
 @dataclass
@@ -282,29 +284,48 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
         owner[i, j] = codes.setdefault(o, len(codes))
         controller[i, j] = codes.setdefault(c, len(codes))
     treaties: dict[str, Any] = {}
+    stopped: dict[str, Any] = {}
     merged: set[str] = set()
     init: dict[str, str] = {}
     for ev in evs:
         s = str(ev.summary)
         if ev.kind == "treaty":
             treaties[s.split("peace ending ", 1)[1].split(": ", 1)[0]] = ev
+        elif ev.kind == "war_stopped":
+            stopped.setdefault(s.split(" stops: ", 1)[0], ev)
         elif ev.kind == "war_merged":
             merged.add(s.split(" goes on as ", 1)[0])
         elif ev.kind == "war" and ev.system == "borders" and "(onset" in s:
             nm, rest = s.split(": ", 1)
             init[nm] = rest.split(" against ", 1)[0]
+
+    def ending(nm: str, open_end: float) -> tuple[float, str, str]:
+        """A war's end, how it ended and, if stopped, why: a war a side's end stopped
+        ends there (runs before docs/p6-borders.md §13.26 1 still record a peace at the
+        nominal end after the stop: it is not counted)."""
+        tr, st = treaties.get(nm), stopped.get(nm)
+        if st is not None and (tr is None or float(st.t) < float(tr.t)):
+            why = next((str(c.detail) for c in st.causes if str(c.name).endswith(" gone")), "")
+            return float(st.t), "stopped", why
+        if tr is not None:
+            return float(tr.t), {"end": "cap"}.get(driver(tr), driver(tr)), ""
+        return open_end, "open", ""
+
     spells: list[Spell] = []
     for nm, sides, a, e, is_onset in wars(evs):
-        tr = treaties.get(nm)
-        how = (
-            {"end": "cap"}.get(driver(tr), driver(tr))
-            if tr is not None
-            else ("merged" if nm in merged else "open")
-        )
-        end = float(tr.t) if tr is not None else (e if nm in merged else T1 + 1.0)
+        end, how, why = ending(nm, T1 + 1.0)
+        if how == "open" and nm in merged:
+            end, how = e, "merged"
         spells.append(
             Spell(
-                nm, sides, float(a), end, "onset" if is_onset else "renewal", how, init.get(nm, "")
+                nm,
+                sides,
+                float(a),
+                end,
+                "onset" if is_onset else "renewal",
+                how,
+                init.get(nm, ""),
+                stop=why,
             )
         )
     secessions = joins = crises = capitals = 0
@@ -312,12 +333,13 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
         s = str(ev.summary)
         if ev.kind == "secession" and " secede as " in s:
             secessions += 1
-            parent = str(ev.region).split("|")[0]
+            # the parent from the summary ("n units of <parent> secede as <rebels> ..."):
+            # the event's region is the rebels only
+            parent = s.split(" units of ", 1)[1].split(" secede as ", 1)[0]
             rb = s.split(" secede as ", 1)[1].split(" ", 1)[0]
-            tr = treaties.get(f"civil war {rb}")
-            how = {"end": "cap"}.get(driver(tr), driver(tr)) if tr is not None else "open"
-            spells.append(Spell(f"civil war {rb}", frozenset((parent, rb)), float(ev.t),
-                                float(tr.t) if tr is not None else T1 + 1.0, "civil", how))  # fmt: skip
+            end, how, why = ending(f"civil war {rb}", T1 + 1.0)
+            spells.append(Spell(f"civil war {rb}", frozenset((parent, rb)), float(ev.t), end,
+                                "civil", how, parent=parent, stop=why))  # fmt: skip
         elif ev.kind == "secession":
             joins += 1
         elif ev.kind == "succession_crisis":
@@ -344,6 +366,24 @@ def load_member(ens: Ensemble, seed: int, geo: Geo, codes: dict[str, int]) -> Me
 
 
 # ----------------------------------------------------------------------------- statistics
+
+
+def by_pair(ws: Sequence[Spell]) -> dict[frozenset[str], list[Spell]]:
+    """A member's wars per pair, each pair's in the order of their starts."""
+    by: dict[frozenset[str], list[Spell]] = defaultdict(list)
+    for w in sorted(ws, key=lambda w: w.start):
+        by[w.sides].append(w)
+    return by
+
+
+def peace_spells(ws: Sequence[Spell]) -> list[float]:
+    """The peace spells of a member: per pair, from one war's end to the pair's next."""
+    return [
+        y.start - x.end
+        for pw in by_pair(ws).values()
+        for x, y in itertools.pairwise(pw)
+        if x.how != "open"
+    ]
 
 
 def polity_counts(
@@ -578,13 +618,8 @@ def analyse(
     peace: list[float] = []
     pair_wars: list[int] = []
     for ws in inter:
-        by: dict[frozenset[str], list[Spell]] = defaultdict(list)
-        for w in ws:
-            by[w.sides].append(w)
-        for pw in by.values():
-            pw.sort(key=lambda w: w.start)
-            pair_wars.append(len(pw))
-            peace += [y.start - x.end for x, y in itertools.pairwise(pw) if x.how != "open"]
+        peace += peace_spells(ws)
+        pair_wars += [len(pw) for pw in by_pair(ws).values()]
     term = Counter(w.how for ws in inter for w in ws)
     nt = sum(term.values())
     by_dur: dict[str, Counter[str]] = defaultdict(Counter)
@@ -780,18 +815,13 @@ def analyse(
     summary["members"]["icc_war_length"] = icc(
         [[w.end - w.start for w in ws if w.how != "open"] for ws in inter]
     )
-    summary["members"]["icc_peace_length"] = icc(
-        [
-            [
-                b.start - a.end
-                for a, b in itertools.pairwise(sorted(ws, key=lambda w: w.start))
-                if a.sides == b.sides
-            ]
-            for ws in inter
-        ]
-    )
-    # divergence: share of owned land whose owner differs between two members
-    w_land = geo.land / geo.land.sum()
+    # the peace spells of each member as in the peace-length distribution above: per pair,
+    # from one war's end to the pair's next war (not consecutive wars of the whole list)
+    summary["members"]["icc_peace_length"] = icc([peace_spells(ws) for ws in inter])
+    # divergence: of the land some polity owned at year 1 (the same map in every member),
+    # the share whose owner differs between two members (docs/global.md §6 G6)
+    held1 = members[0].owner[int(BRANCH - T0)] != none
+    w_land = np.where(held1, geo.land, 0.0) / geo.land[held1].sum()
     div = np.zeros(len(YEARS))
     pairs_ = list(itertools.combinations(range(len(members)), 2))
     for i, j in pairs_:
@@ -800,6 +830,7 @@ def analyse(
         str(int(y)): float(div[int(y)] / max(1, len(pairs_)))
         for y in (1, 10, 25, 50, 100, 150, 200)
     }
+    summary["members"]["owner_disagreement_of"] = "land owned at year 1"
 
     # -- the Near East against the regional ModelledOnset ----------------------------------------
     ne_spells: list[Spell] = []
@@ -822,7 +853,7 @@ def analyse(
         c
         for m, cs in zip(members, civil, strict=True)
         for c in cs
-        if in_box(side_centre(m, geo, codes, sorted(c.sides, key=rebel)[0], c.start), NEAR_EAST)
+        if in_box(side_centre(m, geo, codes, c.parent, c.start), NEAR_EAST)
     ]
     ne_terms = onset_terms(
         members,

@@ -5,6 +5,7 @@ and the ``g6-diag-*`` ensembles of ``scripts/g6_diag_run.py``); changes nothing.
 
     uv run python scripts/g6_diag.py [--run data/cache/runs/g6-r3]
     uv run python scripts/g6_diag.py --compare data/cache/runs/g6-r4 data/cache/runs/g6-dist-a ...
+        [--compare-out g6-dist-analysis] [--compare-fig g6_dist_compare]
 
 Writes ``data/cache/runs/g6-diag-analysis/diag.json`` and the figures
 ``data/cache/figures/g6_diag_*.png``.
@@ -265,13 +266,28 @@ class War:
     kind: str  # onset, renewal, civil
     treaty: dict[str, Any] | None
     onset: dict[str, Any] | None
+    stopped: dict[str, Any] | None = None
+    """The ``war_stopped`` event if a side's end stopped the war (its time is ``end``)."""
 
 
 def wars_of(m: Member) -> list[War]:
+    """The member's wars, each to its peace or, if a side ended first, to the stop
+    (runs before docs/p6-borders.md §13.26 1 still record a peace at the nominal end
+    after the stop: it is not counted)."""
     treaties = {}
+    stops: dict[str, dict[str, Any]] = {}
     for e in m.events:
         if e["kind"] == "treaty":
             treaties[e["summary"].split("peace ending ", 1)[1].split(": ", 1)[0]] = e
+        elif e["kind"] == "war_stopped":
+            stops.setdefault(e["summary"].split(" stops: ", 1)[0], e)
+
+    def war(name: str, sides: tuple[str, str], t: float, kind: str, onset: Any) -> War:
+        tr, st = treaties.get(name), stops.get(name)
+        if st is not None and (tr is None or st["t"] < tr["t"]):
+            return War(name, sides, t, st["t"], kind, None, onset, st)
+        return War(name, sides, t, tr["t"] if tr else T1 + 1, kind, tr, onset)
+
     out = []
     for e in m.events:
         if e["kind"] == "war":
@@ -279,24 +295,11 @@ def wars_of(m: Member) -> list[War]:
             a = rest.split(" against ", 1)[0]
             b = rest.split(" against ", 1)[1].split(" until ", 1)[0]
             kind = "onset" if "(onset" in rest else "renewal"
-            tr = treaties.get(name)
-            out.append(
-                War(
-                    name,
-                    (a, b),
-                    e["t"],
-                    tr["t"] if tr else T1 + 1,
-                    kind,
-                    tr,
-                    e if kind == "onset" else None,
-                )
-            )
+            out.append(war(name, (a, b), e["t"], kind, e if kind == "onset" else None))
         elif e["kind"] == "secession" and " secede as " in e["summary"]:
             par = e["summary"].split(" units of ", 1)[1].split(" secede as ", 1)[0]
             rb = e["summary"].split(" secede as ", 1)[1].split(" ", 1)[0]
-            name = f"civil war {rb}"
-            tr = treaties.get(name)
-            out.append(War(name, (par, rb), e["t"], tr["t"] if tr else T1 + 1, "civil", tr, e))
+            out.append(war(f"civil war {rb}", (par, rb), e["t"], "civil", e))
     return out
 
 
@@ -615,7 +618,7 @@ def a_frictions(ms: Sequence[Member], geo: Geo) -> dict[str, Any]:
                 continue
             share = cause(w.onset, "population share") if w.onset else None
             if w.treaty is None:
-                out = "open"
+                out = "stopped" if w.stopped else "open"
             elif cause(w.treaty, "rebels reunited") is not None:
                 out = "reunited"
             else:
@@ -887,7 +890,7 @@ def detail(m: Member, geo: Geo, focus: str, others: set[str] | None = None) -> l
             "battles": bat[w.name][:3],
             "units_gained": len(g), "km2_gained": round(sum(geo.land[geo.col[u]] for u in g)),
             "units_lost": len(lst),
-            "end_how": (w.treaty["summary"].split("(", 1)[1].rstrip(")") if w.treaty else "open"),
+            "end_how": (w.treaty["summary"].split("(", 1)[1].rstrip(")") if w.treaty else "stopped" if w.stopped else "open"),
             "focus_area_after_Mkm2": round(m.area(focus, geo, int(min(w.end, T1))) / 1e6, 2),
         })  # fmt: skip
     return out
@@ -1092,11 +1095,13 @@ def logit(x: float) -> float:
     return math.log(x / (1 - x))
 
 
-def compare_runs(runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path) -> dict[str, Any]:
+def compare_runs(
+    runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path, name: str = "g6_dist_compare"
+) -> dict[str, Any]:
     """The distance fixes (``docs/g6-expansion-diagnosis.md`` §12): each run's headline,
     war outcomes (land moved without fighting, land to the stronger) and the distance of
     the ceded units from the receiver's capital; ``compare.json`` and the figure
-    ``g6_dist_compare.png`` (as ``g6_diag_ablations.png``)."""
+    ``<name>.png`` (as ``g6_diag_ablations.png``)."""
     res: dict[str, Any] = {}
     for run in runs:
         ms = members(run, geo)
@@ -1206,7 +1211,7 @@ def compare_runs(runs: Sequence[Path], geo: Geo, out_dir: Path, figs: Path) -> d
         "p10-p90 of all cessions; no-fight share: pooled)",
         fontsize=9,
     )
-    path = figs / "g6_dist_compare.png"
+    path = figs / f"{name}.png"
     fig.savefig(path, dpi=140)
     plt.close(fig)
     out = {"runs": [str(r) for r in runs], "results": res, "figure": str(path)}
@@ -1231,15 +1236,19 @@ def main() -> int:
     ap.add_argument("--compare", type=Path, nargs="+", default=None,
                     help="only compare these runs (the distance fixes, §12): "
                     "e.g. runs/g6-r4 runs/g6-dist-a runs/g6-dist-b runs/g6-dist-ab")  # fmt: skip
+    ap.add_argument("--compare-out", default="g6-dist-analysis",
+                    help="the directory under runs/ of compare.json (keeps an earlier one's)")  # fmt: skip
+    ap.add_argument("--compare-fig", default="g6_dist_compare",
+                    help="the comparison figure's name (keeps an earlier one's)")  # fmt: skip
     args = ap.parse_args()
     out_dir = paths.cache_dir("runs", "g6-diag-analysis")
     out_dir.mkdir(parents=True, exist_ok=True)
     figs = paths.cache_dir("figures")
     geo = load_geo(out_dir / "geo.npz")
     if args.compare:
-        dist_dir = paths.cache_dir("runs", "g6-dist-analysis")
+        dist_dir = paths.cache_dir("runs", args.compare_out)
         dist_dir.mkdir(parents=True, exist_ok=True)
-        compare_runs(args.compare, geo, dist_dir, figs)
+        compare_runs(args.compare, geo, dist_dir, figs, args.compare_fig)
         return 0
     ms = members(args.run, geo)
     print(f"{len(ms)} members of {args.run.name}", flush=True)

@@ -58,8 +58,14 @@ taken in another war, is not), so a treaty never cedes a third polity's unit. Wi
 ``outcomes`` and the war's ``outcome`` set (the historical outcome, §3.5 "outcomes
 only"), the winner keeps all it occupied (of the loser's side) and the loser gives all
 back (``status_quo``: all back). A ``treaty`` event (caused by the occupations). A
-polity of the run that is not ``external`` and holds no unit after a treaty ends
-(``EndPolity``, a ``polity_ended`` event caused by the step's treaties).
+polity of the run that is not ``external`` and holds no unit (as owner or controller)
+after a change of the model that took its last (a treaty ceding it or giving back its
+last occupation, a reconquest, a secession) ends (``EndPolity``, a ``polity_ended``
+event, caused by the step's treaties if they did it). A war with a side that is no
+(longer a) polity of the run stops that year (``war_stopped``; its end goes to the state
+``wars_ended``, so the war system stops it the same year): no peace, no truce, no second
+front for the onset; its occupations go back to their owners (``docs/p6-borders.md``
+§13.26).
 
 **External polities** (``external``: ``PolityRecord`` values) that are a side of a war
 and not yet in the run are founded (no units) at the war's first year; ``entries`` gives
@@ -1181,7 +1187,6 @@ class BorderModel(HistoricalBorders):
         self._hunger: dict[FeatureId, list[float]] = {}
         self._pastoral: NDArray[np.bool_] | None = None
         self._pastoral_data = False
-        self._losers: set[FeatureId] = set()
         self._beliefs: dict[str, _Beliefs] = {}
         self._gain: dict[FeatureId, float] = {}
         self._far: tuple[float, dict[tuple[FeatureId, int], NDArray[np.float64]]] = (
@@ -1516,28 +1521,34 @@ class BorderModel(HistoricalBorders):
         t = ctx.t
         if t < self._start - 1e-9:
             return []
-        work = state
         out: list[BorderChange] = []
         self._repoint_seats(state)
         if self.params.supply_integration:
             self._update_holdings(state, t)
         self._step_treaties = []
         self._crisis_now = t
+
+        def apply(work: PolityState, change: BorderChange) -> PolityState:
+            # the year a unit's controller took it is the year of the change (§13.26 2)
+            work = apply_change(work, change, mesh=ctx.mesh)
+            out.append(change)
+            if self.params.supply_integration:
+                self._update_holdings(work, t)
+            return work
+
+        work = state
         found = self._found(ctx, work)
         if found is not None:
-            work = apply_change(work, found, mesh=ctx.mesh)
-            out.append(found)
+            work = apply(work, found)
+        work = self._losses(ctx, work, work, apply, ())
         informed = self.params.peace_hazard_form == "information"
         self._merge_hooks(ctx)
         if informed:
             self._init_beliefs(ctx, work)
+        before = work
         for treaty in self._treaties(ctx, work):
-            work = apply_change(work, treaty, mesh=ctx.mesh)
-            out.append(treaty)
-        ended = self._ended(ctx, work, out)
-        if ended is not None:
-            work = apply_change(work, ended, mesh=ctx.mesh)
-            out.append(ended)
+            work = apply(work, treaty)
+        work = self._losses(ctx, before, work, apply, self._step_treaties)
         self._seat_lost.clear()
         self._update_capitals(ctx, work)
         if self.params.renewal and self._renewals(ctx, work) and informed:
@@ -1548,8 +1559,9 @@ class BorderModel(HistoricalBorders):
             self._army_campaigns(ctx, work) if self.params.armies else self._campaigns(ctx, work)
         )
         if campaign is not None:
-            work = apply_change(work, campaign, mesh=ctx.mesh)
-            out.append(campaign)
+            before = work
+            work = apply(work, campaign)
+            work = self._losses(ctx, before, work, apply, ())
             self._update_capitals(ctx, work)
         if self.params.exhaustion:
             self._update_weariness(ctx, work)
@@ -1560,8 +1572,9 @@ class BorderModel(HistoricalBorders):
         if self.params.cohesion:
             secession = self._update_cohesion(ctx, work)
             if secession is not None:
-                work = apply_change(work, secession, mesh=ctx.mesh)
-                out.append(secession)
+                before = work
+                work = apply(work, secession)
+                work = self._losses(ctx, before, work, apply, ())
                 self._update_capitals(ctx, work)
         if informed and self.params.table:
             self._record_beliefs(ctx, work)
@@ -3366,7 +3379,6 @@ class BorderModel(HistoricalBorders):
                             owner_after=str(to),
                             event=ev.id,
                         )
-            self._losers |= {state.owner[u] for us in ceded.values() for u in us}
             if ops:
                 out.append(
                     BorderChange(
@@ -3412,38 +3424,118 @@ class BorderModel(HistoricalBorders):
             peace.ceded = {to: us for to, us in peace.ceded.items() if us}
             peace.back = [u for u in peace.back if u not in claims]
 
+    def _losses(
+        self,
+        ctx: SystemContext,
+        before: PolityState,
+        work: PolityState,
+        apply: Callable[[PolityState, BorderChange], PolityState],
+        parents: Sequence[int],
+    ) -> PolityState:
+        """After a change from ``before`` to ``work``: end the polities it left with no
+        unit (:meth:`_ended`), then stop the wars that lost a side (:meth:`_stop_wars`;
+        their occupations go back, which can leave an occupier with none: again)."""
+        while True:
+            ended = self._ended(ctx, before, work, parents)
+            if ended is not None:
+                work = apply(work, ended)
+            stop = self._stop_wars(ctx, work)
+            if stop is None:
+                return work
+            before, parents = work, ()
+            work = apply(work, stop)
+
     def _ended(
-        self, ctx: SystemContext, state: PolityState, changes: Sequence[BorderChange]
+        self,
+        ctx: SystemContext,
+        before: PolityState,
+        state: PolityState,
+        parents: Sequence[int],
     ) -> BorderChange | None:
-        """``EndPolity`` for the polities that ceded units in this step's treaties and
-        hold none now (not external ones)."""
-        losers, self._losers = self._losers, set()
-        if not any(c.operation == "treaty" for c in changes):
+        """``EndPolity`` for the polities (not external ones) that held a unit, as owner
+        or controller, in ``before`` and hold none in ``state``: a peace ceded their last
+        unit or gave back their last occupation, a reconquest or a secession took it
+        (``docs/p6-borders.md`` §13.26 3). ``parents``: the events that caused it."""
+        if state is before:
             return None
-        held = {state.owner[u] for u in state.units.ids} | {
-            state.controller[u] for u in state.units.ids
-        }
+
+        def holders(s: PolityState) -> set[FeatureId]:
+            ids = s.units.ids
+            return {s.owner[u] for u in ids} | {s.controller[u] for u in ids}
+
         active = set(state.active)
         gone = sorted(
-            (p for p in losers if p in active and p not in held and not state.polities[p].external),
+            (
+                p
+                for p in holders(before) - holders(state)
+                if p in active and not state.polities[p].external
+            ),
             key=str,
         )
         if not gone:
             return None
-        parents = list(self._step_treaties)
         for p in gone:
             ctx.log.event(
                 "polity_ended",
                 f"{p} ends: it lost its last unit in the area",
                 region=str(p),
                 causes=(Cause("units held", 0.0, "units"),),
-                caused_by=parents,
+                caused_by=list(parents),
             )
         return BorderChange(
             ctx.t,
             tuple(EndPolity(p, "lost its last unit") for p in gone),
             self._source("a polity with no unit left ends"),
             "end",
+        )
+
+    def _stop_wars(self, ctx: SystemContext, state: PolityState) -> BorderChange | None:
+        """Stop the open wars active now with a side that is no (longer a) polity of the
+        run (``docs/p6-borders.md`` §13.26 1), at the same time as the war system's
+        ``war_stopped`` (the end goes to the state ``wars_ended``, so the war system and
+        trade stop it there too): the war leaves the war index (no peace, no truce, no
+        second front or onset weakness from it); a ``war_stopped`` event with the side
+        gone and why. The units the war's occupations still hold go back to their
+        owners (a ``Release``, returned as the change; ``None`` if there is none)."""
+        t = ctx.t
+        active = set(state.active)
+        back: list[FeatureId] = []
+        names: list[str] = []
+        for w in self._open_wars():
+            if not w.active(t) or set(w.sides) <= active:
+                continue
+            gone = [s for s in w.sides if s not in active]
+            self._settle(w.name)
+            self._ended_early[w.name] = t
+            names.append(w.name)
+            for u in sorted((u for u, o in self._occupations.items() if o.war == w.name), key=str):
+                o = self._occupations.pop(u)
+                if state.controller.get(u) == o.by and state.owner[u] != o.by:
+                    back.append(u)
+            why = ", ".join(
+                f"{s} ended in {state.polities[s].ended:g}"
+                if s in state.polities and state.polities[s].ended is not None
+                else f"{s} never was a polity of the run"
+                for s in gone
+            )
+            ctx.log.event(
+                "war_stopped",
+                f"{w.name} stops: {', '.join(map(str, gone))} is no polity of the run",
+                unit="",
+                region="|".join(map(str, w.sides)),
+                causes=(
+                    Cause(f"{gone[0]} gone", None, detail=why),
+                    Cause("nominal end", w.end, "year"),
+                ),
+            )
+        if not back:
+            return None
+        return BorderChange(
+            t,
+            (Release(tuple(back)),),
+            self._source("the occupations of a stopped war end"),
+            "stop",
+            detail=", ".join(names),
         )
 
     def _front(

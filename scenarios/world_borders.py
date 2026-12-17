@@ -83,7 +83,7 @@ from eranshahr.scenario.dsl import Params
 from eranshahr.space.sphere import unit_to_lonlat
 from eranshahr.state.borders import PolityRecord, PolityState, Relation, Suppression
 from eranshahr.systems import HistoricalBorders, MortalityShock, PolityParams, PolitySystem
-from scenarios.world import PERIOD, WorldBaseline, WorldInputs
+from scenarios.world import PERIOD, WorldBaseline, WorldInputs, data_key
 
 __all__ = [
     "CROSSWALK_OVERRIDES",
@@ -403,6 +403,8 @@ class WorldHistory:
     plan_base: HistoricalPlan
     weight: np.ndarray
     lonlat: np.ndarray
+    key: str = ""
+    """The cache key of the Cliopatria product read (an ensemble's ``inputs``)."""
 
     @property
     def timeline(self) -> Timeline:
@@ -425,7 +427,7 @@ class WorldHistory:
         return [v for v in set(self.crosswalk.values()) if v is not None]
 
 
-_HISTORY: dict[tuple[int, UnitParams], WorldHistory] = {}
+_HISTORY: dict[tuple[int, UnitParams, str, str], WorldHistory] = {}
 
 
 def world_history(
@@ -435,12 +437,13 @@ def world_history(
 ) -> WorldHistory:
     """Units, the Cliopatria rows of the period (lon/lat), the raw and corrected
     timelines over :data:`TIMELINE_PERIOD` and the dataset's relations. Built once per
-    process and mesh. ``FileNotFoundError`` if Cliopatria is not downloaded."""
+    process, mesh and data directories (``paths``, else the ones ``inputs`` were read
+    from, else the default). ``FileNotFoundError`` if Cliopatria is not downloaded."""
     p = params or UnitParams()
-    key = (id(inputs.area.mesh), p)
+    paths = paths or inputs.paths or DataPaths.default()
+    key = (id(inputs.area.mesh), p, *data_key(paths))
     if key in _HISTORY and _HISTORY[key].units.mesh is inputs.area.mesh:
         return _HISTORY[key]
-    paths = paths or DataPaths.default()
     source = Cliopatria()
     product = source.extract(paths, "polities", (-180.0, -90.0, 180.0, 90.0), TIMELINE_PERIOD)
     raw_rows = cliopatria_rows(product)
@@ -471,7 +474,7 @@ def world_history(
         (*timeline_relations(raw_rows, cw), *(r for r, _ in CURATED_RELATIONS)),
         nodes=lonlat,
     )
-    out = WorldHistory(units, raw_rows, cw, rows, raw, plan, weight, lonlat)
+    out = WorldHistory(units, raw_rows, cw, rows, raw, plan, weight, lonlat, product.key)
     _HISTORY[key] = out
     return out
 
@@ -504,6 +507,11 @@ class WorldHistorical(WorldBaseline):
         self.suppress = tuple(suppress)
         self.properties = properties
         self.paths = paths
+
+    @classmethod
+    def input_keys(cls, inputs: WorldInputs) -> dict[str, Any]:
+        """The Cliopatria product's cache key (the timeline the mode replays)."""
+        return {"timeline": world_history(inputs, cls.unit_params).key}
 
     def history(self) -> WorldHistory:
         if self.inputs is None:
