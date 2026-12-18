@@ -3,6 +3,8 @@
 ====================  =====================================================================
 name                  source
 ====================  =====================================================================
+``beyer2020``         :class:`~.beyer.Beyer2020` (Beyer et al. 2020 Late Quaternary climate,
+                      0.5°, 120 ka-now, 72 slices; CC BY 4.0 per DataCite)
 ``chelsa``            :class:`~.chelsa.ChelsaTrace21k` (CHELSA-TraCE21k v1.0: bio01, bio12,
                       bio18, bio19)
 ``cliopatria``        :class:`~.cliopatria.Cliopatria` (polity borders v0.2.2, CC BY 4.0)
@@ -25,6 +27,7 @@ name                  source
 Every source reads a window across the antimeridian (a bbox with east up to 360, G2).
 """
 
+from eranshahr.data.sources.beyer import Beyer2020
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
 from eranshahr.data.sources.cliopatria import Cliopatria
 from eranshahr.data.sources.etopo import Etopo2022
@@ -38,6 +41,7 @@ from eranshahr.data.sources.reba import Reba2016
 from eranshahr.data.sources.spratt import SprattLisiecki2016
 
 __all__ = [
+    "Beyer2020",
     "ChelsaTrace21k",
     "Cliopatria",
     "Etopo2022",

@@ -22,10 +22,10 @@ Plugins come from three places, consulted in this order:
 2. installed distributions, via ``[project.entry-points."<group>"]`` in their metadata;
 3. the plugins built into eranshahr itself (the ``builtin`` mesh backend, the ``roads``,
    ``rivers`` and ``irrigation`` effects, the ``partition``/``area``/``network``/``river``
-   feature kinds, the ``chelsa``/``etopo``/``glorys12``/``grwl``/``hyde35``/``hydrorivers``/
-   ``naturalearth``/``pleiades``/``reba2016`` data sources and the ``production``/``demography``/
-   ``local_exchange``/``migration``/``diffusion``/``trade``/``polity``/``war`` systems and
-   the livelihoods of the regional and global tables).
+   feature kinds, the ``beyer2020``/``chelsa``/``etopo``/``glorys12``/``grwl``/``hyde35``/
+   ``hydrorivers``/``naturalearth``/``pleiades``/``reba2016`` data sources and the
+   ``production``/``demography``/``local_exchange``/``migration``/``diffusion``/``trade``/
+   ``polity``/``war`` systems and the livelihoods of the regional and global tables).
 
 A name provided by more than one installed distribution, or by a distribution and the
 built-ins, is ambiguous and raises :class:`PluginError` when looked up. An in-process
@@ -75,6 +75,7 @@ type Factory = Callable[[], object]
 _BUILTINS: Final[dict[str, dict[str, str]]] = {
     MESH_BACKENDS: {"builtin": "eranshahr.mesh.builtin:BuiltinBackend"},
     DATASOURCES: {
+        "beyer2020": "eranshahr.data.sources.beyer:Beyer2020",
         "chelsa": "eranshahr.data.sources.chelsa:ChelsaTrace21k",
         "etopo": "eranshahr.data.sources.etopo:Etopo2022",
         "glorys12": "eranshahr.data.sources.glorys:Glorys12Climatology",

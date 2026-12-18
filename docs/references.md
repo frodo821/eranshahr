@@ -130,6 +130,17 @@
   `02f56f02f709b70ac70fe5e403326272e19b42bf34ee9b1bba3b8322e1375dc1`（2026-12-18 取得）。**ライセンスは要確認**（NCEI・DataCite
   とも記載なし、引用の依頼だけ）：確認まで `restricted` として手元だけで使う。
   — 引用箇所: `src/eranshahr/data/sources/spratt.py`; `src/eranshahr/sealevel/curve.py`; `docs/sea-level.md` §1.
+- Beyer, R. (2021). Late Quaternary climate, bioclimate and vegetation（v4）. figshare.
+  https://doi.org/10.6084/m9.figshare.12293345.v4 （DataCite で照合：題・年・figshare。論文は Beyer, Krapp & Manica 2020、下の
+  「気候・地形・水文」）。
+  — 版 `figshare-v4`、`LateQuaternary_Environment.nc` 1,333,236,636 バイト、sha256
+  `7312280854bab9e95f8721c80050c0889b29ad3087a00bd264e7500d33d19857`；`LateQuaternary_MonthlyNPP.nc` 103,117,712 バイト、sha256
+  `b0b9498b26ceee5f08ed6654e47da401eb9b9228d9e6520c8a0b93ca566d020f`（2026-12-18 取得、MD5 は記録と一致）。
+  **CC BY 4.0**（DataCite の rightsList、v1〜v4 と concept DOI。figshare の API の license は空：再配布の前に要確認）。
+  — 引用箇所: `src/eranshahr/data/sources/beyer.py`; `src/eranshahr/data/palaeoclimate.py`; `docs/palaeoclimate.md`.
+- Krapp, M. (2021). Terrestrial climate of the last 800,000 years. OSF. https://doi.org/10.17605/OSF.IO/8N43X （DataCite で照合、
+  CC BY 4.0：DataCite と OSF の node license）。**取得していない**（`data/` は 114 ファイル 11.5 GB。年の bio01・bio12・bio18・bio19、
+  氷床、BIOME4 の年の出力だけなら約 1.0 GB）。`docs/palaeoclimate.md` §1.3。
 
 候補として言及（取り込んでいない）：
 
@@ -153,7 +164,7 @@
   — 引用箇所: `docs/p3-data.md:103`; `src/eranshahr/data/rivers.py:25–26`.
 - Beyer, R. M., Krapp, M., & Manica, A. (2020). High-resolution terrestrial climate, bioclimate and vegetation for the last
   120,000 years. *Scientific Data*, 7, 236. https://doi.org/10.1038/s41597-020-0552-1
-  — 引用箇所: `docs/plan.md:279`.
+  — 引用箇所: `docs/plan.md:279`; `docs/p7-design.md` §3; `src/eranshahr/data/sources/beyer.py`（データは「データ」の項）.
 - Degens, E. T., Wong, H. K., Kempe, S., & Kurtman, F. (1984). A geological study of Lake Van, eastern Turkey.
   *Geologische Rundschau*, 73, 701–734. https://doi.org/10.1007/BF01824978
   — 引用箇所: `scenarios/sasanian.py:175`; `docs/p4-engine.md:615`.
