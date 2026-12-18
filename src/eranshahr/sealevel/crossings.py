@@ -96,7 +96,10 @@ __all__ = [
     "arc_times",
     "build_crossings",
     "candidate_lines",
+    "candidate_pairs",
     "level_arcs",
+    "line_gaps",
+    "lines_of_pairs",
     "sample_states",
 ]
 
@@ -143,16 +146,47 @@ class CrossingParams:
     speeds: tuple[float, ...] = (0.5, 1.0, 1.5)
     ells_m: tuple[float, ...] = (50_000.0, 200_000.0, 500_000.0)
     months: tuple[int, ...] = tuple(range(1, 13))
+    cap: str = "gap"
+    """``"gap"`` (S0/P7-2): an arc has at most ``gap_max_m`` of water. ``"time"``
+    (``docs/p7-land.md`` §9): the cap is on the voyage time, applied when the arcs are
+    used (:meth:`CrossingTable.at`); ``gap_max_m`` and ``pair_max_m`` are then only a
+    geometric pre-filter for computation (``G_pre``)."""
+    time_max_s: float = 48 * 3600.0
+    """``"time"`` mode: the main cap ``T_max`` 【仮置】 (48 h; band 24 and 96 h)."""
+    time_store_max_s: float = 96 * 3600.0
+    """``"time"`` mode: directed arcs slower than this at every ``ell`` and speed are
+    not stored (the top of the band)."""
+    chunk_lines: int = 0
+    """``"time"`` mode: lines per chunk (0: one chunk; computation only)."""
 
     def __post_init__(self) -> None:
         for name in ("gap_max_m", "pair_max_m", "sample_m", "shallow_m"):
             v = getattr(self, name)
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"{name} must be positive, got {v}")
+        if self.cap not in ("gap", "time"):
+            raise ValueError(f"cap must be 'gap' or 'time', got {self.cap!r}")
+        if not (0 < self.time_max_s <= self.time_store_max_s):
+            raise ValueError("need 0 < time_max_s <= time_store_max_s")
+        if self.chunk_lines < 0:
+            raise ValueError("chunk_lines must be >= 0")
         if not self.islet_max_m >= 0:
             raise ValueError("islet_max_m must be >= 0")
         if not all(v > 0 for v in self.speeds) or not all(e > 0 for e in self.ells_m):
             raise ValueError("speeds and ells must be positive")
+
+    def spec(self) -> dict[str, Any]:
+        """The parameters as they enter a cache key: in ``"gap"`` mode without the
+        ``"time"`` mode's fields, so the S0/P7-2 products keep their keys."""
+        d = {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(self).items()}
+        if self.cap == "gap":
+            for k in TIME_MODE_FIELDS:
+                d.pop(k)
+        return d
+
+
+TIME_MODE_FIELDS: Final = ("cap", "time_max_s", "time_store_max_s", "chunk_lines")
+"""Fields of :class:`CrossingParams` left out of the spec in ``"gap"`` mode."""
 
 
 # ---------------------------------------------------------------------- lines
@@ -196,6 +230,37 @@ class CrossingLines:
         out: NDArray[np.int64] = np.repeat(np.arange(self.n_lines, dtype=np.int64), counts)
         return out
 
+    def subset(self, keep: NDArray[np.bool_]) -> CrossingLines:
+        """The lines where ``keep`` (per line), in order."""
+        keep = np.asarray(keep, dtype=bool)
+        counts = np.diff(self.offset)
+        s_keep = np.repeat(keep, counts)
+        offset = np.zeros(int(keep.sum()) + 1, dtype=np.int64)
+        offset[1:] = np.cumsum(counts[keep])
+        return CrossingLines(
+            self.i[keep],
+            self.j[keep],
+            self.length[keep],
+            offset,
+            self.ds[keep],
+            self.cell[s_keep],
+            self.bed[s_keep],
+            self.ex[s_keep],
+            self.ey[s_keep],
+            self.black_sea[s_keep],
+            self.grid_shape,
+        )
+
+
+def line_gaps(lines: CrossingLines, water: NDArray[np.bool_]) -> NDArray[np.float64]:
+    """Per line its water length (m) on the fine ``water`` mask of one level."""
+    w = water.reshape(-1)[lines.cell]
+    ds = np.repeat(lines.ds, np.diff(lines.offset))
+    out: NDArray[np.float64] = np.bincount(
+        lines.line_of_sample, weights=np.where(w, ds, 0.0), minlength=lines.n_lines
+    )
+    return out
+
 
 def coastal_nodes(table: SeaLevelTable, edges: NDArray[np.int64]) -> NDArray[np.bool_]:
     """Nodes that are land at some level and coastal at some level (water in the node,
@@ -218,6 +283,17 @@ def candidate_lines(
     radius: float,
 ) -> CrossingLines:
     """The lines between candidate nodes (module docstring) on the bed ``grid``."""
+    lo, hi = candidate_pairs(nodes_unit, candidates, params, radius)
+    return lines_of_pairs(nodes_unit, lo, hi, grid, params, radius)
+
+
+def candidate_pairs(
+    nodes_unit: NDArray[np.float64],
+    candidates: NDArray[np.bool_],
+    params: CrossingParams,
+    radius: float,
+) -> tuple[NDArray[np.int32], NDArray[np.int32]]:
+    """The node pairs ``(lo, hi)``, ``lo < hi``, of the candidate lines, sorted."""
     idx = np.flatnonzero(candidates)
     pts = np.asarray(nodes_unit, dtype=np.float64)[idx]
     chord = 2.0 * math.sin(min(params.pair_max_m / radius, math.pi) / 2.0)
@@ -227,7 +303,18 @@ def candidate_lines(
     a, b = idx[pairs[:, 0]], idx[pairs[:, 1]]
     lo, hi = np.minimum(a, b), np.maximum(a, b)
     order = np.lexsort((hi, lo))
-    lo, hi = lo[order].astype(np.int32), hi[order].astype(np.int32)
+    return lo[order].astype(np.int32), hi[order].astype(np.int32)
+
+
+def lines_of_pairs(
+    nodes_unit: NDArray[np.float64],
+    lo: NDArray[np.int32],
+    hi: NDArray[np.int32],
+    grid: BedGrid,
+    params: CrossingParams,
+    radius: float,
+) -> CrossingLines:
+    """The lines (module docstring) of the node pairs ``(lo, hi)``."""
     pa, pb = np.asarray(nodes_unit)[lo], np.asarray(nodes_unit)[hi]
     om = np.arccos(np.clip(np.einsum("ij,ij->i", pa, pb), -1.0, 1.0))
     length = om * radius
@@ -665,13 +752,35 @@ class CrossingTable:
                 f"ell {ell_m} or speed {speed} not computed: {self.ells_m}, {self.speeds}"
             ) from None
 
-    def at(self, level: int, ell_m: float, speed: float) -> dict[str, NDArray[Any]]:
-        """The passable directed arcs at ``level`` for one ``ell`` and speed: ``src``,
-        ``dst``, ``time`` (s), ``gap``, ``land`` (m), ``flags``, ``month``."""
+    @property
+    def cap(self) -> str:
+        """``"gap"`` or ``"time"`` (:attr:`CrossingParams.cap`; tables without it: gap)."""
+        return str(self.spec.get("params", {}).get("cap", "gap"))
+
+    def time_cap(self, time_max_s: float | None = None) -> float:
+        """The voyage-time cap in force: ``time_max_s`` if given, else the table's main
+        cap in ``"time"`` mode and none (``inf``) in ``"gap"`` mode. A cap above what a
+        ``"time"`` table stored is an error."""
+        if self.cap == "time":
+            prm = self.spec["params"]
+            cap = float(prm["time_max_s"]) if time_max_s is None else float(time_max_s)
+            if cap > float(prm["time_store_max_s"]) * (1 + 1e-12):
+                raise ValueError(
+                    f"cap {cap} s above the stored {prm['time_store_max_s']} s of this table"
+                )
+            return cap
+        return math.inf if time_max_s is None else float(time_max_s)
+
+    def at(
+        self, level: int, ell_m: float, speed: float, time_max_s: float | None = None
+    ) -> dict[str, NDArray[Any]]:
+        """The passable directed arcs at ``level`` for one ``ell`` and speed within the
+        voyage-time cap (:meth:`time_cap`): ``src``, ``dst``, ``time`` (s), ``gap``,
+        ``land`` (m), ``flags``, ``month``."""
         a, b = self._range(level)
         e, s = self.index(ell_m, speed)
         t = self.time[a:b, e, s].astype(np.float64)
-        ok = np.isfinite(t)
+        ok = np.isfinite(t) & (t <= self.time_cap(time_max_s))
         return {
             "src": self.src[a:b][ok].astype(np.int64),
             "dst": self.dst[a:b][ok].astype(np.int64),
@@ -682,14 +791,18 @@ class CrossingTable:
             "month": self.month[a:b, e, s][ok],
         }
 
-    def counts(self, ell_m: float, speed: float) -> dict[int, dict[str, int]]:
-        """Per level: directed arcs computed, passable, undetermined, over 30 days."""
+    def counts(
+        self, ell_m: float, speed: float, time_max_s: float | None = None
+    ) -> dict[int, dict[str, int]]:
+        """Per level: directed arcs computed, passable (within the cap,
+        :meth:`time_cap`), undetermined, over 30 days."""
         e, s = self.index(ell_m, speed)
+        cap = self.time_cap(time_max_s)
         out: dict[int, dict[str, int]] = {}
         for lv in np.unique(self.level).tolist():
             a, b = self._range(lv)
             t = self.time[a:b, e, s]
-            fin = np.isfinite(t)
+            fin = np.isfinite(t) & (t <= cap)
             und = (self.flags[a:b] & FLAG_BITS["undetermined"]) > 0
             out[int(lv)] = {
                 "directed": int(b - a),
@@ -741,12 +854,15 @@ class CrossingTable:
 
 
 def _assemble(
-    parts: list[tuple[LevelArcs, ArcTimes, float]], lines: CrossingLines, params: CrossingParams
+    parts: list[tuple[LevelArcs, ArcTimes, float]],
+    lines: CrossingLines | None,
+    params: CrossingParams,
 ) -> dict[str, NDArray[Any]]:
     cols: dict[str, list[NDArray[Any]]] = {
         k: [] for k in ("level", "src", "dst", "gap", "land", "flags", "era", "time", "month", "ok")
     }
     for la, at, era in parts:
+        assert lines is not None
         na = len(la.line)
         for d in (0, 1):
             src = lines.i[la.line] if d == 0 else lines.j[la.line]
@@ -781,6 +897,49 @@ def _assemble(
     return {k: v[order] for k, v in out.items()}
 
 
+def _concat(
+    blocks: list[dict[str, NDArray[Any]]], params: CrossingParams
+) -> dict[str, NDArray[Any]]:
+    if not blocks:
+        return _assemble([], None, params)
+    out = {k: np.concatenate([b[k] for b in blocks]) for k in blocks[0]}
+    order = np.lexsort((out["dst"], out["src"], out["level"]))
+    return {k: v[order] for k, v in out.items()}
+
+
+def _time_mode_lines(
+    grid: BedGrid,
+    nodes_unit: NDArray[np.float64],
+    cand: NDArray[np.bool_],
+    p: CrossingParams,
+    radius: float,
+    levels: list[int],
+    seeds: tuple[tuple[float, float], ...],
+    former: NDArray[np.bool_],
+) -> tuple[list[CrossingLines], dict[str, Any]]:
+    """The lines of ``"time"`` mode in chunks, without the lines that are an arc at no
+    level: the water of a level grows with the level (ocean and detached sea both
+    grow), so a line's gap is smallest at the lowest level and largest at the highest;
+    a line with more than ``gap_max_m`` of water at the lowest level or none at the
+    highest is never an arc (exact, ``docs/p7-land.md`` §9.1 5)."""
+    lo, hi = candidate_pairs(nodes_unit, cand, p, radius)
+    if not levels:
+        return [], {"pairs": len(lo)}
+    oc, de, _i = sea_masks(grid, float(min(levels)), seeds, former=former)
+    w_lo = oc | de
+    del oc, de, _i
+    oc, de, _i = sea_masks(grid, float(max(levels)), seeds, former=former)
+    w_hi = oc | de
+    del oc, de, _i
+    size = p.chunk_lines or max(len(lo), 1)
+    chunks: list[CrossingLines] = []
+    for a in range(0, len(lo), size):
+        lines = lines_of_pairs(nodes_unit, lo[a : a + size], hi[a : a + size], grid, p, radius)
+        keep = (line_gaps(lines, w_lo) <= p.gap_max_m * (1 + 1e-12)) & (line_gaps(lines, w_hi) > 0)
+        chunks.append(lines.subset(keep))
+    return [c for c in chunks if c.n_lines], {"pairs": len(lo)}
+
+
 def build_crossings(
     grid: BedGrid,
     nodes_unit: NDArray[np.float64],
@@ -809,53 +968,74 @@ def build_crossings(
     if former is None:
         former, _d, _i = sea_masks(grid, 0.0, (*seeds, *MARGINAL_SEAS.values()))
     cand = coastal_nodes(table, edges)
+    lv = [int(x) for x in (levels if levels is not None else table.levels.tolist())]
     t0 = time.perf_counter()
-    lines = candidate_lines(nodes_unit, cand, grid, p, radius)
+    extra: dict[str, Any] = {}
+    if p.cap == "gap":
+        chunks = [candidate_lines(nodes_unit, cand, grid, p, radius)]
+    else:
+        chunks, extra = _time_mode_lines(grid, nodes_unit, cand, p, radius, lv, seeds, former)
+    n_lines = sum(c.n_lines for c in chunks)
+    n_samples = sum(c.n_samples for c in chunks)
     if progress is not None:
         progress(
-            f"{int(cand.sum())} coastal nodes, {lines.n_lines} lines, {lines.n_samples} samples "
-            f"({time.perf_counter() - t0:.1f} s)"
+            f"{int(cand.sum())} coastal nodes, {n_lines} lines, {n_samples} samples "
+            f"in {len(chunks)} chunk(s) ({time.perf_counter() - t0:.1f} s)"
         )
-    lv = [int(x) for x in (levels if levels is not None else table.levels.tolist())]
     eras = sorted(fields, reverse=True)
-    by_era: dict[float, list[LevelArcs]] = {e: [] for e in eras}
-    for level in lv:
-        t1 = time.perf_counter()
-        oc, de, _inl = sea_masks(grid, float(level), seeds, former=former)
-        if on_level is not None:
-            on_level(level, oc, de)
-        st = sample_states(lines, oc, de)
-        del oc, de, _inl
-        era = float(era_level(float(level), tuple(eras)))
-        f = fields[era]
-        la = level_arcs(lines, st, level, table.land_fraction(level), f.cells if f else None, p)
-        by_era[era].append(la)
-        if progress is not None:
-            progress(
-                f"level {level:+d} m: {len(la.line)} arcs, "
-                f"{int(la.undetermined.sum())} undetermined ({time.perf_counter() - t1:.1f} s)"
-            )
-    parts: list[tuple[LevelArcs, ArcTimes, float]] = []
+    era_of = {level: float(era_level(float(level), tuple(eras))) for level in lv}
+    blocks: list[dict[str, NDArray[Any]]] = []
     for era in eras:
-        las = by_era[era]
-        if not las:
+        lv_e = [level for level in lv if era_of[level] == era]
+        if not lv_e:
             continue
+        f = fields[era]
+        by_chunk: list[list[LevelArcs]] = [[] for _ in chunks]
+        for level in lv_e:
+            t1 = time.perf_counter()
+            oc, de, _inl = sea_masks(grid, float(level), seeds, former=former)
+            if on_level is not None:
+                on_level(level, oc, de)
+            lf = table.land_fraction(level)
+            n_arcs = n_und = 0
+            for c, lines in enumerate(chunks):
+                st = sample_states(lines, oc, de)
+                la = level_arcs(lines, st, level, lf, f.cells if f else None, p)
+                by_chunk[c].append(la)
+                n_arcs += len(la.line)
+                n_und += int(la.undetermined.sum())
+            del oc, de, _inl
+            if progress is not None:
+                progress(
+                    f"level {level:+d} m: {n_arcs} arcs, {n_und} undetermined "
+                    f"({time.perf_counter() - t1:.1f} s)"
+                )
         t1 = time.perf_counter()
-        times = arc_times(lines, las, fields[era], p)
-        parts += [(la, at, era) for la, at in zip(las, times, strict=True)]
+        for c, lines in enumerate(chunks):
+            times = arc_times(lines, by_chunk[c], f, p)
+            block = _assemble(
+                [(la, at, era) for la, at in zip(by_chunk[c], times, strict=True)], lines, p
+            )
+            if p.cap == "time":
+                fastest = block["time"].reshape(len(block["time"]), -1).min(axis=1, initial=np.inf)
+                keep = fastest <= p.time_store_max_s
+                block = {k: v[keep] for k, v in block.items()}
+            blocks.append(block)
+            by_chunk[c] = []
         if progress is not None:
             progress(
-                f"era {era:+g} m: times of {len(las)} levels ({time.perf_counter() - t1:.1f} s)"
+                f"era {era:+g} m: times of {len(lv_e)} levels ({time.perf_counter() - t1:.1f} s)"
             )
-    cols = _assemble(parts, lines, p)
+    cols = _concat(blocks, p)
     full_spec = {
         "kind": "sea-crossings",
         "version": CROSSINGS_VERSION,
-        "params": {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(p).items()},
+        "params": p.spec(),
         "levels": [min(lv), max(lv)] if lv else [],
         "eras": list(eras),
-        "lines": lines.n_lines,
-        "samples": lines.n_samples,
+        "lines": n_lines,
+        "samples": n_samples,
+        **extra,
         **(spec or {}),
     }
     return CrossingTable(
