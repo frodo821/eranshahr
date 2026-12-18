@@ -151,6 +151,27 @@ def era_currents(paths: DataPaths, level: float) -> Any:
     return current, lv, dict(sorted(index.keys.items()))
 
 
+def era5_wind(paths: DataPaths) -> tuple[Any, str]:
+    """``month -> GridField`` of the ERA5 10 m wind climatology (``scripts/era5_winds.py``)
+    and its file name; exits when it has not been built (no CDS key yet)."""
+    from eranshahr.ocean.drift import GridField
+
+    files = sorted(products_dir(paths).glob("era5-wind-clim-*.npz"))
+    if len(files) != 1:
+        raise SystemExit(
+            "windage needs the ERA5 wind climatology (scripts/era5_winds.py download and "
+            "climatology; docs/p7-seafaring.md §10.4)"
+        )
+    a = read_arrays(files[0])
+    u = np.asarray(a["u"], dtype=np.float64)
+    v = np.asarray(a["v"], dtype=np.float64)
+
+    def wind(month: int) -> Any:
+        return GridField(u[month - 1], v[month - 1], -180.125, -90.125, 0.25, True)
+
+    return wind, files[0].name
+
+
 # ---------------------------------------------------------------------- tables
 
 
@@ -208,8 +229,7 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     from eranshahr.sealevel.drift_arcs import build_drift_table
 
     level = int(args.level)
-    if args.alpha > 0:
-        raise SystemExit("windage needs the ERA5 winds (docs/p7-seafaring.md §10.4)")
+    wind, wind_file = era5_wind(paths) if args.alpha > 0 else (None, None)
     t0 = time.perf_counter()
     inp = table_inputs(paths, level)
     water = load_mask(paths, level)
@@ -217,6 +237,8 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     prm = DriftParams(paddle_speed=args.vp, diffusivity=args.K, windage=args.alpha)
     spec = table_spec(inp, level, prm, fields)
     spec["era_level"] = era
+    if wind_file is not None:
+        spec["wind"] = wind_file
     out = products_dir(paths) / f"drift-{level}-{cache_key(spec)}.npz"
     if out.is_file() and args.limit is None:
         print(f"cached: {out}")
@@ -231,7 +253,7 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     key = (f"vp={args.vp:g}", f"alpha={args.alpha:g}", f"K={args.K:g}")
     table, stats = build_drift_table(
         level, src, dst, inp["lonlat"], inp["land"], water, current, prm,
-        n_particles=N_PARTICLES, months=months, key=key, spec=spec,
+        n_particles=N_PARTICLES, months=months, key=key, spec=spec, wind=wind,
         progress=(lambda s: print(s, flush=True)) if args.verbose else None,
     )  # fmt: skip
     stats.update(
