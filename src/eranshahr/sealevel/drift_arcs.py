@@ -30,6 +30,7 @@ distribution is the particles landed within ``T_s`` per node over ``N_p``.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -245,9 +246,11 @@ def build_drift_table(
     tree = cKDTree(np.asarray(lonlat_to_unit(node_lonlat[land_nodes])))
     pairs = np.flatnonzero(plan.ok)
     rows: list[tuple[NDArray[Any], ...]] = []
-    stats: dict[str, Any] = {"pairs": len(src), "released": len(pairs), "no_water": int((~plan.ok).sum())}
-    import time
-
+    stats: dict[str, Any] = {
+        "pairs": len(src),
+        "released": len(pairs),
+        "no_water": int((~plan.ok).sum()),
+    }
     t_start = time.perf_counter()
     steps_done = 0
     for m in months:
