@@ -216,3 +216,21 @@ def test_proportional_planting() -> None:
         cropland=CroplandParams(intensity=IntensityParams(thresholds={"paddy": 0.66})),
     )
     assert not np.array_equal(c, np.asarray(opt.state[CROPLAND].value))
+
+
+def test_intensity_over_the_land() -> None:
+    """``over="land"``: Ω is the ice-free land; without a slope layer all of it is gentle,
+    so the cropland may reach the land share (0.5) and differs from the arable-part run
+    only through Ω (here the same: no slope, no ice)."""
+    from eranshahr.systems.cropland import IntensityParams
+
+    with pytest.raises(ValueError, match="over"):
+        IntensityParams(over="node")
+    kw: dict[str, Any] = {"thresholds": {"paddy": 0.66}, "planting": "proportional"}
+    land = run(years=20.0, density=50e-6, labour_shares=None,
+               cropland=CroplandParams(intensity=IntensityParams(over="land", **kw)))  # fmt: skip
+    arab = run(years=20.0, density=50e-6, labour_shares=None,
+               cropland=CroplandParams(intensity=IntensityParams(**kw)))  # fmt: skip
+    c, c0 = np.asarray(land.state[CROPLAND].value), np.asarray(arab.state[CROPLAND].value)
+    assert c == pytest.approx(c0, rel=1e-12)
+    assert (c > 0).all()

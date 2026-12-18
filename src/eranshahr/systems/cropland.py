@@ -98,7 +98,16 @@ class IntensityParams:
     §2f) or ``"proportional"`` (the owner's rule, §2h: ``w_i = p_i / Σ p_k`` with
     ``p_i = c_i clamp(A - g_i, 0, 1)``, ``c_i`` the persons a km² of crop ``i`` feeds)."""
 
+    over: str = "arable"
+    """``Ω``: ``"arable"`` (the gentle ice-free land, §2f-§2h) or ``"land"`` (the owner's
+    reading, §2i: the ice-free land of the node, ``A`` uniform on it; on its steep share,
+    slope ``≥ 0.15``, crop ``i`` needs ``A > g_i + steep_shift``)."""
+    steep_shift: float = 0.66
+    """``Δg`` of the steep share with ``over="land"`` (【仮置】, §2i)."""
+
     def __post_init__(self) -> None:
+        if self.over not in ("arable", "land"):
+            raise ValueError(f"over must be 'arable' or 'land', got {self.over!r}")
         if self.planting not in ("optimal", "proportional"):
             raise ValueError(f"planting must be 'optimal' or 'proportional', got {self.planting!r}")
 

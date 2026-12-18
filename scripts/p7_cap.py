@@ -86,9 +86,10 @@ def variant_changes(name: str) -> dict[str, Any]:
         out["labour_days"] = dict(LABOUR_DAYS)
     if name == "stock":  # the owner's candidate, values docs/p7-cap.md §2d
         out["stock"] = True
-    if name in ("int-g0", "int-g", "prop-g0", "prop-g"):  # A an intensity (§2f, §2h)
+    if name in ("int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g"):  # §2f-§2i
         out["intensity"] = dict(THRESHOLDS) if name.endswith("-g") else {}
-        out["planting"] = "proportional" if name.startswith("prop") else "optimal"
+        out["planting"] = "optimal" if name.startswith("int") else "proportional"
+        out["over"] = "land" if name.startswith("land") else "arable"
     return out
 
 
@@ -105,8 +106,23 @@ THRESHOLDS: dict[str, float] = {
     "canal": 0.66, "qanat": 0.66, "paddy": 0.66, "dates": 0.66,
 }  # fmt: skip
 """§2f: ``g_i`` at Ruthenberg's class bounds (shifting < 33, fallow 33-66, permanent > 66)."""
+STEEP_SHIFT = 0.66
+"""§2i: ``Δg`` on the steep share (slope >= 0.15) of the land: terraced fields are
+permanently cultivated (Ruthenberg's R > 66); (placeholder; order only: terraces cost labour,
+WOCAT 1411)."""
 
-VARIANTS = ("base", *FACTORS, "all", "stock", "int-g0", "int-g", "prop-g0", "prop-g")
+VARIANTS = (
+    "base",
+    *FACTORS,
+    "all",
+    "stock",
+    "int-g0",
+    "int-g",
+    "prop-g0",
+    "prop-g",
+    "land-g0",
+    "land-g",
+)
 
 
 def production_params(prod: Any, changes: dict[str, Any]) -> Any:
@@ -146,7 +162,13 @@ def scenario_for(changes: dict[str, Any]) -> Any:
 
         sp = StockParams(efficiency=A2_PER_DENSITY * UPKEEP / TAU_S, upkeep=UPKEEP,
                          reversion=1.0 / (UPKEEP * TAU_S))  # fmt: skip
-        ip = IntensityParams(sp, changes["intensity"], changes.get("planting", "optimal"))
+        ip = IntensityParams(
+            sp,
+            changes["intensity"],
+            changes.get("planting", "optimal"),
+            over=changes.get("over", "arable"),
+            steep_shift=STEEP_SHIFT,
+        )
         cp = dataclasses.replace(cp, intensity=ip)
     opts = dataclasses.replace(o, cropland=cp)
 

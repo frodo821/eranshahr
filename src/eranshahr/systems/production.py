@@ -1390,6 +1390,7 @@ class ProductionSystem(System):
         """Times the land potential was computed (not taken from the last computation)."""
         self._land_memo: _LandMemo | None = None
         self._full_memo: _LandMemo | None = None  # the intensity's land on all arable
+        self._gentle: NDArray[np.float64] = np.ones(0)  # the intensity over the land
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
         self._neighbours: Any = None
@@ -2067,7 +2068,12 @@ class ProductionSystem(System):
             if not 0 < scale <= 1:
                 raise ValueError(f"arable_scale must be in (0, 1], got {scale}")
             arable = arable * scale
-        if cp.intensity is not None:  # the potential on all the arable land (split later)
+        if cp.intensity is not None:  # the potential on all of Ω (split later)
+            if cp.intensity.over == "land":  # Ω: the ice-free land; the gentle share kept
+                self._gentle = np.ones(n) if gentle is None else np.clip(
+                    np.nan_to_num(gentle, nan=1.0), 0.0, 1.0)  # fmt: skip
+                free = arable_fraction(land, self._ice(ctx), None)
+                return free, free, free
             return arable, arable, arable
         safe = np.where(mass > 0, mass, 1.0)
         target = np.where(
@@ -2166,6 +2172,10 @@ class ProductionSystem(System):
         names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
         planted = np.clip(a_now[None, :] - g[:, None], 0.0, 1.0)
+        if ip.over == "land":  # the steep share needs more sustained labour (§2i)
+            gs = self._gentle
+            steep = np.clip(a_now[None, :] - g[:, None] - ip.steep_shift, 0.0, 1.0)
+            planted = gs[None, :] * planted + (1.0 - gs[None, :]) * steep
         known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
         seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
         seed = np.where(
