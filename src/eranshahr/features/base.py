@@ -18,7 +18,7 @@ import bisect
 import dataclasses
 import heapq
 import itertools
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
@@ -498,6 +498,14 @@ class Effect:
         that time (see :func:`apply_effects`).
         """
         return {}
+
+    def routing_key(self, t: float) -> Hashable | None:
+        """A value that changes exactly when the :meth:`routing` hook's result changes
+        with time alone (P7: the sea-level step). ``None`` (the default): no key; the
+        simulation then watches only :attr:`routing_inputs`. When an effect's key at an
+        instant differs from its key when the graph was built, the simulation rebuilds
+        the graph (:class:`~eranshahr.engine.simulation.Simulation`)."""
+        return None
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
         """A transformed routing graph (remove or penalise arcs, add nodes and arcs).

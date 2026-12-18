@@ -24,8 +24,11 @@ from eranshahr.sealevel.curve import SeaLevelCurve
 __all__ = [
     "ERA_LEVELS",
     "EraLevelUse",
+    "ProductIndex",
+    "era_field",
     "era_level",
     "era_level_use",
+    "index_products",
     "load_era_solution",
 ]
 
@@ -97,3 +100,91 @@ def load_era_solution(
         solver=solver,
     )  # fmt: skip
     return era, arrays
+
+
+@dataclass(frozen=True)
+class ProductIndex:
+    """The cached global products of a directory by their specs (scanned from the JSON
+    sidecars): ``system[level]`` and ``solution[(level, month, ell_m)]`` file paths for one
+    ``factor`` and solver, and the shared ``inputs`` (all products must agree)."""
+
+    system: dict[float, Path]
+    solution: dict[tuple[float, int, float], Path]
+    inputs: dict[str, Any]
+    keys: dict[str, str]
+    """File stem -> product key, of every indexed product (the identity of the fields)."""
+
+
+def index_products(
+    cache_dir: Path, *, factor: int = 60, solver: Mapping[str, Any] | None = None
+) -> ProductIndex:
+    """Index the ``ocean-global-*`` products of ``cache_dir`` (``ocean-4``'s fields) for
+    ``factor`` (60: 15') and ``solver`` (default ``{"method": "splu"}``)."""
+    import json
+
+    want_solver = dict(solver or {"method": "splu"})
+    system: dict[float, Path] = {}
+    solution: dict[tuple[float, int, float], Path] = {}
+    keys: dict[str, str] = {}
+    inputs: dict[str, Any] | None = None
+    for side in sorted(cache_dir.glob("ocean-global-*.json")):
+        meta = json.loads(side.read_text(encoding="utf-8"))
+        spec = meta.get("spec", {})
+        if spec.get("source") != "ocean-global-currents" or spec.get("factor") != factor:
+            continue
+        kind = spec.get("kind")
+        if kind == "solution" and spec.get("solver") != want_solver:
+            continue
+        if kind not in ("system", "solution"):
+            continue
+        if inputs is None:
+            inputs = spec["inputs"]
+        elif spec["inputs"] != inputs:
+            raise ValueError(f"{side.name}: inputs differ from the other products'")
+        npz = side.with_suffix(".npz")
+        level = float(spec["sea_level_m"])
+        if kind == "system":
+            system[level] = npz
+        else:
+            solution[(level, int(spec["month"]), float(spec["ell_m"]))] = npz
+        keys[side.stem] = str(meta.get("key", ""))
+    return ProductIndex(system, solution, dict(inputs or {}), keys)
+
+
+def era_field(
+    index: ProductIndex,
+    level: float,
+    *,
+    nrows: int = 720,
+    ncols: int = 1440,
+    factor: int = 15,
+) -> Any:
+    """The :class:`~eranshahr.sealevel.crossings.EraField` of a cached level: per 15' cell
+    its dominant component and that component's corrected velocity (``factor``: 60" bed
+    cells per 15' cell). Solutions are read lazily, one ``(month, ell)`` at a time."""
+    from eranshahr.data.cache import read_arrays
+    from eranshahr.sealevel.crossings import EraField, era_cells
+
+    sysa = read_arrays(index.system[float(level)])
+    cells = era_cells(
+        level,
+        np.asarray(sysa["comp_cell"], dtype=np.int64),
+        np.asarray(sysa["area"], dtype=np.float64),
+        np.asarray(sysa["resolved"], dtype=bool),
+        np.asarray(sysa["known"], dtype=bool),
+        nrows,
+        ncols,
+        factor,
+    )
+    dom = cells.dominant
+    has = dom >= 0
+
+    def flow(month: int, ell: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        a = read_arrays(index.solution[(float(level), int(month), float(ell))])
+        u = np.full(len(dom), np.nan)
+        v = np.full(len(dom), np.nan)
+        u[has] = np.asarray(a["u"], dtype=np.float64)[dom[has]]
+        v[has] = np.asarray(a["v"], dtype=np.float64)[dom[has]]
+        return u, v
+
+    return EraField(cells, flow)

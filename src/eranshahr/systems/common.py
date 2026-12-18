@@ -174,6 +174,11 @@ class Pin:
         except TypeError:
             self._strong = obj
 
+    def __reduce__(self) -> tuple[Any, tuple[object]]:
+        """Pickled as a pin of the same object, without the callback (checkpoints,
+        :mod:`eranshahr.engine.checkpoint`; a dead pin pickles as a pin of ``None``)."""
+        return (Pin, (self.get(),))
+
     def get(self) -> Any:
         """The pinned object, or ``None`` once it is dead (or if it was ``None``)."""
         return self._ref() if self._ref is not None else self._strong
