@@ -13,6 +13,7 @@ plugin name               class                                                 
 ``war``                   :class:`~.polity.WarSystem` (war hooks)               1
 ``borders``               :class:`~.borders.BorderSystem` (border state, P6)    1
 ``border_model``          :class:`~.border_model.BorderModel` (P6d)             1
+``groups``                :class:`~.groups.GroupsSystem` (P7-5, observation)    1
 ========================  ====================================================  =========
 
 The equations and defaults are in each module's docstring and ``docs/p4-engine.md``.
@@ -21,6 +22,7 @@ The equations and defaults are in each module's docstring and ``docs/p4-engine.m
 from eranshahr.systems.border_model import ONSET_TERMS, BorderModel, BorderModelParams
 from eranshahr.systems.borders import BorderParams, BorderSystem, HistoricalBorders
 from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
+from eranshahr.systems.groups import GroupsParams, GroupsSystem
 from eranshahr.systems.movement import (
     Diffusion,
     DiffusionParams,
@@ -43,6 +45,8 @@ __all__ = [
     "DemographySystem",
     "Diffusion",
     "DiffusionParams",
+    "GroupsParams",
+    "GroupsSystem",
     "HistoricalBorders",
     "LocalExchange",
     "LocalExchangeParams",

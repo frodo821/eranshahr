@@ -36,6 +36,7 @@ __all__ = [
     "SURPLUS",
     "TRADE_INCOME",
     "URBAN_PULL",
+    "VITAL",
     "WARS_ENDED",
     "WAR_PRESSURE",
     "Pin",
@@ -120,6 +121,10 @@ URBAN_PULL: Final = "urban_pull"
 """City mass (persons) at each city's node, ``(N,)`` (0 elsewhere)."""
 CITY_REFERENCE: Final = "city_reference"
 """Hinterland population of each city at the start (trade's reference), by city id."""
+VITAL: Final = "vital"
+"""The demography's births and deaths of its last step per node (persons in the step): a
+mapping with ``"births"`` and ``"deaths"`` (all causes), ``(N,)`` each. Written only with
+``DemographyParams.vital_state`` (a record for the population groups, P7-5)."""
 POLITIES: Final = "polities"
 """Default name of the polity partition feature layer."""
 
