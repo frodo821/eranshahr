@@ -85,6 +85,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "pleiades": "eranshahr.data.sources.pleiades:Pleiades",
         "reba2016": "eranshahr.data.sources.reba:Reba2016",
         "cliopatria": "eranshahr.data.sources.cliopatria:Cliopatria",
+        "spratt2016": "eranshahr.data.sources.spratt:SprattLisiecki2016",
     },
     EFFECTS: {
         "irrigation": "eranshahr.features.irrigation:IrrigationEffect",

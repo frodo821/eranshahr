@@ -122,6 +122,15 @@
   CC-BY-3.0（attribution）。
   — 引用箇所: `src/eranshahr/data/sources/pleiades.py:52–72`; `docs/requirements.md:192`; `docs/p6-borders.md:644`; `scenarios/world_model.py`（`WORLD_CAPITALS` の点、Pleiades の id）.
 
+- Spratt, R. M., & Lisiecki, L. E. (2016). A Late Pleistocene sea level stack. *Climate of the Past*, 12, 1079–1092.
+  https://doi.org/10.5194/cp-12-1079-2016 （Crossref で照合、論文は CC BY 3.0）。データ：NOAA/WDS Paleoclimatology, Global Sea
+  Level Reconstruction using Stacked Records from 0-800 ka, https://doi.org/10.25921/rd66-5820 （DataCite で照合、NCEI study
+  19982）。
+  — 版 `ncei-2024-08-16`、`spratt2016-noaa.txt` 51,519 バイト、sha256
+  `02f56f02f709b70ac70fe5e403326272e19b42bf34ee9b1bba3b8322e1375dc1`（2026-12-18 取得）。**ライセンスは要確認**（NCEI・DataCite
+  とも記載なし、引用の依頼だけ）：確認まで `restricted` として手元だけで使う。
+  — 引用箇所: `src/eranshahr/data/sources/spratt.py`; `src/eranshahr/sealevel/curve.py`; `docs/sea-level.md` §1.
+
 候補として言及（取り込んでいない）：
 
 - DARMC: Digital Atlas of Roman and Medieval Civilizations. Harvard University. https://darmc.harvard.edu/
@@ -162,6 +171,10 @@
 - Krapp, M., Beyer, R. M., Edmundson, S. L., Valdes, P. J., & Manica, A. (2021). A statistics-based reconstruction of
   high-resolution global terrestrial climate for the last 800,000 years. *Scientific Data*, 8, 228.
   https://doi.org/10.1038/s41597-021-01009-3 — 引用箇所: `docs/plan.md:279`.
+- Lambeck, K., Rouby, H., Purcell, A., Sun, Y., & Sambridge, M. (2014). Sea level and global ice volumes from the Last Glacial
+  Maximum to the Holocene. *Proceedings of the National Academy of Sciences*, 111, 15296–15303.
+  https://doi.org/10.1073/pnas.1411762111 （Crossref で照合）。補足資料のデータは自動で取得できず（PNAS が 403）、読み手は未実装。
+  — 引用箇所: `docs/sea-level.md` §1.3; `docs/p7-design.md` §4.1.
 - Leopold, L. B., & Maddock, T., Jr. (1953). The hydraulic geometry of stream channels and some physiographic implications.
   U.S. Geological Survey Professional Paper 252. https://doi.org/10.3133/pp252
   — 引用箇所: `src/eranshahr/features/river.py:190`; `src/eranshahr/data/rivers.py:92`; `docs/p4-engine.md:565`.

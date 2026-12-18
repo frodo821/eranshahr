@@ -71,6 +71,7 @@ from eranshahr.space.sphere import R_Q, lonlat_to_unit, unit_to_lonlat
 __all__ = [
     "GREENLAND",
     "MESH_GENERATOR",
+    "P7_WORLD",
     "POPULATION_LOWER",
     "POPULATION_UPPER",
     "PRECIPITATION_COLDEST_QUARTER",
@@ -136,6 +137,11 @@ class WorldAreaConfig:
     """Land south of this latitude (Antarctica) is coarse land."""
     coarse_greenland: bool = True
     """The Greenland ice sheet (:data:`GREENLAND`) is coarse land."""
+    fine_below: float | None = None
+    """Land candidates (P7, S0): if set, cells of the ``elevation`` product (5' ETOPO)
+    at or above this elevation (m) are meshed at ``land_size`` like land (the shelf that
+    a lower sea exposes); coarse land stays coarse. ``None`` (default): Natural Earth land
+    only. Enters the mesh key only when set (existing meshes keep their keys)."""
     quadrature_level: int = 9
     iterations: int = 150
     tol: float = 1e-3
@@ -151,6 +157,8 @@ class WorldAreaConfig:
             raise ValueError("need 0 < land_size <= sea_size")
         if self.transition < 0:
             raise ValueError("transition must be >= 0")
+        if self.fine_below is not None and not np.isfinite(self.fine_below):
+            raise ValueError("fine_below must be finite or None")
         unknown = set(self.layers) - set(WORLD_LAYERS)
         if unknown:
             raise ValueError(f"unknown layers {sorted(unknown)}; known: {WORLD_LAYERS}")
@@ -165,6 +173,9 @@ class WorldAreaConfig:
 
 WORLD: Final = WorldAreaConfig()
 """The global study area (``docs/global.md`` §6 G3): land 100 km, sea 400 km, 0-200 CE."""
+P7_WORLD: Final = WorldAreaConfig(name="p7", fine_below=-150.0)
+"""The P7 mesh (S0, ``docs/sea-level.md`` §2): as :data:`WORLD`, with the land candidates
+down to -150 m (ETOPO, 5' block means) meshed at land size. Not used by any scenario."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -221,14 +232,22 @@ def world_size_function(
     config: WorldAreaConfig,
     *,
     radius: float = R_Q,
+    elevation: GeoRaster | None = None,
 ) -> Callable[[NDArray[np.float64]], NDArray[np.float64]]:
     """The target edge length (metres) at unit vectors (module docstring): fine land is
     found **at the points the function is called with** (they must sample the sphere
-    densely, as the SCVT quadrature does), so call it once with all of them."""
+    densely, as the SCVT quadrature does), so call it once with all of them.
+    ``elevation``: needed when ``config.fine_below`` is set (the land candidates)."""
+    if config.fine_below is not None and elevation is None:
+        raise ValueError("config.fine_below needs the elevation raster")
 
     def size(points: NDArray[np.float64]) -> NDArray[np.float64]:
         lonlat = unit_to_lonlat(points)
         land = np.nan_to_num(_raster_lookup(land_fraction, lonlat)) >= 0.5
+        if config.fine_below is not None:
+            assert elevation is not None
+            z = _raster_lookup(elevation, lonlat)
+            land |= np.isfinite(z) & (z >= config.fine_below)
         coarse = lonlat[:, 1] < config.coarse_south
         if config.coarse_greenland:
             green = [
@@ -267,26 +286,32 @@ def build_world_mesh(
     paths: DataPaths,
     *,
     progress: Progress | None = None,
+    elevation: Product | None = None,
 ) -> tuple[Mesh, Path]:
-    """The cached global mesh of ``config`` (module docstring) and its file."""
-    key = cache_key(
-        {
-            "name": config.name,
-            "generator": MESH_GENERATOR,
-            "land_fraction": land_fraction.key,
-            "land": land.key,
-            "land_size": config.land_size,
-            "sea_size": config.sea_size,
-            "transition": config.transition,
-            "coarse_south": config.coarse_south,
-            "coarse_greenland": config.coarse_greenland,
-            "quadrature_level": config.quadrature_level,
-            "iterations": config.iterations,
-            "tol": config.tol,
-            "seed": config.seed,
-            "radius": R_Q,
-        }
-    )
+    """The cached global mesh of ``config`` (module docstring) and its file.
+    ``elevation``: the 5' ETOPO product, needed when ``config.fine_below`` is set."""
+    spec: dict[str, object] = {
+        "name": config.name,
+        "generator": MESH_GENERATOR,
+        "land_fraction": land_fraction.key,
+        "land": land.key,
+        "land_size": config.land_size,
+        "sea_size": config.sea_size,
+        "transition": config.transition,
+        "coarse_south": config.coarse_south,
+        "coarse_greenland": config.coarse_greenland,
+        "quadrature_level": config.quadrature_level,
+        "iterations": config.iterations,
+        "tol": config.tol,
+        "seed": config.seed,
+        "radius": R_Q,
+    }
+    if config.fine_below is not None:
+        if elevation is None:
+            raise ValueError("config.fine_below needs the elevation product")
+        spec["fine_below"] = config.fine_below
+        spec["elevation"] = elevation.key
+    key = cache_key(spec)
     path = paths.cache_dir("meshes", f"{config.name}-{key}.npz")
     if path.is_file():
         _say(progress, f"mesh: cached {path.name}")
@@ -294,7 +319,12 @@ def build_world_mesh(
         return Mesh(a["points"], a["triangles"], geometry="sphere", radius=R_Q), path
     _say(progress, "mesh: SCVT on the sphere")
     size = world_size_function(
-        load_raster(land_fraction), list(load_vector(land).geometries), config
+        load_raster(land_fraction),
+        list(load_vector(land).geometries),
+        config,
+        elevation=None
+        if config.fine_below is None or elevation is None
+        else load_raster(elevation),
     )
     result = scvt_mesh(
         size,
@@ -455,8 +485,13 @@ def build_world_area(
             raise FileNotFoundError(
                 f"the world mesh needs the {needed!r} product: {products.missing}"
             )
+    elevation = None
+    if config.fine_below is not None:
+        if "elevation" not in got:
+            raise FileNotFoundError("the P7 mesh needs the 'elevation' product")
+        elevation = got["elevation"]
     mesh, mesh_path = build_world_mesh(
-        config, got["land_fraction"], got["land"], paths, progress=progress
+        config, got["land_fraction"], got["land"], paths, progress=progress, elevation=elevation
     )
     fields = _Fields(paths, mesh, mesh_path.stem)
     built: list[Layer] = []
