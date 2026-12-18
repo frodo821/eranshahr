@@ -101,6 +101,7 @@ __all__ = [
     "basins",
     "dual_edge_lengths",
     "isotropic_weights",
+    "polity_neighbour_mean",
 ]
 
 type FloatArray = NDArray[np.float64]
@@ -189,6 +190,12 @@ class GroupsParams:
     """A link between a group of the previous step and one of this step counts for the
     split and merge events when it carries at least this share of the earlier group's
     population (【仮置】: the persistence's tenth)."""
+    polity_neighbours: bool = False
+    """Off by default (``docs/p7-groups.md`` §14, the owner's remark of 2026-12-18): in
+    ``W`` a neighbouring group whose people are mostly (at least half) in a polity other
+    than the group's own counts as that polity, sized by the polity's population, and
+    each such polity counts once (:func:`polity_neighbour_mean`). ``W`` stays a mean of
+    persons over the actors sharing a land edge with the group."""
     polities: str = POLITIES
 
 
@@ -454,6 +461,31 @@ def basins(
     return Basins(labels, peaks.astype(np.intp), gpop, pairs, raw)
 
 
+def polity_neighbour_mean(
+    bs: Basins, polity: IntArray, share: FloatArray, polity_population: FloatArray
+) -> tuple[FloatArray, IntArray]:
+    """``W`` with neighbouring polities (``GroupsParams.polity_neighbours``): the actors
+    of group ``a`` are its land neighbours ``b``, where a neighbour whose people are at
+    least half in a polity ``p`` (``polity[b]``, ``share[b] >= 0.5``) other than ``a``'s own
+    (``a``'s majority polity, if any) is the polity ``p`` itself, of size
+    ``polity_population[p]`` (persons), each polity once; other neighbours are
+    themselves (``N_b``). ``W_a`` is the mean size of the actors (0 without one); also
+    returns the number of actors."""
+    g = bs.n
+    major = np.where(np.nan_to_num(share, nan=0.0) >= 0.5, polity, -1)
+    actors: list[dict[tuple[str, int], float]] = [{} for _ in range(g)]
+    for a, b in bs.pairs.tolist():
+        for x, y in ((a, b), (b, a)):
+            py = int(major[y])
+            if py >= 0 and py != int(major[x]):
+                actors[x][("p", py)] = float(polity_population[py])
+            else:
+                actors[x][("g", y)] = float(bs.population[y])
+    w = np.array([sum(d.values()) / len(d) if d else 0.0 for d in actors])
+    cnt = np.array([len(d) for d in actors], dtype=np.intp)
+    return w, cnt
+
+
 # -- organisation ----------------------------------------------------------------------
 
 
@@ -687,7 +719,15 @@ class GroupsSystem(System):
         }
         labour_tot = sum(labour.values(), np.zeros(g))
 
-        w_g, n_nb = bs.neighbour_mean()
+        w_groups, n_nb = bs.neighbour_mean()
+        unowned, main, pol_ids = self._polities(ctx, n)
+        pol, pol_share, n_pol, pol_idx = self._plurality(lab, pop, main, pol_ids, bs.population)
+        if p.polity_neighbours and main is not None and pol_ids:
+            held = main >= 0
+            pol_pop = np.bincount(main[held], weights=pop[held], minlength=len(pol_ids))
+            w_g, n_nb = polity_neighbour_mean(bs, pol_idx, pol_share, pol_pop)
+        else:
+            w_g = w_groups
 
         # Ṅ_in over the year that ended: ΔN + deaths on the group's nodes
         births_g = np.zeros(g)
@@ -723,8 +763,7 @@ class GroupsSystem(System):
         hazard = np.maximum(integral, 0.0) / tau
         prob = -np.expm1(-hazard)
 
-        # unowned share and the plurality polity
-        unowned, main, pol_ids = self._polities(ctx, n)
+        # unowned share
         u_g = (
             np.bincount(lab[inside], weights=(pop * unowned)[inside], minlength=g)
             / np.where(bs.population > 0, bs.population, 1.0)
@@ -739,7 +778,6 @@ class GroupsSystem(System):
         tr.labels, tr.ids, tr.population = lab.copy(), ids.copy(), pop.copy()
 
         t = ctx.t
-        pol, pol_share, n_pol = self._plurality(lab, pop, main, pol_ids, bs.population)
         would = 0
         for k in range(g):
             gid = int(ids[k])
@@ -756,6 +794,7 @@ class GroupsSystem(System):
                 O_star=float(star[k]),
                 S=float(s_g[k]),
                 W=float(w_g[k]),
+                W_groups=float(w_groups[k]),
                 neighbours=int(n_nb[k]),
                 births=float(births_g[k]),
                 deaths=float(deaths_g[k]),
@@ -832,13 +871,13 @@ class GroupsSystem(System):
         main: IntArray | None,
         ids: tuple[Any, ...],
         total: FloatArray,
-    ) -> tuple[list[str], FloatArray, IntArray]:
+    ) -> tuple[list[str], FloatArray, IntArray, IntArray]:
         """Per group: the polity holding most of its people (``""``: none), that share,
-        and the number of polities holding any of them."""
+        the number of polities holding any of them, and the polity's index (-1: none)."""
         g = len(total)
         if main is None or not ids:
             nan = np.full(g, np.nan if main is None else 0.0)
-            return [""] * g, nan, np.zeros(g, dtype=np.intp)
+            return [""] * g, nan, np.zeros(g, dtype=np.intp), np.full(g, -1, dtype=np.intp)
         sel = (labels >= 0) & (main >= 0)
         npol = len(ids)
         sums = np.bincount(
@@ -850,4 +889,5 @@ class GroupsSystem(System):
         top = sums[np.arange(g), best]
         names = [str(ids[b]) if top[k] > 0 else "" for k, b in enumerate(best)]
         share = np.where(total > 0, top / np.where(total > 0, total, 1.0), np.nan)
-        return names, share, (sums > 0).sum(axis=1).astype(np.intp)
+        idx = np.where(top > 0, best, -1).astype(np.intp)
+        return names, share, (sums > 0).sum(axis=1).astype(np.intp), idx

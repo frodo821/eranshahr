@@ -23,7 +23,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 for extra in (ROOT, ROOT / "scripts"):
@@ -51,13 +51,42 @@ DOMINANT = 0.5
 class WorldModelledGroups(WorldModelled):
     """``WorldModelled`` with the groups system (P7-5) as a diagnostic."""
 
+    groups_params: ClassVar[GroupsParams] = GroupsParams()
+
     def system_params(self, p: Params) -> dict[str, Any]:
         sp = super().system_params(p)
         sp["demography"] = dataclasses.replace(sp["demography"], vital_state=True)
         return sp
 
     def systems(self, p: Params) -> Sequence[System | str]:
-        return (*super().systems(p), GroupsSystem(GroupsParams()))
+        return (*super().systems(p), GroupsSystem(type(self).groups_params))
+
+
+class WorldModelledGroupsL100(WorldModelledGroups):
+    """The sensitivity ``L`` = 100 km (``docs/p7-design.md`` §8.11; D, not judged)."""
+
+    groups_params: ClassVar[GroupsParams] = GroupsParams(length=100_000.0)
+
+
+class WorldModelledGroupsL300(WorldModelledGroups):
+    """The sensitivity ``L`` = 300 km."""
+
+    groups_params: ClassVar[GroupsParams] = GroupsParams(length=300_000.0)
+
+
+class WorldModelledGroupsPolityW(WorldModelledGroups):
+    """``W`` with neighbouring polities (``GroupsParams.polity_neighbours``, the owner's
+    remark of 2026-12-18; ``docs/p7-groups.md`` §14)."""
+
+    groups_params: ClassVar[GroupsParams] = GroupsParams(polity_neighbours=True)
+
+
+VARIANTS: dict[str, type[WorldModelledGroups]] = {
+    "default": WorldModelledGroups,
+    "L100": WorldModelledGroupsL100,
+    "L300": WorldModelledGroupsL300,
+    "Wpol": WorldModelledGroupsPolityW,
+}
 
 
 class ModelledOnsetGroups(ModelledOnsetTraced):
@@ -74,12 +103,12 @@ class ModelledOnsetGroups(ModelledOnsetTraced):
         return (*super().systems(p), GroupsSystem(GroupsParams()))
 
 
-def run(which: str, out: Path, seed: int = 0) -> None:
+def run(which: str, out: Path, seed: int = 0, variant: str = "default") -> None:
     t = time.perf_counter()
     if which == "world":
         from scenarios.world import WorldMembers
 
-        sim = WorldMembers(WorldModelledGroups, 0.0, 200.0)(seed)
+        sim = WorldMembers(VARIANTS[variant], 0.0, 200.0)(seed)
     else:
         from scenarios.sasanian import Members
 
@@ -293,6 +322,7 @@ def main() -> int:
     r.add_argument("which", choices=("world", "region"))
     r.add_argument("out", type=Path)
     r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--variant", default="default", help=f"world only: one of {sorted(VARIANTS)}")
     a = sub.add_parser("analyse")
     a.add_argument("dir", type=Path)
     a.add_argument("--summary", type=Path)
@@ -301,7 +331,7 @@ def main() -> int:
     c.add_argument("b", type=Path)
     args = ap.parse_args()
     if args.cmd == "run":
-        run(args.which, args.out, args.seed)
+        run(args.which, args.out, args.seed, args.variant)
         return 0
     if args.cmd == "analyse":
         res = analyse(args.dir)

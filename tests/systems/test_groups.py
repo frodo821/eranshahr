@@ -32,6 +32,7 @@ from eranshahr.systems.groups import (
     basins,
     dual_edge_lengths,
     isotropic_weights,
+    polity_neighbour_mean,
 )
 
 STRIP = rectangle_mesh((0.0, 0.0, 1_000_000.0, 200_000.0), 100, 20)
@@ -518,3 +519,28 @@ def test_vital_record_balances() -> None:
     v = sim.state[VITAL].value
     new = sim.state[POPULATION].value
     np.testing.assert_allclose(pop + v["births"] - v["deaths"], new, rtol=1e-12)
+
+
+def test_w_with_neighbouring_polities() -> None:
+    """``polity_neighbours``: a neighbour mostly in another polity counts as that polity
+    (its population), once per polity; a neighbour of the group's own polity or mostly
+    unowned counts as itself. Persons in, persons out."""
+    from eranshahr.systems.groups import Basins
+
+    # groups 0-3: 0 unowned, 1 and 2 in polity 0 (majority), 3 in polity 1 at 0.4 only
+    pairs = np.array([[0, 1], [0, 2], [0, 3], [1, 2]], dtype=np.intp)
+    pop = np.array([100.0, 200.0, 300.0, 50.0])
+    bs = Basins(np.zeros(1, dtype=np.intp), np.arange(4), pop, pairs, 4)
+    polity = np.array([-1, 0, 0, 1], dtype=np.intp)
+    share = np.array([np.nan, 0.9, 0.6, 0.4])
+    w, cnt = polity_neighbour_mean(bs, polity, share, np.array([5_000.0, 800.0]))
+    # group 0: polity 0 once (5000) and group 3 as itself (50)
+    assert w[0] == pytest.approx((5_000.0 + 50.0) / 2)
+    assert cnt[0] == 2
+    # groups 1 and 2 share polity 0: each other as groups; group 0 is unowned
+    assert w[1] == pytest.approx((100.0 + 300.0) / 2)
+    assert w[2] == pytest.approx((100.0 + 200.0) / 2)
+    # group 3 (no majority polity): its one neighbour, the unowned group 0, as itself
+    assert w[3] == pytest.approx(100.0)
+    plain, _ = bs.neighbour_mean()
+    assert plain[0] == pytest.approx((200 + 300 + 50) / 3)
