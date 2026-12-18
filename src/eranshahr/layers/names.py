@@ -33,6 +33,7 @@ __all__ = [
     "CROPLAND_FRACTION",
     "CROP_YIELD",
     "ELEVATION",
+    "ICE_FRACTION",
     "IRRIGATED_FRACTION",
     "IRRIGATION_SUPPLY",
     "LAND_FRACTION",
@@ -83,6 +84,12 @@ TEMPERATURE: Final = LayerName(
 )
 LAND_FRACTION: Final = LayerName(
     "land_fraction", "1", "fraction of the area that is land (1) rather than open water (0)"
+)
+ICE_FRACTION: Final = LayerName(
+    "ice_fraction",
+    "1",
+    "fraction of the land that is under a land ice sheet or glacier (0-1); ice is "
+    "uninhabitable land (P7, palaeoclimate)",
 )
 WATER_DEPTH: Final = LayerName(
     "water_depth",
@@ -144,6 +151,7 @@ STANDARD_LAYERS: Final = MappingProxyType(
                 PRECIPITATION,
                 TEMPERATURE,
                 LAND_FRACTION,
+                ICE_FRACTION,
                 WATER_AVAILABILITY,
                 WATER_DEPTH,
                 SEA_LEVEL,

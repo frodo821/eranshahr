@@ -26,6 +26,7 @@ def test_the_table_of_standard_layers() -> None:
         "crop_yield": "kg m-2 yr-1",
         "cropland_fraction": "1",
         "elevation": "m",
+        "ice_fraction": "1",
         "irrigated_fraction": "1",
         "irrigation_supply": "1",
         "land_fraction": "1",

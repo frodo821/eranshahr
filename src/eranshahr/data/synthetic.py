@@ -26,6 +26,7 @@ from scipy.io import netcdf_file
 
 from eranshahr.data.cache import write_arrays
 from eranshahr.data.paths import DataPaths
+from eranshahr.data.sources.beyer import BEYER_FILE
 from eranshahr.data.sources.chelsa import ChelsaTrace21k
 from eranshahr.data.sources.etopo import Etopo2022
 from eranshahr.data.sources.grwl import GRWL_COLUMNS, Grwl, tile_bounds, tiles_for
@@ -35,6 +36,7 @@ from eranshahr.data.sources.reba import REBA_FILES
 __all__ = [
     "SyntheticCity",
     "SyntheticReach",
+    "write_beyer",
     "write_chelsa",
     "write_etopo_global",
     "write_etopo_tile",
@@ -351,3 +353,44 @@ def write_reba(paths: DataPaths, dataset: str, cities: Sequence[SyntheticCity]) 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(("\r\n".join(lines) + "\r\n").encode("cp1252"))
     return path
+
+
+def write_beyer(
+    paths: DataPaths,
+    since: Sequence[float],
+    variables: Mapping[str, ArrayLike],
+    *,
+    res: float = 10.0,
+    fill: float = 9.969209968386869e36,
+) -> Path:
+    """A Beyer et al. (2020)-style netCDF (classic format) on a ``res``-degree grid over
+    180°W-180°E, 60°S-90°N: each of ``variables`` (``BIO1``, ``biome``...) is ``(T, ny,
+    nx)`` north-up for the slices at ``since`` (years since present); NaN is written as
+    ``fill`` (the sea). The latitude axis runs north to south as in the real file."""
+    nx, ny = round(360 / res), round(150 / res)
+    target = paths.raw_dir("beyer2020", BEYER_FILE)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    f = netcdf_file(target, "w")
+    try:
+        f.createDimension("time", len(since))
+        f.createDimension("latitude", ny)
+        f.createDimension("longitude", nx)
+        t = f.createVariable("time", "f8", ("time",))
+        t[:] = np.asarray(since, dtype=np.float64)
+        t.units = "years since present"
+        lat = f.createVariable("latitude", "f8", ("latitude",))
+        lat[:] = 90.0 - res * (np.arange(ny) + 0.5)
+        lat.units = "degrees_north"
+        lon = f.createVariable("longitude", "f8", ("longitude",))
+        lon[:] = -180.0 + res * (np.arange(nx) + 0.5)
+        lon.units = "degrees_east"
+        for name, values in variables.items():
+            arr = np.asarray(values, dtype=np.float32)
+            if arr.shape != (len(since), ny, nx):
+                raise ValueError(f"{name}: expected {(len(since), ny, nx)}, got {arr.shape}")
+            v = f.createVariable(name, "f4", ("time", "latitude", "longitude"))
+            v[:] = np.where(np.isnan(arr), np.float32(fill), arr)
+            v._FillValue = np.float32(fill)
+    finally:
+        f.close()
+    return target
