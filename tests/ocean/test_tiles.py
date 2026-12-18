@@ -7,20 +7,11 @@ from typing import Any
 import numpy as np
 import pytest
 import scipy.sparse.linalg as spla
+from ocean_support import _islands, _ref_case
 
 from eranshahr.ocean import PlanarGeometry, build_water_grid
 from eranshahr.ocean.tiles import build_coarse_system, correction_matrix
 from eranshahr.ocean.watergrid import SphericalGeometry
-
-
-def _islands(shape: tuple[int, int], seed: int, land: float) -> Any:
-    rng = np.random.default_rng(seed)
-    w = rng.random(shape) > land
-    # a few larger blocks so that computation cells split into several components
-    for _ in range(12):
-        r, c = rng.integers(0, shape[0] - 6), rng.integers(0, shape[1] - 6)
-        w[r : r + rng.integers(1, 6), c : c + rng.integers(1, 6)] = False
-    return w
 
 
 @pytest.mark.parametrize(
@@ -121,35 +112,6 @@ def test_tiled_sea_domain_equals_whole(periodic: bool, tile: tuple[int, int]) ->
     assert (below & ~whole).sum() > 50  # a real test: lakes exist
 
 
-def _ref_case(periodic: bool) -> Any:
-    """A spherical fine grid (factor 4), its era and modern seas, and a 1/2-resolution
-    source with missing cells: kept, missing, new sea and an unresolved island lake."""
-    from eranshahr.ocean.reference import MonthlyCurrents
-
-    nxf = 192 if periodic else 96
-    d = 360.0 / nxf if periodic else 0.25
-    geo = SphericalGeometry(-180.0 if periodic else 30.0, -20.0, d, 0.25)
-    shape = (64, nxf)
-    era = _islands(shape, 21, 0.15)
-    modern = era.copy()
-    rng = np.random.default_rng(4)
-    modern[rng.random(shape) < 0.08] = False  # new sea of the era
-    era[30:40, 40:52] = False
-    era[33:37, 44:48] = True  # an enclosed lake: no source value there
-    lon_c, lat_c = geo.centres(*shape)
-    # source cells of 2 fine cells, centred like a real grid
-    slon = lon_c[0] + 0.5 * d + 2 * d * np.arange(nxf // 2) - 0.5 * d
-    slat = lat_c[0] + 0.125 + 0.5 * np.arange(32) - 0.125
-    u = rng.normal(0.0, 0.4, (2, 32, nxf // 2))
-    v = rng.normal(0.0, 0.4, (2, 32, nxf // 2))
-    hole = rng.random((32, nxf // 2)) < 0.1
-    hole[15:20, 20:26] = True  # covers the lake
-    u[:, hole] = np.nan
-    v[:, hole] = np.nan
-    ref = MonthlyCurrents(slon, slat, (1, 8), u, v, 15.0)
-    return geo, shape, era, modern, ref
-
-
 @pytest.mark.parametrize("periodic", [False, True])
 def test_tiled_reference_and_coast_terms_match_whole(periodic: bool) -> None:
     from eranshahr.ocean import Boundary, CorrectionOperator, sample_reference
@@ -212,3 +174,57 @@ def test_tiled_reference_and_coast_terms_match_whole(periodic: bool) -> None:
         phi_whole = m_whole.solve(u0, v0).phi
         phi_tiled = spla.splu(resolved_matrix(system, tr.resolved, ell)).solve(b_tiled)
         assert np.abs(phi_tiled - phi_whole).max() <= 1e-10 * np.abs(phi_whole).max()
+        # the component gradient (coast moments + openings) matches the whole grid's
+        corr = m_whole.solve(u0, v0)
+        gx_w, gy_w = corr.component_gradient()
+        phi_full = np.zeros(system.n)
+        phi_full[tr.resolved] = phi_tiled
+        mom = tr.coast_moments(ref.u[k].ravel(), ref.v[k].ravel(), cval)
+        gx_t, gy_t = tr.component_gradient(phi_full, mom)
+        gscale = max(np.abs(gx_w).max(), np.abs(gy_w).max())
+        assert gscale > 0
+        assert np.abs(gx_t[tr.resolved] - gx_w).max() <= 1e-9 * gscale
+        assert np.abs(gy_t[tr.resolved] - gy_w).max() <= 1e-9 * gscale
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_assembly_from_files_equals_in_memory(periodic: bool, tmp_path: Any) -> None:
+    import json
+
+    from eranshahr.ocean.tiles import (
+        ReferenceSampler,
+        _blocks,
+        assemble,
+        assemble_files,
+        build_tile_part,
+        merge_parts,
+    )
+
+    geo, shape, era, modern, ref = _ref_case(periodic)
+    blocks = _blocks(shape, 4, (5, 7))
+    parts = [
+        build_tile_part(
+            lambda r0, r1, c0, c1: era[r0:r1, c0:c1], shape, geo, 4, b, periodic_x=periodic,
+            read_modern=lambda r0, r1, c0, c1: modern[r0:r1, c0:c1],
+            reference=ReferenceSampler.of(ref, 1),
+        )
+        for b in blocks
+    ]  # fmt: skip
+    system, terms = assemble(parts, shape, 4)
+    files = []
+    for k in range(0, len(parts), 3):  # several parts per file, as the global run
+        arrays = merge_parts(parts[k : k + 3])
+        f = tmp_path / f"p{k:03d}.npz"
+        save: Any = np.savez
+        save(f, **arrays)
+        f.with_suffix(".json").write_text(
+            json.dumps({"sizes": {n: int(v.shape[0]) for n, v in arrays.items()}})
+        )
+        files.append(f)
+    s2, t2 = assemble_files(files, shape, 4)
+    assert terms is not None
+    for name in ("comp_cell", "area", "op_i", "op_j", "op_axis", "op_width", "op_dist"):
+        np.testing.assert_array_equal(getattr(s2, name), getattr(system, name))
+    for name in terms.__dataclass_fields__:
+        a, b = getattr(t2, name), getattr(terms, name)
+        np.testing.assert_allclose(a, b, rtol=1e-13, atol=0, err_msg=name)

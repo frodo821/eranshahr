@@ -36,7 +36,7 @@ from numpy.typing import NDArray
 
 from eranshahr.ocean.watergrid import FaceSet, WaterGrid
 
-__all__ = ["Correction", "CorrectionOperator"]
+__all__ = ["Correction", "CorrectionOperator", "correction_from_phi"]
 
 type FloatArray = NDArray[np.float64]
 
@@ -181,23 +181,48 @@ class CorrectionOperator:
             g.coast.comp, weights=g.coast.length * coast_q0n, minlength=g.n
         )
         phi = np.asarray(self._lu.solve(b), dtype=np.float64)
-        op = g.openings
-        face_q = np.where(
-            g.openings.axis[op.face_open] == 0,
-            0.5 * (u[op.face_minus] + u[op.face_plus]),
-            0.5 * (v[op.face_minus] + v[op.face_plus]),
-        )
-        q0n = np.bincount(op.face_open, weights=op.face_length * face_q, minlength=len(op))
-        q0n = q0n / np.where(op.width > 0, op.width, 1.0)
-        qn = q0n + (phi[op.j] - phi[op.i]) / op.dist
-        coast_grad = -coast_q0n  # the Neumann condition d phi / dn = -Q0 . n
-        return Correction(
-            grid=g,
-            ell=self.ell,
-            phi=phi,
-            opening_q0n=q0n,
-            opening_qn=qn,
-            coast_q0n=coast_q0n,
-            coast_qn=coast_q0n + coast_grad,
-            outer_q0n=_face_normal(u, v, g.outer),
-        )
+        return _correction(g, self.ell, phi, u, v, coast_q0n)
+
+
+def correction_from_phi(grid: WaterGrid, ell: float, phi: Any, u0: Any, v0: Any) -> Correction:
+    """The :class:`Correction` of a given ``phi`` (one value per component of ``grid``,
+    e.g. taken from a larger solution) and reference ``(u0, v0)`` on the fine cells: the
+    face values exactly as :meth:`CorrectionOperator.solve` computes them from its own
+    ``phi``."""
+    u = np.asarray(u0, dtype=np.float64)
+    v = np.asarray(v0, dtype=np.float64)
+    if u.shape != grid.shape or v.shape != grid.shape:
+        raise ValueError(f"reference flow must have the fine shape {grid.shape}")
+    w = grid.water
+    if not (np.isfinite(u[w]).all() and np.isfinite(v[w]).all()):
+        raise ValueError("reference flow is missing (non-finite) on water cells")
+    ph = np.asarray(phi, dtype=np.float64)
+    if ph.shape != (grid.n,):
+        raise ValueError(f"phi must have one value per component ({grid.n})")
+    uf, vf = u.ravel(), v.ravel()
+    return _correction(grid, float(ell), ph, uf, vf, _face_normal(uf, vf, grid.coast))
+
+
+def _correction(
+    g: WaterGrid, ell: float, phi: FloatArray, u: FloatArray, v: FloatArray, coast_q0n: FloatArray
+) -> Correction:
+    op = g.openings
+    face_q = np.where(
+        g.openings.axis[op.face_open] == 0,
+        0.5 * (u[op.face_minus] + u[op.face_plus]),
+        0.5 * (v[op.face_minus] + v[op.face_plus]),
+    )
+    q0n = np.bincount(op.face_open, weights=op.face_length * face_q, minlength=len(op))
+    q0n = q0n / np.where(op.width > 0, op.width, 1.0)
+    qn = q0n + (phi[op.j] - phi[op.i]) / op.dist
+    coast_grad = -coast_q0n  # the Neumann condition d phi / dn = -Q0 . n
+    return Correction(
+        grid=g,
+        ell=ell,
+        phi=phi,
+        opening_q0n=q0n,
+        opening_qn=qn,
+        coast_q0n=coast_q0n,
+        coast_qn=coast_q0n + coast_grad,
+        outer_q0n=_face_normal(u, v, g.outer),
+    )

@@ -76,12 +76,14 @@ __all__ = [
     "TilePart",
     "TiledReference",
     "assemble",
+    "assemble_files",
     "build_coarse_system",
     "build_tile_part",
     "build_tiled_system",
     "correction_matrix",
     "join_tiles",
     "label_tile",
+    "merge_parts",
     "read_window",
     "resolved_matrix",
     "tile_blocks",
@@ -461,7 +463,8 @@ def _reference_terms(
         return {
             "count": z, "fill_comp": zi, "fill_src": zi, "fill_e": np.zeros((0, 2)),
             "fill_n": np.zeros((0, 3)), "coast_comp": zi, "coast_src": zi, "coast_x": z,
-            "coast_y": z, "g": np.zeros((0, 3)),
+            "coast_y": z, "coast_xx": z, "coast_xy": z, "coast_yy": z, "g": np.zeros((0, 3)),
+            "cl": np.zeros((0, 2)), "gx": np.zeros((0, 3)), "gy": np.zeros((0, 3)),
         }  # fmt: skip
     lon_c, lat_c = sub.centres(ny_l, nx_l)
     ix, okx = ref.columns(lon_c)
@@ -491,17 +494,35 @@ def _reference_terms(
     length, nrm = co.length[oc], co.normal[oc]
     r_c, c_c = np.divmod(cell, nx_l)
     kc = kept[r_c, c_c]
-    lx, ly = length * nrm[:, 0], length * nrm[:, 1]
+    nx_, ny_ = nrm[:, 0], nrm[:, 1]
+    lx, ly = length * nx_, length * ny_
+    # second moments for the component gradient (sum of L n_a (Q0 . n) per axis a)
+    lxx, lxy, lyy = lx * nx_, lx * ny_, ly * ny_
     cc_, cs_, csum = _pair_sums(
-        comp_c[kc], iy[r_c[kc]] * nlon + ix[c_c[kc]], [lx[kc], ly[kc]], nsrc
+        comp_c[kc],
+        iy[r_c[kc]] * nlon + ix[c_c[kc]],
+        [lx[kc], ly[kc], lxx[kc], lxy[kc], lyy[kc]],
+        nsrc,
     )
     f = ~kc
     rf, cf = r_c[f], c_c[f]
-    gx = lx[f] * -sl[cf] + ly[f] * -sp_[rf] * cl[cf]
-    gy = lx[f] * cl[cf] + ly[f] * -sp_[rf] * sl[cf]
-    gz = ly[f] * cp[rf]
-    gvec = np.stack(
-        [np.bincount(comp_c[f], weights=w, minlength=g.n) for w in (gx, gy, gz)], axis=1
+    ex, ey = -sl[cf], cl[cf]  # east (x, y, 0)
+    nx3, ny3, nz3 = -sp_[rf] * cl[cf], -sp_[rf] * sl[cf], cp[rf]  # north
+
+    def per_comp(a: FloatArray, b: FloatArray) -> FloatArray:
+        """Per component: sum of ``a east + b north`` (3-vectors) over filled fragments."""
+        w = (a * ex + b * nx3, a * ey + b * ny3, b * nz3)
+        return np.stack([np.bincount(comp_c[f], weights=x, minlength=g.n) for x in w], axis=1)
+
+    gvec = per_comp(lx[f], ly[f])
+    gxv = per_comp(lxx[f], lxy[f])
+    gyv = per_comp(lxy[f], lyy[f])
+    clv = np.stack(
+        [
+            np.bincount(comp_c, weights=length * np.abs(nx_), minlength=g.n),
+            np.bincount(comp_c, weights=length * np.abs(ny_), minlength=g.n),
+        ],
+        axis=1,
     )
     return {
         "count": count,
@@ -513,7 +534,13 @@ def _reference_terms(
         "coast_src": cs_,
         "coast_x": csum[0],
         "coast_y": csum[1],
+        "coast_xx": csum[2],
+        "coast_xy": csum[3],
+        "coast_yy": csum[4],
         "g": gvec,
+        "cl": clv,
+        "gx": gxv,
+        "gy": gyv,
     }
 
 
@@ -522,8 +549,12 @@ class ReferenceTerms:
     """Per component (global numbering): the kept-cell ``count`` and the fill-vector
     3-vector ``g``; the (component, source cell) pairs of the kept cells' east sums
     ``fill_e`` (east-vector x, y) and north sums ``fill_n`` (x, y, z), and of the kept
-    coast fragments' ``coast_x``/``coast_y`` (``L n``). Source cells are flat indices
-    ``row * nlon + col`` of the reference grid."""
+    coast fragments' ``coast_x``/``coast_y`` (``L n``) and second moments
+    ``coast_xx``/``coast_xy``/``coast_yy`` (``L n_a n_b``). Per component also ``cl``
+    (``sum L |n_x|``, ``sum L |n_y|`` over all its coast fragments) and the filled
+    fragments' 3-vectors ``gx``, ``gy`` (``sum L n_a (n_x east + n_y north)``), for the
+    component gradient (:meth:`TiledReference.component_velocity`). Source cells are flat
+    indices ``row * nlon + col`` of the reference grid."""
 
     count: FloatArray
     g: FloatArray
@@ -535,6 +566,12 @@ class ReferenceTerms:
     coast_src: IntArray
     coast_x: FloatArray
     coast_y: FloatArray
+    coast_xx: FloatArray
+    coast_xy: FloatArray
+    coast_yy: FloatArray
+    cl: FloatArray
+    gx: FloatArray
+    gy: FloatArray
 
 
 def assemble(
@@ -555,6 +592,9 @@ def assemble(
     has_ref = bool(parts) and parts[0].ref is not None
     count = np.zeros(n)
     gvec = np.zeros((n, 3))
+    gxv = np.zeros((n, 3))
+    gyv = np.zeros((n, 3))
+    clv = np.zeros((n, 2))
     lists: dict[str, list[NDArray[Any]]] = {
         k: []
         for k in (
@@ -566,6 +606,9 @@ def assemble(
             "coast_src",
             "coast_x",
             "coast_y",
+            "coast_xx",
+            "coast_xy",
+            "coast_yy",
         )
     }
     for p in parts:
@@ -584,6 +627,10 @@ def assemble(
             count += np.bincount(gid, weights=r["count"], minlength=n)
             for d in range(3):
                 gvec[:, d] += np.bincount(gid, weights=r["g"][:, d], minlength=n)
+                gxv[:, d] += np.bincount(gid, weights=r["gx"][:, d], minlength=n)
+                gyv[:, d] += np.bincount(gid, weights=r["gy"][:, d], minlength=n)
+            for d in range(2):
+                clv[:, d] += np.bincount(gid, weights=r["cl"][:, d], minlength=n)
             for k in lists:
                 v = r[k]
                 lists[k].append(gid[v] if k in ("fill_comp", "coast_comp") else v)
@@ -609,8 +656,127 @@ def assemble(
     terms = None
     if has_ref:
         cat = {k: np.concatenate(v) for k, v in lists.items()}
-        terms = ReferenceTerms(count=count, g=gvec, **cat)
+        terms = ReferenceTerms(count=count, g=gvec, cl=clv, gx=gxv, gy=gyv, **cat)
     return system, terms
+
+
+PER_COMP: tuple[str, ...] = ("count", "g", "cl", "gx", "gy")
+"""Per-component reference terms of a part."""
+PAIR_FILL: tuple[str, ...] = ("fill_comp", "fill_src", "fill_e", "fill_n")
+PAIR_COAST: tuple[str, ...] = (
+    "coast_comp", "coast_src", "coast_x", "coast_y", "coast_xx", "coast_xy", "coast_yy",
+)  # fmt: skip
+
+
+def merge_parts(parts: Sequence[TilePart]) -> dict[str, NDArray[Any]]:
+    """Several tiles' parts as one part's flat arrays (local indices offset per part;
+    reference terms prefixed ``ref_``), for :func:`assemble_files`."""
+    out: dict[str, list[NDArray[Any]]] = {}
+    off = 0
+
+    def add(k: str, v: Any) -> None:
+        out.setdefault(k, []).append(np.asarray(v))
+
+    for p in parts:
+        add("cell", p.cell)
+        add("rank", p.rank)
+        add("own_cell", p.own_cell)
+        add("own_rank", p.own_rank)
+        add("area", p.area)
+        add("op_i", p.op_i + off)
+        add("op_j", p.op_j + off)
+        add("op_axis", p.op_axis)
+        add("op_width", p.op_width)
+        add("op_dist", p.op_dist)
+        assert p.ref is not None
+        for k in PER_COMP + PAIR_FILL + PAIR_COAST:
+            v = p.ref[k]
+            add("ref_" + k, v + off if k in ("fill_comp", "coast_comp") else v)
+        off += p.cell.size
+    return {k: np.concatenate(v) for k, v in out.items()}
+
+
+def assemble_files(
+    files: Sequence[Any], shape: tuple[int, int], factor: int
+) -> tuple[CoarseSystem, ReferenceTerms]:
+    """:func:`assemble` of parts stored as :func:`merge_parts` arrays (``.npz`` files,
+    each with a ``.json`` of its array sizes ``{"sizes": {...}}``), read one at a time
+    into preallocated arrays: no list of all parts is held. Same arithmetic as
+    :func:`assemble` with the parts in the files' order."""
+    import json
+    from pathlib import Path
+
+    paths = [Path(f) for f in files]
+    sizes = [json.loads(f.with_suffix(".json").read_text())["sizes"] for f in paths]
+    nyc, nxc = shape[0] // factor, shape[1] // factor
+    counts = np.zeros(nyc * nxc, dtype=np.int64)
+    for f in paths:
+        with np.load(f) as z:
+            np.add.at(counts, z["own_cell"], 1)
+    offset = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    n = int(counts.sum())
+    nop = sum(s["op_i"] for s in sizes)
+    nfill = sum(s["ref_fill_comp"] for s in sizes)
+    ncoast = sum(s["ref_coast_comp"] for s in sizes)
+    comp_cell = np.zeros(n, dtype=np.int64)
+    area = np.zeros(n)
+    ops: dict[str, NDArray[Any]] = {
+        "op_i": np.zeros(nop, np.int64), "op_j": np.zeros(nop, np.int64),
+        "op_axis": np.zeros(nop, np.int64), "op_width": np.zeros(nop), "op_dist": np.zeros(nop),
+    }  # fmt: skip
+    per: dict[str, NDArray[Any]] = {
+        "count": np.zeros(n), "g": np.zeros((n, 3)), "cl": np.zeros((n, 2)),
+        "gx": np.zeros((n, 3)), "gy": np.zeros((n, 3)),
+    }  # fmt: skip
+    pairs: dict[str, NDArray[Any]] = {}
+    for k, total in [(k, nfill) for k in PAIR_FILL] + [(k, ncoast) for k in PAIR_COAST]:
+        width = {"fill_e": 2, "fill_n": 3}.get(k)
+        dtype = np.int64 if k.endswith(("comp", "src")) else np.float64
+        pairs[k] = np.zeros((total, width) if width else (total,), dtype=dtype)
+    po = fo = co = 0
+    for f in paths:
+        with np.load(f) as z:
+            gid = offset[z["cell"]] + z["rank"]
+            own_id = offset[z["own_cell"]] + z["own_rank"]
+            comp_cell[own_id] = z["own_cell"]
+            area[own_id] = z["area"]
+            m = z["op_i"].size
+            ops["op_i"][po : po + m] = gid[z["op_i"]]
+            ops["op_j"][po : po + m] = gid[z["op_j"]]
+            for k in ("op_axis", "op_width", "op_dist"):
+                ops[k][po : po + m] = z[k]
+            po += m
+            for k in PER_COMP:
+                v = z["ref_" + k]
+                if v.ndim == 1:
+                    per[k] += np.bincount(gid, weights=v, minlength=n)
+                else:
+                    for c in range(v.shape[1]):
+                        per[k][:, c] += np.bincount(gid, weights=v[:, c], minlength=n)
+            m2 = z["ref_fill_comp"].size
+            for k in PAIR_FILL:
+                v = z["ref_" + k]
+                pairs[k][fo : fo + m2] = gid[v] if k == "fill_comp" else v
+            fo += m2
+            m3 = z["ref_coast_comp"].size
+            for k in PAIR_COAST:
+                v = z["ref_" + k]
+                pairs[k][co : co + m3] = gid[v] if k == "coast_comp" else v
+            co += m3
+    order = np.lexsort((ops["op_axis"], ops["op_j"], ops["op_i"]))
+    for k in ops:
+        ops[k] = ops[k][order]
+    system = CoarseSystem(
+        n=n,
+        comp_cell=comp_cell,
+        area=area,
+        op_i=ops["op_i"],
+        op_j=ops["op_j"],
+        op_axis=ops["op_axis"],
+        op_width=ops["op_width"],
+        op_dist=ops["op_dist"],
+    )
+    return system, ReferenceTerms(**per, **pairs)
 
 
 def _blocks(
@@ -760,3 +926,44 @@ class TiledReference:
         filled = (np.nan_to_num(cval) * t.g).sum(axis=1)
         out: FloatArray = np.where(self.resolved, s + filled, 0.0)
         return out
+
+    def coast_moments(self, u_src: Any, v_src: Any, cval: FloatArray) -> FloatArray:
+        """``sum_f L_f n_{f,a} (Q0_f . n_f)`` per component and axis ``a`` (``(n, 2)``):
+        the coast part of :meth:`~eranshahr.ocean.correction.Correction.component_gradient`
+        (whose coast gradient is ``-Q0 . n``)."""
+        t = self.terms
+        n = self.system.n
+        u = np.asarray(u_src, dtype=np.float64)[t.coast_src]
+        v = np.asarray(v_src, dtype=np.float64)[t.coast_src]
+        c = np.nan_to_num(cval)
+        out = np.zeros((n, 2))
+        out[:, 0] = np.bincount(
+            t.coast_comp, weights=t.coast_xx * u + t.coast_xy * v, minlength=n
+        ) + (c * t.gx).sum(axis=1)
+        out[:, 1] = np.bincount(
+            t.coast_comp, weights=t.coast_xy * u + t.coast_yy * v, minlength=n
+        ) + (c * t.gy).sum(axis=1)
+        return out
+
+    def component_gradient(
+        self, phi: FloatArray, moments: FloatArray
+    ) -> tuple[FloatArray, FloatArray]:
+        """The component gradient estimate (east, north; m/s) of
+        :meth:`~eranshahr.ocean.correction.Correction.component_gradient` from ``phi`` on
+        every component (``(n,)``; 0 on unresolved ones) and :meth:`coast_moments`."""
+        s, t = self.system, self.terms
+        n = s.n
+        grad = (phi[s.op_j] - phi[s.op_i]) / s.op_dist
+        out = []
+        for axis in (0, 1):
+            sel = s.op_axis == axis
+            w = s.op_width[sel]
+            num = np.zeros(n)
+            den = np.zeros(n)
+            for side in (s.op_i[sel], s.op_j[sel]):
+                num += np.bincount(side, weights=w * grad[sel], minlength=n)
+                den += np.bincount(side, weights=w, minlength=n)
+            num -= moments[:, axis]
+            den += t.cl[:, axis]
+            out.append(np.where(den > 0, num / np.where(den > 0, den, 1.0), 0.0))
+        return out[0], out[1]
