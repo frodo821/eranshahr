@@ -23,6 +23,7 @@ __all__ = [
     "GARRISON",
     "GRANARY",
     "HARVEST",
+    "KNOWN_CROPS",
     "LABOUR_SHARES",
     "LIVELIHOODS",
     "MILITARY_GRAIN",
@@ -125,6 +126,11 @@ VITAL: Final = "vital"
 """The demography's births and deaths of its last step per node (persons in the step): a
 mapping with ``"births"`` and ``"deaths"`` (all causes), ``(N,)`` each. Written only with
 ``DemographyParams.vital_state`` (a record for the population groups, P7-5)."""
+KNOWN_CROPS: Final = "known_crops"
+"""The crop knowledge per node and key (P7-4: a
+:class:`~eranshahr.systems.agriculture.KnownCrops`, written by
+:class:`~eranshahr.systems.agriculture.CropKnowledge`; read by production with
+``ProductionParams.crop_knowledge``)."""
 POLITIES: Final = "polities"
 """Default name of the polity partition feature layer."""
 

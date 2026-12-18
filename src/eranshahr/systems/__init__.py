@@ -14,11 +14,13 @@ plugin name               class                                                 
 ``borders``               :class:`~.borders.BorderSystem` (border state, P6)    1
 ``border_model``          :class:`~.border_model.BorderModel` (P6d)             1
 ``groups``                :class:`~.groups.GroupsSystem` (P7-5, observation)    1
+``crop_knowledge``        :class:`~.agriculture.CropKnowledge` (P7-4)           1
 ========================  ====================================================  =========
 
 The equations and defaults are in each module's docstring and ``docs/p4-engine.md``.
 """
 
+from eranshahr.systems.agriculture import CropKnowledge, CropKnowledgeParams
 from eranshahr.systems.border_model import ONSET_TERMS, BorderModel, BorderModelParams
 from eranshahr.systems.borders import BorderParams, BorderSystem, HistoricalBorders
 from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
@@ -41,6 +43,8 @@ __all__ = [
     "BorderModelParams",
     "BorderParams",
     "BorderSystem",
+    "CropKnowledge",
+    "CropKnowledgeParams",
     "DemographyParams",
     "DemographySystem",
     "Diffusion",

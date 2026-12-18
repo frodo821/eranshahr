@@ -719,6 +719,93 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
 - Turchin, P., Currie, T. E., Turner, E. A. L., & Gavrilets, S. (2013). War, space, and the evolution of Old World complex
   societies. *PNAS*, 110, 16384–16389. https://doi.org/10.1073/pnas.1308825110 — §9.3。
 
+### P7-4 栽培化・家畜化の中心と年代（2026-12-18 に Crossref で照合して足したもの）
+
+値をどこで読んだか（要旨・本文・図）は `src/eranshahr/data/domestication.py` の各行と `docs/p7-agri.md` §1。既存の項目
+（Larson et al. 2014、Fuller 2011、Spooner et al. 2005、Wheeler 1995、Zeder 2011、Cubry et al. 2018、Pinhasi et al. 2005）は
+上の節のまま。
+
+- Fuller, D. Q., Denham, T., Arroyo-Kalin, M., Lucas, L., Stevens, C. J., Qin, L., Allaby, R. G., & Purugganan, M. D.
+  (2014). Convergent evolution and parallelism in plant domestication revealed by an expanding archaeological record.
+  *PNAS*, 111, 6147–6152. https://doi.org/10.1073/pnas.1308937110 — Fig. 2 と本文（脱粒しない型の割合の時間）。
+- Tanno, K., & Willcox, G. (2006). How fast was wild wheat domesticated? *Science*, 311, 1886.
+  https://doi.org/10.1126/science.1124635
+- Fuller, D. Q. (2007). Contrasting patterns in crop domestication and domestication rates. *Annals of Botany*, 100,
+  903–924. https://doi.org/10.1093/aob/mcm048
+- Fuller, D. Q., Qin, L., Zheng, Y., Zhao, Z., Chen, X., Hosoya, L. A., & Sun, G.-P. (2009). The domestication process
+  and domestication rate in rice: spikelet bases from the Lower Yangtze. *Science*, 323, 1607–1610.
+  https://doi.org/10.1126/science.1166605
+- Zeder, M. A. (2008). Domestication and early agriculture in the Mediterranean Basin: origins, diffusion, and impact.
+  *PNAS*, 105, 11597–11604. https://doi.org/10.1073/pnas.0801317105
+- Zeder, M. A., & Hesse, B. (2000). The initial domestication of goats (*Capra hircus*) in the Zagros Mountains 10,000
+  years ago. *Science*, 287, 2254–2257. https://doi.org/10.1126/science.287.5461.2254
+- Lu, H., Zhang, J., Liu, K., et al. (2009). Earliest domestication of common millet (*Panicum miliaceum*) in East Asia
+  extended to 10,000 years ago. *PNAS*, 106, 7367–7372. https://doi.org/10.1073/pnas.0900158106
+- Yang, X., Wan, Z., Perry, L., et al. (2012). Early millet use in northern China. *PNAS*, 109, 3726–3730.
+  https://doi.org/10.1073/pnas.1115430109
+- Winchell, F., Stevens, C. J., Murphy, C., Champion, L., & Fuller, D. Q. (2017). Evidence for sorghum domestication in
+  fourth millennium BC eastern Sudan. *Current Anthropology*, 58, 673–683. https://doi.org/10.1086/693898 — pp. 674–675。
+- Manning, K., Pelling, R., Higham, T., Schwenniger, J.-L., & Fuller, D. Q. (2011). 4500-year old domesticated pearl
+  millet (*Pennisetum glaucum*) from the Tilemsi Valley, Mali. *Journal of Archaeological Science*, 38, 312–322.
+  https://doi.org/10.1016/j.jas.2010.09.007 — 題だけ（本文・要旨は読めず、要確認）。
+- Denham, T. P., Haberle, S. G., Lentfer, C., et al. (2003). Origins of agriculture at Kuk Swamp in the highlands of New
+  Guinea. *Science*, 301, 189–193. https://doi.org/10.1126/science.1085255
+- Lombardo, U., Iriarte, J., Hilbert, L., et al. (2020). Early Holocene crop cultivation and landscape modification in
+  Amazonia. *Nature*, 581, 190–193. https://doi.org/10.1038/s41586-020-2162-7
+- Piperno, D. R. (2011). The origins of plant cultivation and domestication in the New World tropics. *Current
+  Anthropology*, 52, S453–S470. https://doi.org/10.1086/659998（既存の Piperno 2011 と同じ。DOI を足した）
+- Scarcelli, N., Cubry, P., Akakpo, R., et al. (2019). Yam genomics supports West Africa as a major cradle of crop
+  domestication. *Science Advances*, 5, eaaw1947. https://doi.org/10.1126/sciadv.aaw1947
+- Piperno, D. R., Ranere, A. J., Holst, I., Iriarte, J., & Dickau, R. (2009). Starch grain and phytolith evidence for
+  early ninth millennium B.P. maize from the Central Balsas River Valley, Mexico. *PNAS*, 106, 5019–5024.
+  https://doi.org/10.1073/pnas.0812525106
+- Piperno, D. R., & Flannery, K. V. (2001). The earliest archaeological maize (*Zea mays* L.) from highland Mexico.
+  *PNAS*, 98, 2101–2103. https://doi.org/10.1073/pnas.98.4.2101
+- Kennett, D. J., Prufer, K. M., Culleton, B. J., et al. (2020). Early isotopic evidence for maize as a staple grain in
+  the Americas. *Science Advances*, 6, eaba3245. https://doi.org/10.1126/sciadv.aba3245 — ベリーズのマヤ低地（バルサスではない）。
+- Tengberg, M. (2012). Beginnings and early history of date palm garden cultivation in the Middle East. *Journal of Arid
+  Environments*, 86, 139–147. https://doi.org/10.1016/j.jaridenv.2011.11.022 — 本文は読めず（要確認）。
+- Librado, P., Khan, N., Fages, A., et al. (2021). The origins and spread of domestic horses from the Western Eurasian
+  steppes. *Nature*, 598, 634–640. https://doi.org/10.1038/s41586-021-04018-9
+- Outram, A. K., Stear, N. A., Bendrey, R., et al. (2009). The earliest horse harnessing and milking. *Science*, 323,
+  1332–1335. https://doi.org/10.1126/science.1168594
+- Gaunitz, C., Fages, A., Hanghøj, K., et al. (2018). Ancient genomes revisit the ancestry of domestic and Przewalski's
+  horses. *Science*, 360, 111–114. https://doi.org/10.1126/science.aao3297
+- Steele, G. L., Lea, D., & Flood, C. H. (2014). Fast splittable pseudorandom number generators. In *Proceedings of the
+  2014 ACM International Conference on Object Oriented Programming Systems Languages & Applications* (OOPSLA), 453–472.
+  https://doi.org/10.1145/2660193.2660195 — splitmix64（`systems/agriculture.py` の `node_uniforms`）。
+- **仕組みの文献の裏付け（`docs/p7-agri.md` §8）**：
+  Fort, J. (2012). Synthesis between demic and cultural diffusion in the Neolithic transition in Europe. *PNAS*, 109,
+  18669–18673. https://doi.org/10.1073/pnas.1200662109 — 要旨、Fig. 1（C = 1.0–10.9）、Methods 式 7–8。
+  Fort, J. (2015). Demic and cultural diffusion propagated the Neolithic transition across different regions of Europe.
+  *Journal of the Royal Society Interface*, 12, 20150166. https://doi.org/10.1098/rsif.2015.0166 — 要旨、式 2.3。
+  Ammerman, A. J., & Cavalli-Sforza, L. L. (1971). Measuring the rate of spread of early farming in Europe. *Man*, 6, 674.
+  https://doi.org/10.2307/2799190 ；(1984). *The Neolithic Transition and the Genetics of Populations in Europe*. Princeton
+  University Press. https://doi.org/10.1515/9781400853113 （どちらも DOI だけ）。
+  Skoglund, P., et al. (2012). *Science*, 336, 466–469. https://doi.org/10.1126/science.1216304 ；Haak, W., et al. (2015).
+  *Nature*, 522, 207–211. https://doi.org/10.1038/nature14317 ；Mathieson, I., et al. (2015). *Nature*, 528, 499–503.
+  https://doi.org/10.1038/nature16152 ；Lazaridis, I., et al. (2016). *Nature*, 536, 419–424.
+  https://doi.org/10.1038/nature19310 ；Olalde, I., et al. (2018). *Nature*, 555, 190–196. https://doi.org/10.1038/nature25738 。
+  Dickau, R., Ranere, A. J., & Cooke, R. G. (2007). Starch grain evidence for the preceramic dispersals of maize and root
+  crops into tropical dry and humid forests of Panama. *PNAS*, 104, 3651–3656. https://doi.org/10.1073/pnas.0611605104
+  Bass, F. M. (1969). A new product growth for model consumer durables. *Management Science*, 15, 215–227.
+  https://doi.org/10.1287/mnsc.15.5.215 ；Granovetter, M. (1978). Threshold models of collective behavior. *American Journal
+  of Sociology*, 83, 1420–1443. https://doi.org/10.1086/226707 ；Henrich, J. (2001). Cultural transmission and the diffusion
+  of innovations. *American Anthropologist*, 103, 992–1013. https://doi.org/10.1525/aa.2001.103.4.992 ；Cavalli-Sforza, L. L.,
+  & Feldman, M. W. (1981). *Cultural Transmission and Evolution*. Princeton University Press.
+  https://doi.org/10.1515/9780691209357 （この 4 つは DOI だけ）。Anthony, D. W. (2007). *The Horse, the Wheel, and Language*.
+  Princeton University Press. https://doi.org/10.1515/9781400831104 （Crossref の年は 2008、DOI だけ）。
+- **要確認の年代の裏付け（同 §8）**：Fuller, D. Q., et al. (2021). Transition from wild to domesticated pearl millet
+  (*Pennisetum glaucum*) revealed in ceramic temper at three Middle Holocene sites in northern Mali. *African Archaeological
+  Review*, 38, 211–230. https://doi.org/10.1007/s10437-021-09428-8 ；Yacobaccio, H. D. (2021). The domestication of South
+  American camelids: a review. *Animal Frontiers*, 11, 43–51. https://doi.org/10.1093/af/vfaa065 ；Mengoni Goñalons, G. L.
+  (2008). Camelids in ancient Andean societies. *Quaternary International*, 185, 59–68.
+  https://doi.org/10.1016/j.quaint.2007.05.022 （DOI だけ）；Isendahl, C. (2011). The domestication and early spread of manioc
+  (*Manihot esculenta* Crantz). *Latin American Antiquity*, 22, 452–468. https://doi.org/10.7183/1045-6635.22.4.452 。
+- 照合したが値を読めなかったもの：Fuller, Asouti & Purugganan (2012). *Vegetation History and Archaeobotany*, 21, 131–145.
+  https://doi.org/10.1007/s00334-011-0329-8（要確認）。Champion, L., & Fuller, D. Q. (2018). In *Plants and People in the
+  African Past* (pp. 529–547). https://doi.org/10.1007/978-3-319-89839-1_23（既存、本文は要確認）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

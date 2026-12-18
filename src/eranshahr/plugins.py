@@ -102,6 +102,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
     SYSTEMS: {
         "border_model": "eranshahr.systems.border_model:BorderModel",
         "borders": "eranshahr.systems.borders:BorderSystem",
+        "crop_knowledge": "eranshahr.systems.agriculture:CropKnowledge",
         "demography": "eranshahr.systems.demography:DemographySystem",
         "diffusion": "eranshahr.systems.movement:Diffusion",
         "groups": "eranshahr.systems.groups:GroupsSystem",

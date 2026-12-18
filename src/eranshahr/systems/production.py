@@ -232,6 +232,7 @@ from eranshahr.systems.common import (
     FOOD_RATIO,
     GRANARY,
     HARVEST,
+    KNOWN_CROPS,
     LABOUR_SHARES,
     LIVELIHOODS,
     POLITIES,
@@ -490,6 +491,12 @@ class ProductionParams:
     capacity. Every node is computed in the first run and whenever the land potential is
     recomputed. An approximation (not bit-identical at the active nodes either: the
     transition's stiff nodes share one substep count); refused with cities."""
+    crop_knowledge: bool = False
+    """P7-4 (``docs/p7-agri.md``; off by default, then nothing changes): the global
+    livelihoods read the crop knowledge (state ``known_crops``, written by
+    :class:`~eranshahr.systems.agriculture.CropKnowledge`) in place of the layers
+    ``crop_availability[<key>]`` of its keys; the knowledge is an input of the land
+    potential (a change recomputes it)."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
@@ -1255,7 +1262,9 @@ class ProductionSystem(System):
         self.params = params or ProductionParams()
         self.name = name
         self.lagged = (POPULATION,)
-        self.optional = (POLITY_STATE,)
+        self.optional = (
+            (POLITY_STATE, KNOWN_CROPS) if self.params.crop_knowledge else (POLITY_STATE,)
+        )
         self.outputs = (
             CARRYING_CAPACITY,
             FOOD,
@@ -1515,6 +1524,13 @@ class ProductionSystem(System):
             if name not in (TEMPERATURE.name, PRECIPITATION.name):
                 digest.update(np.ascontiguousarray(samples[name].values, dtype=np.float64))
         digest.update(np.ascontiguousarray(tech))
+        known = None
+        if p.crop_knowledge:
+            if KNOWN_CROPS not in ctx.state:
+                raise ValueError("crop_knowledge needs the crop knowledge system (known_crops)")
+            known = ctx.state[KNOWN_CROPS]
+            digest.update(repr(known.keys).encode())
+            digest.update(np.ascontiguousarray(known.known))
         key = digest.hexdigest()
         prc = np.asarray(samples[PRECIPITATION.name].values, dtype=np.float64)
         tmp = np.asarray(samples[TEMPERATURE.name].values, dtype=np.float64)
@@ -1528,7 +1544,7 @@ class ProductionSystem(System):
             or (memo.graph is not None and memo.graph is not ctx.graph)
             or self.land_drift(memo.precipitation, memo.temperature, prc, tmp) > p.land_change
         ):
-            lam, ref, harvest, uses_graph = self._potentials(ctx, samples, tech)
+            lam, ref, harvest, uses_graph = self._potentials(ctx, samples, tech, known)
             memo = _LandMemo(
                 key,
                 Pin(ctx.world),
@@ -1567,7 +1583,11 @@ class ProductionSystem(System):
         )
 
     def _potentials(
-        self, ctx: SystemContext, samples: Mapping[str, Sample], tech: NDArray[np.float64]
+        self,
+        ctx: SystemContext,
+        samples: Mapping[str, Sample],
+        tech: NDArray[np.float64],
+        known: Any = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, bool]:
         """:meth:`land` computed from the samples: ``Λ``, ``H°`` (``(K, N)``, table order),
         the harvest drivers (without samples) and whether the routing graph was used
@@ -1576,6 +1596,8 @@ class ProductionSystem(System):
         p = self.params
         n = ctx.mesh.n_nodes
         env = LandContext(self, ctx, samples, tech)
+        if known is not None:  # P7-4: the crop knowledge replaces the availability layers
+            env.extra["known"] = known
         table = self.table
         days = self.labour_days
         work = param(p.work_days)
