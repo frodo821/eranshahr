@@ -849,6 +849,61 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
   https://doi.org/10.1525/9780520914933 ；Boserup, E. (2014 再刊). *The Conditions of Agricultural Growth*. Routledge.
   https://doi.org/10.4324/9781315070360 （休閑の段 pp. 15–16 は Kumar 1973 の引用で読んだ）。
 
+### P7 の環境収容力（2026-12-19 に Crossref で照合して足したもの）
+
+値と読んだ所は `docs/p7-cap.md` §4・§5。「二次」は引いた文献を名指しで読んだもの。既存の項目（Boserup 1965、Halstead 2014、
+Bogaard 2004、Clark & Haswell 1970、Ruthenberg 1980、FAO SB24、Kennett・Piperno など）は上の節のまま。
+
+- Piperno, D. R., & Flannery, K. V. (2001). The earliest archaeological maize (*Zea mays* L.) from highland Mexico. *PNAS*, 98,
+  2101–2103. https://doi.org/10.1073/pnas.98.4.2101 — Fig. 2 の説明・本文。
+- Benz, B. F. (2001). Archaeological evidence of teosinte domestication from Guilá Naquitz, Oaxaca. *PNAS*, 98, 2104–2106.
+  https://doi.org/10.1073/pnas.98.4.2104 — Fig. 2・Discussion。
+- Kennett, D. J., et al. (2017). High-precision chronology for Central American maize diversification from El Gigante rockshelter,
+  Honduras. *PNAS*, 114, 9026–9031. https://doi.org/10.1073/pnas.1705052114 — 本文。
+- Kennett, D. J., et al. (2020). Early isotopic evidence for maize as a staple grain in the Americas. *Science Advances*, 6,
+  eaba3245. https://doi.org/10.1126/sciadv.aba3245 — 要旨・Results。
+- Turchin, P., et al. (2021). An integrative approach to estimating productivity in past societies using Seshat: Global History
+  Databank. *The Holocene*, 31, 1055–1065. https://doi.org/10.1177/0959683621994644 — OSF の前刷の Fig. 1・2 と本文（Kirkby 1973
+  の穂軸長と収量のフィット）。Kirkby, A. V. T. (1973). *The Use of Land and Water Resources in the Past and Present Valley of
+  Oaxaca*. https://doi.org/10.3998/mpub.11396189 （DOI だけ、本文は読めず：Turchin の二次）
+- Araus, J. L., et al. (2014). Agronomic conditions and crop evolution in ancient Near East agriculture. *Nature Communications*,
+  5, 3953. https://doi.org/10.1038/ncomms4953 — Results・Discussion。
+- Preece, C., et al. (2017). How did the domestication of Fertile Crescent grain crops increase their yields? *Functional
+  Ecology*, 31, 387–397. https://doi.org/10.1111/1365-2435.12760 — 本文（PMC）。
+- Styring, A. K., et al. (2017). Isotope evidence for agricultural extensification reveals how the world's first cities were fed.
+  *Nature Plants*, 3, 17076. https://doi.org/10.1038/nplants.2017.76 — 本文。
+- Zheng, Y., et al. (2009). Events of reclaiming marshes for rice fields between 7000BP and 4500BP. *Nature Precedings*.
+  https://doi.org/10.1038/npre.2009.2853.1 — 本文（単位は要確認）。Qin, L., & Fuller, D. Q. (2019). Why rice farmers don't sail.
+  In *Prehistoric Maritime Cultures and Seafaring in East Asia*. Springer. https://doi.org/10.1007/978-981-32-9256-7_9 —
+  pp. 173–177、Table 9.2。
+- Halstead, P. (2018). Forage and fodder, cattle and draught… *Quaternary International*, 496, 42–50（題は要確認）.
+  https://doi.org/10.1016/j.quaint.2017.04.010 — §2・§3・§5（受理稿）。
+- Shukurov, A., et al. (2015). A physical model of the Neolithic spread… *Human Biology*, 87, 235（題は要確認）.
+  https://doi.org/10.13110/humanbiology.87.3.0235 — arXiv 1505.05121 の §8.1（労働の値は二次）。
+- Bogaard, A. (2004b). The nature of early farming in Central and South-east Europe. *Documenta Praehistorica*, 31, 49–58.
+  https://doi.org/10.4312/dp.31.4 — p. 50。Bogaard 2002 学位論文（Sheffield、DOI 無し）pp. 25–26・Table 1.3。
+- Pingali, P., Bigot, Y., & Binswanger, H. P. (1987). *Agricultural Mechanization and the Evolution of Farming Systems in
+  Sub-Saharan Africa*. Johns Hopkins / World Bank（DOI 無し）— Table 2-1 p. 27、Table 2-2 p. 30、Table 7-4 p. 107。
+- Hoki, M. (1977). 東南アジア研究 15, 457–471. https://doi.org/10.20495/tak.15.3_457 — Table 2・3。
+- Fonteyne, S., et al. (2023). *Frontiers in Agronomy*, 5, 1115490. https://doi.org/10.3389/fagro.2023.1115490 — Table 1（表の
+  出典は二次）。Nakano, K. (2012). *South Pacific Studies*, 32(2), 71–103（DOI 無し）— Table 2 p. 94。Powell 1986・Phillip &
+  Ogunbile 1993（ILCA の論集、DOI 無し）。
+- Fischer, G., van Velthuizen, H., Shah, M., & Nachtergaele, F. (2002). *Global Agro-ecological Assessment for Agriculture in the
+  21st Century*. IIASA RR-02-02（DOI 無し）— Table 5.1 p. 66、5.2、5.13、5.15、Summary p. 108。
+- Zabel, F., Putzenlechner, B., & Mauser, W. (2014). Global agricultural land resources… *PLoS ONE*, 9, e107522.
+  https://doi.org/10.1371/journal.pone.0107522 — Results・Table 3–6。
+- Ramankutty, N., Foley, J. A., Norman, J., & McSweeney, K. (2002). The global distribution of cultivable lands. *Global Ecology
+  and Biogeography*, 11, 377–392. https://doi.org/10.1046/j.1466-822x.2002.00294.x — 要旨。Galor, O., & Özak, Ö. (2015). SSRN.
+  https://doi.org/10.2139/ssrn.2625180 — §4.2（二次）。Eitelberg, D. A., et al. (2015). *Global Change Biology*, 21, 1236.
+  https://doi.org/10.1111/gcb.12733 — 要旨。
+- Rappaport, R. A. (1968/1984). *Pigs for the Ancestors*. Yale UP（DOI 無し）— p. 33、Table 10、付録 10。Sahlins, M. (1972).
+  *Stone Age Economics*, ch. 2. https://doi.org/10.4324/9781003058762-2 — 表 2.1・2.2（Carneiro、Conklin、Allan、Freeman、
+  Brookfield & Brown の二次）。Geertz, C. (1963). *Agricultural Involution*. https://doi.org/10.1525/9780520341821 — pp. 12–13、
+  26、33。
+- Zimmermann, A., Wendt, K. P., Frank, T., & Hilpert, J. (2009). Landscape archaeology in Central Europe. *Proceedings of the
+  Prehistoric Society*, 75, 1–53. https://doi.org/10.1017/S0079497X00000281 — p. 13、p. 42 注 4。Zimmermann, Hilpert & Wendt
+  (2009). *Human Biology*, 81, 357. https://doi.org/10.3378/027.081.0313 — 要旨。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
