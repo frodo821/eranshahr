@@ -904,6 +904,64 @@ Bogaard 2004、Clark & Haswell 1970、Ruthenberg 1980、FAO SB24、Kennett・Pip
   Prehistoric Society*, 75, 1–53. https://doi.org/10.1017/S0079497X00000281 — p. 13、p. 42 注 4。Zimmermann, Hilpert & Wendt
   (2009). *Human Biology*, 81, 357. https://doi.org/10.3378/027.081.0313 — 要旨。
 
+#### 維持・放棄・遷移と飢饉の頻度（p7-cap §4.6・§5、2026-12-19 に Crossref で照合）
+
+- Roder, W., Phengchanh, S., Keoboualapha, B., & Maniphone, S. (1995). Chromolaena odorata in slash-and-burn rice systems of
+  Northern Laos. *Agroforestry Systems*, 31, 79–92. https://doi.org/10.1007/bf00712056 — 序論・Table 2（本文）。
+- Roder, W., Phengchanh, S., & Keobulapha, B. (1997). Weeds in slash-and-burn rice fields in northern Laos. *Weed Research*, 37,
+  111–119. https://doi.org/10.1046/j.1365-3180.1996.d01-6.x — 要旨（除草 140–190 人日/ha）。
+- Roder, W. (1997). Slash-and-burn rice systems in transition: challenges for agricultural
+  development in the hills of northern Laos. *Mountain Research and Development*, 17(1). https://doi.org/10.2307/3673908 — 要旨。
+- Seidenberg, C., Mertz, O., & Kias, M. B. (2003). Fallow, labour and livelihood in shifting cultivation: implications for
+  deforestation in northern Lao PDR. *Geografisk Tidsskrift*, 103, 71–80. https://doi.org/10.1080/00167223.2003.10649493 — 要旨（食い違い）。
+- Saito, K., Linquist, B., Johnson, D. E., et al. (2008). Planted legume fallows reduce weeds and increase soil N and P
+  contents but not upland rice yields. *Agroforestry Systems*, 74, 63–72. https://doi.org/10.1007/s10457-008-9149-y — Table 3・4（本文）。
+- Rozendaal, D. M. A., et al. (2019). Biodiversity recovery of Neotropical secondary forests. *Science Advances*, 5, eaau3114.
+  https://doi.org/10.1126/sciadv.aau3114 — 要旨。
+- Fridley, J. D., & Wright, J. P. (2018). Temperature accelerates the rate fields become forests. *PNAS*, 115, 4702–4706.
+  https://doi.org/10.1073/pnas.1716665115 — 本文（序論は二次）。
+- Debussche, M., Lepart, J., & Dervieux, A. (1999). Mediterranean landscape changes: evidence from old postcards. *Global Ecology and
+  Biogeography*, 8, 3–15.
+  https://doi.org/10.1046/j.1365-2699.1999.00316.x — 要旨。
+- Bonet, A., & Pausas, J. G. (2004). Species richness and cover along a 60-year chronosequence in old-fields of southeastern
+  Spain. *Plant Ecology*, 174, 257–270. https://doi.org/10.1023/b:vege.0000049106.96330.9c — 本文。
+- Donfack, P., Floret, C., & Pontanier, R. (1995). Secondary succession in abandoned fields of dry tropical northern Cameroon.
+  *Journal of Vegetation Science*, 6, 499–508. https://doi.org/10.2307/3236348 — 要旨。
+- Cramer, V. A., Hobbs, R. J., & Standish, R. J. (2008). What's new about old fields? Land abandonment and ecosystem
+  assembly. *Trends in Ecology & Evolution*, 23, 104–112.
+  https://doi.org/10.1016/j.tree.2007.10.005 — 要旨。
+- Puleston, C. O., & Tuljapurkar, S. (2008). Population and prehistory II: Space-limited human populations in constant
+  environments. *Theoretical Population Biology*, 74, 147–160. https://doi.org/10.1016/j.tpb.2008.05.007 — 本文。Lemmen, C., Gronenborn, D., & Wirtz, K. W. (2011). A simulation of the Neolithic
+  transition in Western Eurasia. *Journal of Archaeological Science*, 38, 3459–3470. https://doi.org/10.1016/j.jas.2011.08.008 — §2.1–2.2。Dvořák, K. A. (1992). Resource management
+  by West African farmers and the economics of shifting cultivation. *American Journal of Agricultural Economics*, 74, 809–815.
+  https://doi.org/10.2307/1242600 — 冒頭だけ。
+- WOCAT 1411（シリアの石積みの段々畑、DOI 無し）— 本文、1 例。Conklin, H. C. (1957). Shifting cultivation. *Unasylva*, 11(4)
+  （DOI 無し）— 本文。
+- Sacks, W. J., Deryng, D., Foley, J. A., & Ramankutty, N. (2010). Crop planting dates: an analysis of global patterns.
+  *Global Ecology and Biogeography*, 19, 607–620. https://doi.org/10.1111/j.1466-8238.2010.00551.x — 要旨（作物暦、季節の労働）。
+- Portmann, F. T., Siebert, S., & Döll, P. (2010). MIRCA2000—Global monthly irrigated and rainfed crop areas around the year 2000.
+  *Global Biogeochemical Cycles*, 24. https://doi.org/10.1029/2008GB003435 — 要旨。
+- Mallory, W. H. (1926). *China: Land of Famine*. American Geographical Society（DOI 無し）— p. 1。
+- Alfani, G., & Ó Gráda, C. (Eds.) (2017). *Famine in European History*. Cambridge UP. https://doi.org/10.1017/9781316841235 —
+  第 1 章・Table 1.1、p. 8。
+- Ó Gráda, C. (2007). Making famine history. *Journal of Economic Literature*, 45, 5–38. https://doi.org/10.1257/jel.45.1.5 —
+  Table 1（本文）。Campbell, B. M. S., & Ó Gráda, C. (2011). Harvest shortfalls, grain prices, and famines in preindustrial England.
+  *Journal of Economic History*, 71, 859–886.
+  https://doi.org/10.1017/S0022050711002178 — 要旨。
+- Chen, Su, Chen, Yang, et al. (2024). The spatio-temporal evolution of the Chongzhen drought (1627–1644) in China…
+  *Climate of the Past*, 20, 2287–2307. https://doi.org/10.5194/cp-20-2287-2024 — §2.3、要旨。Yan, Tian, Wan, He, et al. (2021).
+  Climate change affected the spatio-temporal occurrence of disasters in China… *Royal Society Open Science*, 8.
+  https://doi.org/10.1098/rsos.200731 — 本文（明代より前のデータの少なさ）。
+- Berbesque, J. C., Marlowe, F. W., Shaw, P., & Thompson, P. (2014). Hunter–gatherers have less famine than agriculturalists.
+  *Biology Letters*, 10, 20130853. https://doi.org/10.1098/rsbl.2013.0853 — 本文。Benyshek, D. C., & Watson, J. T. (2006).
+  Exploring the thrifty genotype's food-shortage assumptions. *American Journal of Physical
+  Anthropology*, 131, 120–126. https://doi.org/10.1002/ajpa.20334 — 要旨。Ember, C. R., & Ember, M. (1992)
+  の SCCS の変数（D-PLACE で数えた、二次）。Slicher van Bath（1977、Alfani & Ó Gráda の引用、二次）。
+- Shennan, S., et al. (2013). Regional population collapse followed initial agriculture booms in mid-Holocene Europe. *Nature
+  Communications*, 4, 2486. https://doi.org/10.1038/ncomms3486 — Table 1。Downey, S. S., Haas, W. R., & Shennan, S. J. (2016).
+  European Neolithic societies showed early warning signals of population collapse. *PNAS*, 113, 9751–9756.
+  https://doi.org/10.1073/pnas.1602504113 — 本文・Table S2。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

@@ -52,19 +52,6 @@ def famine(run: Path) -> dict[str, Any]:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("out")
-    ap.add_argument("runs", nargs="+")
-    a = ap.parse_args()
-    res = {Path(r).name: famine(Path(r)) for r in a.runs}
-    Path(a.out).write_text(json.dumps(res, indent=1) + "\n")
-
-
-if __name__ == "__main__":
-    main()
-
-
 def by_region(run: Path, probe: Path | None) -> dict[str, Any]:
     """FM2 by P7 region (the famine events' node lists) and FM5 (with the probe)."""
     import sys
@@ -138,3 +125,21 @@ def by_region(run: Path, probe: Path | None) -> dict[str, Any]:
             per[r] = row
         out[key] = per
     return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("runs", nargs="+")
+    ap.add_argument("--probe", default=None)
+    a = ap.parse_args()
+    probe = Path(a.probe) if a.probe else None
+    res = {
+        Path(r).name: {"domain": famine(Path(r)), "regions": by_region(Path(r), probe)}
+        for r in a.runs
+    }
+    Path(a.out).write_text(json.dumps(res, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()
