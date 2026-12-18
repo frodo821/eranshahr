@@ -108,5 +108,5 @@ markers = [
     "data: needs the real downloaded datasets under ERANSHAHR_DATA_DIR (default ./data)",
 ]
 # the repository root (`scenarios`, `examples`) and the shared helpers of the engine and
-# system tests (`engine_support`, `systems_support`)
-pythonpath = [".", "tests/engine", "tests/systems"]
+# system tests (`engine_support`, `systems_support`) and the ocean tests (`ocean_support`)
+pythonpath = [".", "tests/engine", "tests/systems", "tests/ocean"]
