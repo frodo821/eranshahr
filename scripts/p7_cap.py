@@ -86,10 +86,12 @@ def variant_changes(name: str) -> dict[str, Any]:
         out["labour_days"] = dict(LABOUR_DAYS)
     if name == "stock":  # the owner's candidate, values docs/p7-cap.md §2d
         out["stock"] = True
-    if name in ("int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g"):  # §2f-§2i
+    if name in INTENSITY_VARIANTS:  # §2f-§2j
         out["intensity"] = dict(THRESHOLDS) if name.endswith("-g") else {}
         out["planting"] = "optimal" if name.startswith("int") else "proportional"
-        out["over"] = "land" if name.startswith("land") else "arable"
+        out["over"] = "land" if name.startswith(("land", "slope")) else "arable"
+        if name.startswith("slope"):
+            out["steep_upkeep"] = STEEP_UPKEEP
     return out
 
 
@@ -106,23 +108,19 @@ THRESHOLDS: dict[str, float] = {
     "canal": 0.66, "qanat": 0.66, "paddy": 0.66, "dates": 0.66,
 }  # fmt: skip
 """§2f: ``g_i`` at Ruthenberg's class bounds (shifting < 33, fallow 33-66, permanent > 66)."""
+STEEP_UPKEEP = 1.0 + (5.0 + 420.0 / 20.0) / 165.0
+"""§2j: ``f`` = the steep share's upkeep over the gentle share's: weeding ``δ_c`` plus
+terrace repair (about 5 person-days/ha/yr) and construction (about 420 person-days/ha)
+spread over 20 years (WOCAT 1411, one case; the 20 years a placeholder): about 1.16."""
 STEEP_SHIFT = 0.66
 """§2i: ``Δg`` on the steep share (slope >= 0.15) of the land: terraced fields are
 permanently cultivated (Ruthenberg's R > 66); (placeholder; order only: terraces cost labour,
 WOCAT 1411)."""
 
-VARIANTS = (
-    "base",
-    *FACTORS,
-    "all",
-    "stock",
-    "int-g0",
-    "int-g",
-    "prop-g0",
-    "prop-g",
-    "land-g0",
-    "land-g",
-)
+INTENSITY_VARIANTS = (
+    "int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g", "slope-g0", "slope-g"
+)  # fmt: skip
+VARIANTS = ("base", *FACTORS, "all", "stock", *INTENSITY_VARIANTS)
 
 
 def production_params(prod: Any, changes: dict[str, Any]) -> Any:
@@ -168,6 +166,7 @@ def scenario_for(changes: dict[str, Any]) -> Any:
             changes.get("planting", "optimal"),
             over=changes.get("over", "arable"),
             steep_shift=STEEP_SHIFT,
+            steep_upkeep=changes.get("steep_upkeep"),
         )
         cp = dataclasses.replace(cp, intensity=ip)
     opts = dataclasses.replace(o, cropland=cp)

@@ -103,7 +103,11 @@ class IntensityParams:
     reading, §2i: the ice-free land of the node, ``A`` uniform on it; on its steep share,
     slope ``≥ 0.15``, crop ``i`` needs ``A > g_i + steep_shift``)."""
     steep_shift: float = 0.66
-    """``Δg`` of the steep share with ``over="land"`` (【仮置】, §2i)."""
+    """``Δg`` of the steep share with ``over="land"`` (【仮置】, §2i; withdrawn, §2j)."""
+    steep_upkeep: float | None = None
+    """With ``over="land"``: ``f``, the upkeep of the steep share (slope ``≥ 0.15``) over
+    the gentle share's (§2j). The node's upkeep is ``δ_c (s_g + (1 - s_g) f)`` and no
+    threshold shift is used; ``None``: the threshold shift :attr:`steep_shift`."""
 
     def __post_init__(self) -> None:
         if self.over not in ("arable", "land"):
@@ -216,7 +220,7 @@ def stock_step(
     previous: NDArray[np.float64] | None,
     labour_density: NDArray[np.float64],
     efficiency: float,
-    upkeep: float,
+    upkeep: float | NDArray[np.float64],
     reversion: float,
     dt: float = 1.0,
 ) -> NDArray[np.float64]:
@@ -225,11 +229,12 @@ def stock_step(
     ``u* = upsilon n / (κ δ_c²)`` at the rate ``2 κ δ_c`` (``n`` held over the step; no
     singularity at ``A = 0``). Not bounded here (the caller bounds by the arable share)."""
     n = np.clip(np.asarray(labour_density, dtype=np.float64), 0.0, None)
-    if efficiency < 0 or upkeep <= 0 or reversion <= 0:
+    d = np.asarray(upkeep, dtype=np.float64)  # a number, or per node (``δ_c(x)``)
+    if efficiency < 0 or np.any(d <= 0) or reversion <= 0:
         raise ValueError("need efficiency >= 0, upkeep > 0 and reversion > 0")
-    u_star = efficiency * n / (reversion * upkeep**2)
+    u_star = efficiency * n / (reversion * d**2)
     u0 = np.zeros_like(n) if previous is None else np.asarray(previous, dtype=np.float64) ** 2
-    decay = exp(-2.0 * reversion * upkeep * dt)
+    decay = np.exp(-2.0 * reversion * d * dt)
     out: NDArray[np.float64] = np.sqrt(u_star + (u0 - u_star) * decay)
     return out
 

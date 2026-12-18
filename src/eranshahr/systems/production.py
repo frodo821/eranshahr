@@ -2161,18 +2161,17 @@ class ProductionSystem(System):
             np.asarray(ctx.state[INTENSITY], dtype=np.float64) if INTENSITY in ctx.state else None
         )
         sp = ip.stock
+        upkeep: Any = float(param(sp.upkeep))
+        steep_upkeep = ip.over == "land" and ip.steep_upkeep is not None
+        if steep_upkeep:  # δ_c(x): the steep share costs f times the upkeep (§2j)
+            upkeep = upkeep * (self._gentle + (1.0 - self._gentle) * float(ip.steep_upkeep))
         a_now = stock_step(
-            prev,
-            density,
-            float(param(sp.efficiency)),
-            float(param(sp.upkeep)),
-            float(param(sp.reversion)),
-            ctx.dt,
+            prev, density, float(param(sp.efficiency)), upkeep, float(param(sp.reversion)), ctx.dt
         )
         names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
         planted = np.clip(a_now[None, :] - g[:, None], 0.0, 1.0)
-        if ip.over == "land":  # the steep share needs more sustained labour (§2i)
+        if ip.over == "land" and not steep_upkeep:  # the steep share's threshold (§2i)
             gs = self._gentle
             steep = np.clip(a_now[None, :] - g[:, None] - ip.steep_shift, 0.0, 1.0)
             planted = gs[None, :] * planted + (1.0 - gs[None, :]) * steep

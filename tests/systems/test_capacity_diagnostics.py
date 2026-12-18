@@ -234,3 +234,28 @@ def test_intensity_over_the_land() -> None:
     c, c0 = np.asarray(land.state[CROPLAND].value), np.asarray(arab.state[CROPLAND].value)
     assert c == pytest.approx(c0, rel=1e-12)
     assert (c > 0).all()
+
+
+def test_upkeep_per_node() -> None:
+    """``δ_c(x)``: a node with ``f`` times the upkeep settles at ``1/f`` the intensity."""
+    from eranshahr.systems.cropland import IntensityParams, stock_step
+
+    u, d, k = 0.0165, 165.0, 1.0 / (165.0 * 25.0)
+    n = np.array([100.0, 100.0])
+    far = stock_step(None, n, u, np.array([d, 10.0 * d]), k, dt=5000.0)
+    assert far[1] == pytest.approx(far[0] / 10.0, rel=1e-9)
+    assert stock_step(None, n, u, np.array([d, d]), k, dt=3.0) == pytest.approx(
+        stock_step(None, n, u, d, k, dt=3.0), rel=1e-15
+    )
+    kw: dict[str, Any] = {"planting": "proportional", "over": "land"}
+    a = run(
+        years=10.0,
+        density=50e-6,
+        labour_shares=None,
+        cropland=CroplandParams(intensity=IntensityParams(steep_upkeep=5.0, **kw)),
+    )
+    b = run(years=10.0, density=50e-6, labour_shares=None,
+            cropland=CroplandParams(intensity=IntensityParams(steep_shift=0.0, **kw)))  # fmt: skip
+    assert np.asarray(a.state[CROPLAND].value) == pytest.approx(
+        np.asarray(b.state[CROPLAND].value), rel=1e-12
+    )  # no slope layer: all gentle
