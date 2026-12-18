@@ -275,6 +275,8 @@ def q1_runs() -> dict[str, Any]:
                 continue
             r = tax / (COST * settled_cap)
             n_p, n_def = new.get((float(t), str(pol)), (0.0, 0.0))
+            if n_p > pop:  # the units' people of the start of the year, the polity's after
+                n_p, n_def = pop, n_def * pop / n_p  # its losses: at most the whole polity
             a = (1.0 - E_OCC) * n_def / pop
             settled = min(r, 1.0) * settled_cap
             cut_settled = 1.0 - min(r * (1.0 - a), 1.0) / min(r, 1.0) if r > 0 else 0.0
@@ -401,6 +403,8 @@ def q3_runs() -> dict[str, Any]:
             if t < 1.0 or pop <= 0 or key not in new or sol <= 0:
                 continue
             n_p, n_def, n_k = new[key]
+            if n_p > pop:  # as in q1_runs
+                n_p, n_def, n_k = pop, n_def * pop / n_p, n_k * pop / n_p
             herd = min(herd, pop)
             share_h = herd / pop  # herders spread evenly (the toy's assumption)
             # K1: the grain term
