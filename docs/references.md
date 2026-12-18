@@ -849,6 +849,91 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
   https://doi.org/10.1525/9780520914933 ；Boserup, E. (2014 再刊). *The Conditions of Agricultural Growth*. Routledge.
   https://doi.org/10.4324/9781315070360 （休閑の段 pp. 15–16 は Kumar 1973 の引用で読んだ）。
 
+### P7 の生存曲線（2026-12-19 に Crossref で照合して足したもの）
+
+値をどこで読んだか（本文・要旨・二次）は `docs/p7-surv.md` §3。DOI の無いものはそう書く。既存の項目の Lee 1987（上の節で
+**要確認**）は同定が正しい（Crossref で題・巻・頁が一致）が、本文は読めず（要旨だけ）、前近代イングランドの弾力性の数は
+Lee & Anderson 2002 の本文で読んだ。Wrigley & Schofield 1981 は本を読めず、Wrigley 1985 の要約で読んだ。
+
+- Gurven, M., & Kaplan, H. (2007). Longevity among hunter-gatherers: a cross-cultural examination. *Population and
+  Development Review*, 33(2), 321–365. https://doi.org/10.1111/j.1728-4457.2007.00171.x — 本文（著者の PDF）：式 1（p. 325）、
+  Table 2（p. 327）、pp. 326・330–331・334・347、Table 5（pp. 340–341）。
+- Siler, W. (1979). A competing-risk model for animal mortality. *Ecology*, 60(4), 750–757. https://doi.org/10.2307/1936612
+  — 要旨だけ（式は Gurven & Kaplan 2007 で読んだ）。
+- Coale, A. J., & Demeny, P. (1983). "West" model life tables and stable populations. In *Regional Model Life Tables and
+  Stable Populations* (2nd ed., with B. Vaughan, pp. 41–154). Academic Press. https://doi.org/10.1016/b978-0-12-177080-8.50009-3
+  — 本は読めず、United Nations (1983) *Manual X: Indirect Techniques for Demographic Estimation*（Sales No. E.83.XIII.2）の
+  Table 236（p. 269）で読んだ（二次）。
+- Volk, A. A., & Atkinson, J. A. (2013). Infant and child death in the human environment of evolutionary adaptation.
+  *Evolution and Human Behavior*, 34(3), 182–192. https://doi.org/10.1016/j.evolhumbehav.2012.11.007 — 本文 pp. 182–184、Table 1・3。
+- Gage, T. B. (1988). Mathematical hazard models of mortality: an alternative to model life tables. *American Journal of
+  Physical Anthropology*, 76(4), 429–441. https://doi.org/10.1002/ajpa.1330760403 — 要旨だけ。
+- Gage, T. B., & Dyke, B. (1986). Parameterizing abridged mortality tables: the Siler three-component hazard model.
+  *Human Biology*, 58(2). （DOI なし）— 要旨だけ。
+- Bocquet-Appel, J.-P. (2002). Paleoanthropological traces of a Neolithic demographic transition. *Current Anthropology*,
+  43(4), 637–650. https://doi.org/10.1086/342429 — 本文は読めず、Bocquet-Appel & Dubouloz 2004 の再述で読んだ（二次）。
+- Bocquet-Appel, J.-P., & Dubouloz, J. (2004). Expected palaeoanthropological and archaeological signal from a Neolithic
+  demographic transition on a worldwide scale. *Documenta Praehistorica*, 31, 25–33. https://doi.org/10.4312/dp.31.2
+  — 本文：要旨、pp. 28–30、Fig. 4。
+- Bocquet-Appel, J.-P. (2008). Explaining the Neolithic demographic transition. In J.-P. Bocquet-Appel & O. Bar-Yosef
+  (eds.), *The Neolithic Demographic Transition and its Consequences* (pp. 35–55). Springer.
+  https://doi.org/10.1007/978-1-4020-8539-0_3 — 本文：p. 37、Table 1（p. 39）、Table 5（p. 48）、pp. 48–49・51。
+- Bocquet-Appel, J.-P. (2011). When the world's population took off: the springboard of the Neolithic demographic
+  transition. *Science*, 333(6042), 560–561. https://doi.org/10.1126/science.1208880 — 要旨だけ。
+- Bentley, G. R., Jasienska, G., & Goldberg, T. (1993). Is the fertility of agriculturalists higher than that of
+  nonagriculturalists? *Current Anthropology*, 34(5), 778–785. https://doi.org/10.1086/204223 — 本文（スキャン）：Table 1・2、pp. 779–780。
+- Sellen, D. W., & Mace, R. (1997). Fertility and mode of subsistence: a phylogenetic analysis. *Current Anthropology*,
+  38(5), 878–889. https://doi.org/10.1086/204677 — HRAF の仮説の記録で読んだ（二次）。
+- Page, A. E., Viguier, S., Dyble, M., Smith, D., Chaudhary, N., Salali, G. D., et al. (2016). Reproductive trade-offs in
+  extant hunter-gatherers suggest adaptive mechanism for the Neolithic expansion. *PNAS*, 113(17), 4694–4699.
+  https://doi.org/10.1073/pnas.1524031113 — 本文（PMC）：Results。
+- Kaplan, H., Hill, K., Lancaster, J., & Hurtado, A. M. (2000). A theory of human life history evolution: diet,
+  intelligence, and longevity. *Evolutionary Anthropology*, 9(4), 156–185.
+  https://doi.org/10.1002/1520-6505(2000)9:4<156::AID-EVAN5>3.0.CO;2-7 — 本文：Table 1（p. 158）。
+- Marlowe, F. W. (2005). Hunter-gatherers and human evolution. *Evolutionary Anthropology*, 14(2), 54–67.
+  https://doi.org/10.1002/evan.20046 — 読めず。値は Smith, E. A., Hill, K., Marlowe, F. W., et al. (2010). Wealth
+  transmission and inequality among hunter-gatherers. *Current Anthropology*, 51(1), 19–34. https://doi.org/10.1086/648530
+  の Table 1（PMC）で読んだ（二次）。
+- Zahid, H. J., Robinson, E., & Kelly, R. L. (2016). Agriculture, population growth, and statistical analysis of the
+  radiocarbon record. *PNAS*, 113(4), 931–935. https://doi.org/10.1073/pnas.1517650112 — 本文（PMC）：要旨、Results、
+  Discussion、Materials & Methods（訂正 10.1073/pnas.1605181113 は書誌だけ見た）。
+- Gignoux, C. R., Henn, B. M., & Mountain, J. L. (2011). Rapid, global demographic expansions after the origins of
+  agriculture. *PNAS*, 108(15), 6044–6049. https://doi.org/10.1073/pnas.0914274108 — 本文（PMC）：Table 1。
+- Downey, S. S., Bocaege, E., Kerig, T., Edinborough, K., & Shennan, S. (2014). The Neolithic demographic transition in
+  Europe: correlation with juvenility index supports interpretation of the summed calibrated radiocarbon date probability
+  distribution (SCDPD) as a valid demographic proxy. *PLoS ONE*, 9(8), e105730. https://doi.org/10.1371/journal.pone.0105730
+  — 本文（PMC）：Results。
+- Shennan, S., Downey, S. S., Timpson, A., Edinborough, K., Colledge, S., Kerig, T., Manning, K., & Thomas, M. G. (2013).
+  Regional population collapse followed initial agriculture booms in mid-Holocene Europe. *Nature Communications*, 4, 2486.
+  https://doi.org/10.1038/ncomms3486 — 本文（PMC）：Table 1、Discussion。
+- Galloway, P. R. (1988). Basic patterns in annual variations in fertility, nuptiality, mortality, and prices in
+  pre-industrial Europe. *Population Studies*, 42(2), 275–303. https://doi.org/10.1080/0032472031000143366 — 著者のスキャン
+  （OCR）：pp. 283–293、Table 2、p. 298。
+- Lee, R. D. (1993). Accidental and systematic change in population history: homeostasis in a stochastic setting.
+  *Explorations in Economic History*, 30(1), 1–30. https://doi.org/10.1006/exeh.1993.1001 — 読めず（Lee & Anderson 2002 の引用で二次）。
+- Lee, R. D., & Anderson, M. (2002). Malthus in state space: macro economic-demographic relations in English history,
+  1540 to 1870. *Journal of Population Economics*, 15(2), 195–220. https://doi.org/10.1007/s001480100091 — 著者の
+  プレプリントの本文：Table II、§9。
+- Lee, R. D. (1981). Short-term variation: vital rates, prices and weather. In E. A. Wrigley & R. S. Schofield, *The
+  Population History of England 1541–1871* (ch. 9, pp. 356–401). Edward Arnold. （DOI なし）— 読めず（Galloway 1988 の注 37、
+  Lee & Anderson 2002 の Table II で二次）。
+- Wrigley, E. A. (1985). Population growth: England, 1680–1820. *ReFRESH* (Economic History Society), 1. （DOI なし、
+  https://files.ehs.org.uk/wp-content/uploads/2020/07/29061004/Wrigley1a.pdf ）— 本文。Wrigley & Schofield 1981 の二次。
+- Charbonneau, H., Desjardins, B., Légaré, J., & Denis, H. (1997). La population française de la vallée du Saint-Laurent
+  avant 1760. In *Atlas historique du Québec: Population et territoire*. Presses de l'Université Laval. （DOI なし）— 本文 p. 32。
+- Laing, L. M. (1980). Declining fertility in a religious isolate: the Hutterite population of Alberta, Canada, 1951–1971.
+  *Human Biology*, 52(2). （DOI なし）— 要旨だけ。
+
+- Ó Gráda, C. (2007). Making famine history. *Journal of Economic Literature*, 45(1), 5–38. https://doi.org/10.1257/jel.45.1.5
+  — 本文（UCD のリポジトリ）：p. 8、p. 19、Table 3（p. 20）、Table 4・注 21（p. 21）、pp. 22–23。
+- Mokyr, J., & Ó Gráda, C. (2002). What do people die of during famines: the Great Irish Famine in comparative perspective.
+  *European Review of Economic History*, 6(3), 339–363. https://doi.org/10.1017/S1361491602000163 — 本文（数字は頁の画像）：
+  p. 339・351・359、Table 5（p. 352）・6（p. 353）・7（p. 358）。
+- Watkins, S. C., & Menken, J. (1985). Famines in historical perspective. *Population and Development Review*, 11(4), 647–675.
+  https://doi.org/10.2307/1973458 — 読めず。Chamberlain 2006 pp. 73–74 と Our World in Data「Famines」の引用で（二次）。
+- Chamberlain, A. T. (2006). *Demography in Archaeology*. Cambridge University Press. https://doi.org/10.1017/CBO9780511607165
+  — 本文 pp. 71–74（Watkins & Menken 1985、Maharatna 1996 の要約）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
