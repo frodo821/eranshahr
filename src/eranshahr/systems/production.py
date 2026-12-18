@@ -490,6 +490,20 @@ class ProductionParams:
     capacity. Every node is computed in the first run and whenever the land potential is
     recomputed. An approximation (not bit-identical at the active nodes either: the
     transition's stiff nodes share one substep count); refused with cities."""
+    ice_layer: str | None = None
+    """P7-3 (``docs/p7-forage.md`` §2; the owner's decision of 2026-12-18: 「氷に覆われた
+    ノードについては狩猟採集以外のリソースを減らして対応する」; off by default, then nothing
+    changes): the name of an ice-share layer (``ice_fraction``, 0-1). The land potential
+    and reference labour of every livelihood not in :attr:`ice_exempt` are multiplied by
+    ``1 - ice`` (crops and herds lose the ice-covered share of the land); the exempt ones
+    keep theirs, set by the climate alone (the ``hunter`` density falls to 0 on the cold
+    ice-sheet interiors through its NPP and temperature ramps). Nobody is moved off the
+    ice. The land potential is recomputed when the ice share at some node has changed by
+    more than ``land_change`` since the last computation (it is linear in ``1 - ice``)."""
+    ice_exempt: tuple[str, ...] = ("hunter", "fish")
+    """The livelihoods :attr:`ice_layer` leaves alone: hunting and gathering and the
+    fishing of the coastal belt (foraging; the belt is water, not the ice-covered land;
+    frozen seas are already cut by ``fish_ice_temp``)."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
@@ -1518,6 +1532,7 @@ class ProductionSystem(System):
         key = digest.hexdigest()
         prc = np.asarray(samples[PRECIPITATION.name].values, dtype=np.float64)
         tmp = np.asarray(samples[TEMPERATURE.name].values, dtype=np.float64)
+        ice = self._ice(ctx)
         memo = self._land_memo
         if (
             p.land_change is None
@@ -1527,8 +1542,9 @@ class ProductionSystem(System):
             or not memo.mesh.holds(ctx.mesh)
             or (memo.graph is not None and memo.graph is not ctx.graph)
             or self.land_drift(memo.precipitation, memo.temperature, prc, tmp) > p.land_change
+            or (ice is not None and _ice_drift(memo.ice, ice) > p.land_change)
         ):
-            lam, ref, harvest, uses_graph = self._potentials(ctx, samples, tech)
+            lam, ref, harvest, uses_graph = self._potentials(ctx, samples, tech, ice)
             memo = _LandMemo(
                 key,
                 Pin(ctx.world),
@@ -1539,6 +1555,7 @@ class ProductionSystem(System):
                 ref,
                 harvest,
                 ctx.graph if uses_graph else None,
+                ice,
             )
             self._land_memo = memo
             self.land_computed.append(ctx.t)
@@ -1566,8 +1583,22 @@ class ProductionSystem(System):
             max(dp.max(initial=0.0) / LAND_PRECIP_SCALE, dt.max(initial=0.0) / LAND_TEMP_SCALE)
         )
 
+    def _ice(self, ctx: SystemContext) -> NDArray[np.float64] | None:
+        """The ice share at the nodes (:attr:`ProductionParams.ice_layer`; ``None``: off or
+        no such layer)."""
+        name = self.params.ice_layer
+        if name is None or not ctx.has_layer(name):
+            return None
+        v = np.asarray(ctx.values(name), dtype=np.float64)
+        out: NDArray[np.float64] = np.clip(np.nan_to_num(v), 0.0, 1.0)
+        return out
+
     def _potentials(
-        self, ctx: SystemContext, samples: Mapping[str, Sample], tech: NDArray[np.float64]
+        self,
+        ctx: SystemContext,
+        samples: Mapping[str, Sample],
+        tech: NDArray[np.float64],
+        ice: NDArray[np.float64] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, bool]:
         """:meth:`land` computed from the samples: ``Λ``, ``H°`` (``(K, N)``, table order),
         the harvest drivers (without samples) and whether the routing graph was used
@@ -1589,6 +1620,13 @@ class ProductionSystem(System):
             inhabited = env.world.avail(env.world.p.inhabited)
             lam *= inhabited
             ref *= inhabited
+        if ice is not None:  # P7-3: the ice-covered land grows no crops nor herds
+            free = 1.0 - ice
+            exempt = set(p.ice_exempt)
+            for k, lv in enumerate(table):
+                if lv.name not in exempt:
+                    lam[k] *= free
+                    ref[k] *= free
         for arr in (lam, ref):
             arr.setflags(write=False)
         harvest = Harvest(env.f_t, env.f_w, env.iota, np.ones(n), {}, env.gamma, env.chi)
@@ -2105,6 +2143,15 @@ class _LandMemo:
     reference: NDArray[np.float64]
     harvest: Harvest
     graph: Any
+    ice: NDArray[np.float64] | None = None
+    """The ice share it used (:attr:`ProductionParams.ice_layer`), or ``None``."""
+
+
+def _ice_drift(before: NDArray[np.float64] | None, now: NDArray[np.float64]) -> float:
+    """The largest change of the ice share at a node (inf without a previous one)."""
+    if before is None or before.shape != now.shape:
+        return float("inf")
+    return float(np.abs(now - before).max(initial=0.0))
 
 
 def _model_origin(name: str) -> Any:

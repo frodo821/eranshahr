@@ -1,0 +1,419 @@
+"""P7-3: hunter-gatherers and their dispersal from Africa, -120 kyr onwards, no scripted
+history (``docs/p7-design.md`` §5-§6, ``docs/p7-forage.md``).
+
+    from scenarios.p7 import P7Foragers, p7_inputs, simulate
+    inputs = p7_inputs(paths, table=..., curve=..., crossings=..., fishing=...)
+    sim = simulate(inputs, P7Foragers, seed=0, t0=-120_000.0, t1=-100_000.0)
+    sim.run()
+
+``scripts/p7_forage.py`` loads the S0/P7-2 products and runs it (with checkpoints).
+
+**Assembly** (nothing here is used by any other scenario; every new parameter of the
+model code is off by default):
+
+- the P7 mesh (:data:`~eranshahr.data.world_area.P7_WORLD`, S0) with its elevation;
+- the sea level and the era coast (S0, P7-2: :class:`~eranshahr.sealevel.runtime.EraCoast`,
+  the table read at the 1 m step, nothing interpolated between steps): ``land_fraction``
+  is the table's land of the step (**not** cut by the ice: the owner's ice rule below),
+  ``water_depth``, the fishing belt of the era coast (``fish_shelf_area``; no rivers:
+  ``river_channel_area`` 0, so the global fishing rule reads the era belt);
+- the palaeoclimate (P7-1, Beyer et al. 2020 interpolated between its slices):
+  ``temperature``, ``precipitation``, ``summer_rain_share`` from the warmest and coldest
+  quarters, ``ice_fraction``; the hunters' NPP is Miami's of the interpolated climate
+  (the G4 rule, owner's decision §12 の 4);
+- **the ice** (owner, 2026-12-18: 「氷に覆われたノードについては狩猟採集以外のリソースを
+  減らして対応するのがいいかも」): nobody is moved off the ice; the potential of every
+  livelihood but ``hunter`` and ``fish`` is multiplied by ``1 - ice``
+  (``ProductionParams.ice_layer``); the hunters keep the land, with their density set by
+  the climate alone (the ``hunter_ice_temp`` ramp empties the cold ice-sheet interiors);
+  walking over ice costs ``1 + ice_penalty * ice`` (``TerrainCost``, 10 times flat
+  land at full cover, design §3.4);
+- the routing of P7-2: the sea is crossed only by the crossing arcs
+  (:class:`~eranshahr.sealevel.runtime.SeaCrossings`: ``ell`` 200 km, 1.0 m/s, the risk
+  factor ``r_sea``; arcs the table could not judge take the still-water time, or are
+  closed in the ``"closed"`` variant); the graph and the migration reach are rebuilt at
+  every 1 m step; people on drowned nodes are moved to the nearest land
+  (:class:`~eranshahr.sealevel.runtime.SeaLevelSystem`);
+- the systems of ``WorldBaseline`` (production on the global livelihood table, demography
+  with its 20-year spin-up, local exchange, migration with the cutoff ``cutoff * λ``) and
+  :class:`~eranshahr.systems.arrival.ArrivalSystem` (regional populations, arrivals, Z
+  checks). No crops, herds or rivers (every ``crop_availability`` 0 but ``inhabited`` 1,
+  cropland 0): ``hunter`` and ``fish`` are the only livelihoods that produce. No
+  agriculture (P7-4), polities (P7-6), groups or ``O`` (P7-5), cities, trade, epidemics.
+  ``active_nodes`` on (P7-2's approximation, ``docs/p7-land.md`` §5.2);
+- **the start** (design §6, owner's decision: Africa only, 10⁵-10⁶, no Levant): the nodes
+  of the ``africa`` region (:data:`~eranshahr.systems.arrival.REGIONS`) in the land
+  component of mainland Africa at the start's step, at ``f K*`` with ``K*`` the model's
+  own subsistence population at ``t0`` (production's ``carrying_capacity``, computed by a
+  one-year probe of the coast and production only) and ``f`` = 0.1 【仮置】; if the total
+  falls outside 10⁵-10⁶, ``f`` is moved to the nearest end (recorded). No HYDE, no
+  Cliopatria.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Final
+
+import numpy as np
+from numpy.typing import NDArray
+
+from eranshahr.core.uncertain import Param
+from eranshahr.data import DataPaths
+from eranshahr.data.crop_ranges import CROPS_1CE
+from eranshahr.data.world_water import RIVER_CHANNEL_AREA
+from eranshahr.engine.system import System
+from eranshahr.layers import ConstantLayer
+from eranshahr.layers.base import Layer
+from eranshahr.layers.layerset import LayerSet
+from eranshahr.layers.names import (
+    CROPLAND_FRACTION,
+    ELEVATION,
+    ICE_FRACTION,
+    IRRIGATED_FRACTION,
+    PRECIPITATION,
+    TEMPERATURE,
+)
+from eranshahr.mesh.fields import MeshFieldLayer
+from eranshahr.mesh.spec import Mesh
+from eranshahr.scenario.dsl import Params, Scenario
+from eranshahr.sealevel.runtime import (
+    CrossingChoice,
+    EraCoast,
+    SeaCrossings,
+    SeaLevelSystem,
+    coast_layers,
+)
+from eranshahr.state.world import World
+from eranshahr.systems import (
+    DemographyParams,
+    DemographySystem,
+    LocalExchange,
+    LocalExchangeParams,
+    Migration,
+    MigrationParams,
+    ProductionParams,
+    ProductionSystem,
+)
+from eranshahr.systems.arrival import ArrivalSystem, region_nodes
+from eranshahr.systems.common import CARRYING_CAPACITY, FAMINE_THRESHOLD, POPULATION
+from eranshahr.systems.livelihoods_world import (
+    SUMMER_RAIN_SHARE,
+    WORLD_LIVELIHOODS,
+    WorldLandParams,
+    crop_layer,
+)
+
+__all__ = [
+    "AFRICA_POINT",
+    "P7Foragers",
+    "P7Inputs",
+    "P7Options",
+    "StartRecord",
+    "p7_inputs",
+    "simulate",
+]
+
+AFRICA_POINT: Final = (20.0, 5.0)
+"""A point of mainland Africa (lon, lat; the Central African Republic): the start is the
+``africa`` region's part of this point's land component."""
+SPIN_UP: Final = 20.0
+PALAEO: Final = (
+    TEMPERATURE.name,
+    PRECIPITATION.name,
+    "precipitation_warmest_quarter",
+    "precipitation_coldest_quarter",
+    ICE_FRACTION.name,
+)
+
+
+@dataclass(frozen=True)
+class P7Options:
+    """The P7-3 choices (【仮置】 unless noted; ``docs/p7-forage.md`` §5 for the
+    sensitivities)."""
+
+    sea_risk: float = 3.0
+    """``r_sea``, the risk factor of a crossing's sailing time (design §5.3 4)."""
+    cutoff: float = 3.0
+    """The migration reach ``cutoff * λ`` (``MigrationParams.cutoff``, λ = 150 km)."""
+    undetermined: str = "still"
+    """The undetermined arcs: still-water time (owner's decision) or ``"closed"``."""
+    crossing_arcs: bool = True
+    """``False``: no crossing arcs at all (a diagnostic, not a variant of the design)."""
+    ice_penalty: float = 9.0
+    """``a_ice``: walking over full ice costs ``1 + a_ice`` times the land (design §3.4)."""
+    active_nodes: bool = True
+    """P7-2's active nodes (an approximation, ``docs/p7-land.md`` §5.2)."""
+    start_share: float = 0.1
+    """``f`` (design §6)."""
+    start_total: tuple[float, float] = (1e5, 1e6)
+    """The range of the start's total (design §6, owner's decision)."""
+
+
+@dataclass(frozen=True, eq=False)
+class P7Inputs:
+    """The P7 mesh with its static layers, the era coast and the palaeoclimate."""
+
+    mesh: Mesh
+    base: LayerSet
+    """Elevation (the area's layers)."""
+    coast: EraCoast
+    palaeo: LayerSet
+    keys: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def ice(self) -> Layer:
+        return self.palaeo[ICE_FRACTION.name]
+
+    def ice_at(self, t: float) -> NDArray[np.float64]:
+        v = np.asarray(self.ice.values(t, self.mesh.nodes), dtype=np.float64)
+        out: NDArray[np.float64] = np.clip(np.nan_to_num(v), 0.0, 1.0)
+        return out
+
+
+def summer_rain_share(palaeo: LayerSet, mesh: Mesh) -> MeshFieldLayer:
+    """``P_wq / (P_wq + P_cq)`` at the palaeoclimate's slice times (as
+    ``scenarios.world.summer_rain_layer`` on CHELSA)."""
+    wq = palaeo["precipitation_warmest_quarter"]
+    cq = palaeo["precipitation_coldest_quarter"]
+    times = np.asarray(getattr(wq, "times", [0.0]), dtype=np.float64)
+    snaps = []
+    for t in times:
+        a = np.clip(np.nan_to_num(np.asarray(wq.values(float(t), mesh.nodes))), 0.0, None)
+        b = np.clip(np.nan_to_num(np.asarray(cq.values(float(t), mesh.nodes))), 0.0, None)
+        tot = a + b
+        snaps.append(np.where(tot > 0, a / np.where(tot > 0, tot, 1.0), 0.5))
+    return MeshFieldLayer(
+        SUMMER_RAIN_SHARE,
+        mesh,
+        times,
+        np.clip(np.stack(snaps), 0.0, 1.0),
+        source="beyer2020",
+        detail="BIO18 / (BIO18 + BIO19), Beyer et al. 2020",
+        extrapolate="clamp",
+    )
+
+
+def p7_inputs(
+    paths: DataPaths,
+    *,
+    mesh_path_stem: str | None = None,
+    table: Any,
+    curve: Callable[[float], float],
+    crossings: Any,
+    fishing: tuple[NDArray[np.int64], NDArray[np.float64]],
+) -> P7Inputs:
+    """The inputs on the P7 mesh: the area's elevation, the era coast (the sea-level
+    ``table``, the ``curve``, the crossing table and fishing belts of P7-2) and the
+    palaeoclimate of P7-1. ``mesh_path_stem``: refuse a mesh of another key."""
+    from eranshahr.data.palaeoclimate import build_palaeoclimate
+    from eranshahr.data.world import GlobalDataConfig, build_global_products
+    from eranshahr.data.world_area import P7_WORLD, build_world_area
+
+    config = dataclasses.replace(P7_WORLD, layers=(ELEVATION.name,))
+    products = build_global_products(
+        paths, GlobalDataConfig(hyde_layers=()), missing="skip", progress=None
+    )
+    area = build_world_area(config, paths, missing="skip", products=products)
+    if mesh_path_stem is not None and area.mesh_path.stem != mesh_path_stem:
+        raise RuntimeError(f"area mesh {area.mesh_path.stem} is not the P7 mesh {mesh_path_stem}")
+    mesh = area.mesh
+    coast = EraCoast(mesh, table, curve, crossings=crossings, fishing=fishing)  # no ice
+    pc = build_palaeoclimate(mesh, area.mesh_path.stem, paths, layers=PALAEO, miami=False)
+    palaeo = pc.layers.with_layer(summer_rain_share(pc.layers, mesh))
+    keys = {
+        "mesh": area.mesh_path.name,
+        "palaeoclimate": dict(pc.keys),
+        "area_products": {k: list(v) for k, v in sorted(area.products.items())},
+    }
+    return P7Inputs(mesh, area.layers, coast, palaeo, keys)
+
+
+@dataclass
+class StartRecord:
+    """How the start was made (written to the run's summary)."""
+
+    nodes: int = 0
+    capacity_africa: float = 0.0
+    capacity_world: float = 0.0
+    share: float = 0.0
+    total: float = 0.0
+    step: int = 0
+    component: int = -1
+
+
+class P7Foragers(Scenario):
+    """Hunter-gatherers from Africa on the era coast and palaeoclimate (module
+    docstring)."""
+
+    params: ClassVar[dict[str, Param]] = {}
+    options: ClassVar[P7Options] = P7Options()
+
+    def __init__(self, inputs: P7Inputs) -> None:
+        self.inputs = inputs
+        self.start = StartRecord()
+        self._regions = region_nodes(inputs.mesh)
+
+    # -- world ---------------------------------------------------------------------------
+
+    def layers(self, base: LayerSet, p: Params) -> LayerSet:
+        layers = super().layers(base, p)
+        inp = self.inputs
+        for name in inp.palaeo:
+            layers = layers.with_layer(inp.palaeo[name])
+        for layer in coast_layers(inp.coast):
+            layers = layers.with_layer(layer)
+        for name in (CROPLAND_FRACTION.name, IRRIGATED_FRACTION.name, RIVER_CHANNEL_AREA):
+            layers = layers.with_layer(ConstantLayer(name, 0.0))
+        for crop in CROPS_1CE.crops:  # no crops, herds, fly or qanats; people anywhere
+            layers = layers.with_layer(ConstantLayer(crop_layer(crop), float(crop == "inhabited")))
+        return layers
+
+    def effects(self, p: Params) -> Sequence[Any]:
+        o = type(self).options
+        choice = CrossingChoice(
+            sea_risk=o.sea_risk, undetermined=o.undetermined, arcs=o.crossing_arcs
+        )
+        return (SeaCrossings(self.inputs.coast, choice),)
+
+    def system_params(self, p: Params) -> dict[str, Any]:
+        o = type(self).options
+        famine = FAMINE_THRESHOLD
+        return {
+            "production": ProductionParams(
+                livelihoods=WORLD_LIVELIHOODS,
+                world=WorldLandParams(),
+                state_grain="elite",
+                active_nodes=o.active_nodes,
+                ice_layer=ICE_FRACTION.name,
+            ),
+            "demography": DemographyParams(famine_threshold=famine, spin_up=SPIN_UP),
+            "local_exchange": LocalExchangeParams(),
+            "migration": MigrationParams(famine_threshold=famine, cutoff=o.cutoff),
+        }
+
+    def _start_component(self, t: float) -> int | None:
+        """Mainland Africa's land component at the step of ``t``."""
+        coast = self.inputs.coast
+        c = int(coast.components(coast.step(t))[self._africa_node()])
+        return c if c >= 0 else None
+
+    def _africa_node(self) -> int:
+        from eranshahr.space.sphere import lonlat_to_unit
+
+        mesh = self.inputs.mesh
+        u = lonlat_to_unit(np.array([AFRICA_POINT], dtype=np.float64))[0]
+        return int(np.argmax(np.asarray(mesh.nodes) @ u))
+
+    def systems(self, p: Params) -> Sequence[System | str]:
+        sp = self.system_params(p)
+        inp = self.inputs
+        coast = inp.coast
+        return (
+            SeaLevelSystem(coast),
+            ProductionSystem(sp["production"]),
+            DemographySystem(sp["demography"]),
+            LocalExchange(sp["local_exchange"]),
+            Migration(sp["migration"]),
+            ArrivalSystem(
+                self._regions,
+                table_land=lambda t: coast.land_fraction(coast.step(t)),
+                ice=inp.ice_at,
+                components=lambda t: coast.components(coast.step(t)),
+                start_component=self._start_component,
+            ),
+        )
+
+    # -- the start -----------------------------------------------------------------------
+
+    def start_nodes(self, t0: float) -> NDArray[np.intp]:
+        """The ``africa`` region's nodes with land in mainland Africa's component."""
+        coast = self.inputs.coast
+        k = coast.step(t0)
+        comp = coast.components(k)
+        c0 = comp[self._africa_node()]
+        land = coast.land_fraction(k) > 0
+        nodes = self._regions["africa"]
+        out: NDArray[np.intp] = nodes[(comp[nodes] == c0) & land[nodes]].astype(np.intp)
+        return out
+
+    def capacity(self, world: World, p: Params, t0: float) -> NDArray[np.float64]:
+        """``K*`` at ``t0``: a one-year probe of the coast and production (no people move;
+        ``K*`` does not depend on the population without towns)."""
+        from eranshahr.engine import Simulation
+
+        sp = self.system_params(p)
+        prod = dataclasses.replace(sp["production"], active_nodes=False)
+        seed = np.zeros(world.mesh.n_nodes)
+        seed[self.start_nodes(t0)] = 1.0
+        probe = Simulation(
+            world,
+            [SeaLevelSystem(self.inputs.coast), ProductionSystem(prod)],
+            t0=t0,
+            t1=t0 + 1.0,
+            seed=0,
+            initial={POPULATION: seed},
+        )
+        probe.run()
+        out: NDArray[np.float64] = np.asarray(
+            probe.state[CARRYING_CAPACITY].value, dtype=np.float64
+        )
+        return out
+
+    def initial(self, layers: LayerSet, world: World, p: Params, t0: float) -> Mapping[str, Any]:
+        """``f K*`` on the start nodes (module docstring)."""
+        o = type(self).options
+        k_star = self.capacity(world, p, t0)
+        nodes = self.start_nodes(t0)
+        cap = float(k_star[nodes].sum())
+        lo, hi = o.start_total
+        f = o.start_share
+        if cap > 0 and not lo <= f * cap <= hi:
+            f = (lo if f * cap < lo else hi) / cap
+        pop = np.zeros(world.mesh.n_nodes)
+        pop[nodes] = f * k_star[nodes]
+        coast = self.inputs.coast
+        self.start = StartRecord(
+            nodes=len(nodes),
+            capacity_africa=cap,
+            capacity_world=float(k_star.sum()),
+            share=f,
+            total=float(pop.sum()),
+            step=coast.step(t0),
+            component=int(coast.components(coast.step(t0))[self._africa_node()]),
+        )
+        return {POPULATION: pop}
+
+
+def simulate(
+    inputs: P7Inputs,
+    scenario: type[P7Foragers] = P7Foragers,
+    *,
+    seed: int = 0,
+    t0: float = -120_000.0,
+    t1: float = -100_000.0,
+    snapshot_times: Sequence[float] = (),
+    snapshot_variables: Sequence[str] = (POPULATION,),
+) -> Any:
+    """A ready-to-run simulation of ``scenario`` over ``[t0, t1)`` (one-year steps); the
+    scenario object (with its :class:`StartRecord`) is ``sim.p7_scenario``."""
+    from eranshahr.engine.build import simulation
+    from eranshahr.space.cost import TerrainCost
+
+    sc = scenario(inputs)
+    sim = simulation(
+        sc,
+        mesh=inputs.mesh,
+        layers=inputs.base,
+        features={},
+        seed=seed,
+        t0=t0,
+        t1=t1,
+        cost=TerrainCost(sea_passable=False, ice_penalty=scenario.options.ice_penalty),
+        snapshot_times=snapshot_times,
+        snapshot_variables=snapshot_variables,
+    )
+    sim.p7_scenario = sc  # type: ignore[attr-defined]
+    return sim

@@ -1,0 +1,80 @@
+"""The P7-3 scenario (``scenarios/p7.py``) on a synthetic world: an icosphere, a sea-level
+table with an ocean strip, a uniform warm climate with ice north of 60°N. Checks the
+assembly, not the numbers: the start is Africa's land at ``f K*``, nobody on water, the
+hunters keep the ice-covered land, the records are written."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from eranshahr.layers import ConstantLayer
+from eranshahr.layers.layerset import LayerSet
+from eranshahr.mesh.fields import MeshFieldLayer
+from eranshahr.mesh.sphere import icosphere
+from eranshahr.sealevel.runtime import EraCoast
+from eranshahr.sealevel.tables import SeaLevelTable
+from eranshahr.space.sphere import unit_to_lonlat
+from eranshahr.systems.arrival import region_nodes
+from scenarios.p7 import P7Foragers, P7Inputs, P7Options, simulate
+
+MESH = icosphere(3)
+LL = unit_to_lonlat(MESH.nodes)
+OCEAN = (LL[:, 0] > -40.0) & (LL[:, 0] < -20.0)  # an Atlantic strip
+ICE = np.where(LL[:, 1] > 60.0, 1.0, 0.0)
+
+
+class NoArcs(P7Foragers):
+    options = P7Options(crossing_arcs=False)
+
+
+def _inputs() -> P7Inputs:
+    levels = np.arange(-3, 4)
+    n = MESH.n_nodes
+    ocean = np.zeros((len(levels), n), np.float32)
+    ocean[:, OCEAN] = 1.0
+    comp = np.zeros((len(levels), n), np.int32)
+    comp[:, OCEAN] = -1
+    comp[:, ~OCEAN & (LL[:, 0] < -40.0)] = 1  # the Americas
+    zero = np.zeros_like(ocean)
+    table = SeaLevelTable(levels, ocean, zero, zero.copy(), ocean * 100, comp, np.zeros(7))
+    coast = EraCoast(MESH, table, lambda t: 0.0)
+    palaeo = LayerSet.of(
+        ConstantLayer("temperature", 20.0),
+        ConstantLayer("precipitation", 1000.0),
+        ConstantLayer("precipitation_warmest_quarter", 300.0),
+        ConstantLayer("precipitation_coldest_quarter", 200.0),
+        MeshFieldLayer("ice_fraction", MESH, [0.0], ICE[None, :]),
+    )
+    base = LayerSet.of(ConstantLayer("elevation", 200.0))
+    return P7Inputs(MESH, base, coast, palaeo)
+
+
+def test_p7_scenario_assembly() -> None:
+    inputs = _inputs()
+    sim = simulate(inputs, NoArcs, t0=0.0, t1=25.0)
+    sc = sim.p7_scenario
+    pop0 = np.asarray(sim.state["population"].value).copy()
+    start = np.flatnonzero(pop0 > 0)
+    africa = set(region_nodes(MESH, ("africa",))["africa"].tolist())
+    assert len(start) == sc.start.nodes > 0
+    assert set(start.tolist()) <= africa
+    assert not OCEAN[start].any()
+    assert sc.start.share == pytest.approx(0.1) or (
+        sc.start.total == pytest.approx(1e5) or sc.start.total == pytest.approx(1e6)
+    )
+    assert 1e5 * (1 - 1e-9) <= pop0.sum() <= 1e6 * (1 + 1e-9)
+    assert sc.start.total == pytest.approx(pop0.sum())
+    sim.run()
+    rows = sim.recorder.rows("p7")
+    assert len(rows) == 25
+    assert all(r["z1_water"] == 0.0 for r in rows)
+    assert all(r["off_start"] == 0.0 for r in rows)  # no arcs: nobody reaches the Americas
+    lv = sim.state["livelihoods"].value
+    hunter = lv.potential[lv.names.index("hunter")]
+    assert hunter[(ICE > 0) & ~OCEAN].min() > 0  # hunters keep the ice-covered land (warm)
+    assert not hunter[OCEAN].any()
+    assert sim.p7_scenario.options.ice_penalty == 9.0
+    arrival = next(s for s in sim.systems if s.name == "arrival")
+    assert arrival.arrivals()["africa"] == 0.0
+    assert NoArcs.fingerprint() != P7Foragers.fingerprint()

@@ -59,7 +59,7 @@ from eranshahr.layers.base import Layer, Sample
 from eranshahr.layers.names import LAND_FRACTION, WATER_DEPTH
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
-from eranshahr.sealevel.crossings import CrossingTable
+from eranshahr.sealevel.crossings import FLAG_BITS, CrossingTable
 from eranshahr.sealevel.curve import level_step
 from eranshahr.sealevel.tables import SeaLevelTable
 from eranshahr.space.routing import RoutingGraph
@@ -213,6 +213,14 @@ class CrossingChoice:
     """``r_sea`` (``docs/p7-design.md`` §5.3 4)."""
     arcs: bool = True
     """``False``: no crossing arcs (the sea cannot be crossed at all)."""
+    undetermined: str = "still"
+    """The arcs flagged undetermined (未判定, :data:`~eranshahr.sealevel.crossings.FLAG_BITS`):
+    ``"still"`` (the owner's decision: the still-water time, as the table holds them) or
+    ``"closed"`` (not passable; the one sensitivity variant of ``docs/p7-land.md`` §8 4)."""
+
+    def __post_init__(self) -> None:
+        if self.undetermined not in ("still", "closed"):
+            raise ValueError(f"undetermined must be 'still' or 'closed', got {self.undetermined!r}")
 
 
 class SeaCrossings(Effect):
@@ -256,6 +264,9 @@ class SeaCrossings(Effect):
         c = self.choice
         if c.arcs and self.coast.crossings is not None:
             arcs = self.coast.crossings.at(k, c.ell_m, c.speed)
+            if c.undetermined == "closed":
+                keep = (arcs["flags"] & FLAG_BITS["undetermined"]) == 0
+                arcs = {name: v[keep] for name, v in arcs.items()}
             src, dst = arcs["src"], arcs["dst"]
             if len(src):
                 cost = out.node_costs
