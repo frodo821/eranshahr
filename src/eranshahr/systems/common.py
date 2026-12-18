@@ -20,6 +20,7 @@ __all__ = [
     "FOOD",
     "FOOD_CAPACITY",
     "FOOD_RATIO",
+    "GARRISON",
     "GRANARY",
     "HARVEST",
     "LABOUR_SHARES",
@@ -96,7 +97,13 @@ least ``herder_threshold`` of the farm labour, zeros without herder mobilisation
 MOBILIZATION_WEIGHT: Final = "mobilization_weight"
 """``(N,)`` the share of each node's people a polity can raise (the border model's
 ``holding_mobilization``: ``κ_u`` on the nodes of new land not yet integrated, 1
-elsewhere), read by the polity system with ``PolityParams.integrated_mobilization``."""
+elsewhere; also with ``holding_taxation``), read by the polity system with
+``PolityParams.integrated_mobilization`` (the people raised) and
+``PolityParams.integrated_taxation`` (the surplus taxed)."""
+GARRISON: Final = "garrison"
+"""The garrison each polity keeps in its new land, by polity id (strength units, as
+``military_strength``): the border model's ``holding_garrison``, ``min(L, C)``; the polity
+system with ``PolityParams.garrison_drain`` takes it out of ``military_strength``."""
 WAR_PRESSURE: Final = "war_pressure"
 """War intensity felt at each node, 0..1, ``(N,)``."""
 WARS_ENDED: Final = "wars_ended"

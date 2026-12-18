@@ -205,12 +205,90 @@ class WorldModelledHoldB4(WorldModelled):
     herder_params: ClassVar[Mapping[str, Any]] = {**RAISED, "integrated_mobilization": True}
 
 
+class WorldModelledHoldB3x(WorldModelled):
+    """B3' (``docs/g6-expansion-diagnosis.md`` §19): B3 with the new unit no supply source
+    of its own holding (``holding_exclude_self``: κ counted once)."""
+
+    model_params = world_model_params(
+        **HOLD, holding_resistance=True, holding_supply_order=True, holding_exclude_self=True
+    )
+    herder_params: ClassVar[Mapping[str, Any]] = RAISED
+
+
+B3 = {**HOLD, "holding_resistance": True, "holding_supply_order": True}
+B3X = {**B3, "holding_exclude_self": True}
+
+
+def _border(base: Mapping[str, Any], tax: bool, gar: bool) -> BorderModelParams:
+    return world_model_params(**base, holding_taxation=tax, holding_garrison=gar)
+
+
+def _polity(tax: bool, gar: bool) -> dict[str, Any]:
+    return {**RAISED, "integrated_taxation": tax, "garrison_drain": gar}
+
+
+class WorldModelledHoldB3xTax(WorldModelled):
+    """K1 of ``docs/g6-expansion-diagnosis.md`` §20 on B3': new land taxed as integrated."""
+
+    model_params = _border(B3X, True, False)
+    herder_params: ClassVar[Mapping[str, Any]] = _polity(True, False)
+
+
+class WorldModelledHoldB3xGar(WorldModelled):
+    """K2 of §20 on B3': the garrison of new land out of the strength."""
+
+    model_params = _border(B3X, False, True)
+    herder_params: ClassVar[Mapping[str, Any]] = _polity(False, True)
+
+
+class WorldModelledHoldB3xBoth(WorldModelled):
+    """K3 of §20 on B3': K1 and K2."""
+
+    model_params = _border(B3X, True, True)
+    herder_params: ClassVar[Mapping[str, Any]] = _polity(True, True)
+
+
+class WorldModelledHoldB3Tax(WorldModelled):
+    """K1 of §20 on B3."""
+
+    model_params = _border(B3, True, False)
+    herder_params: ClassVar[Mapping[str, Any]] = _polity(True, False)
+
+
+class WorldModelledHoldB3Gar(WorldModelled):
+    """K2 of §20 on B3."""
+
+    model_params = _border(B3, False, True)
+    herder_params: ClassVar[Mapping[str, Any]] = _polity(False, True)
+
+
+class WorldModelledHoldB3Both(WorldModelled):
+    """K3 of §20 on B3."""
+
+    model_params = _border(B3, True, True)
+    herder_params: ClassVar[Mapping[str, Any]] = _polity(True, True)
+
+
+COSTS: dict[str, type[WorldModelled]] = {
+    "hold-b3x-tax": WorldModelledHoldB3xTax,
+    "hold-b3x-gar": WorldModelledHoldB3xGar,
+    "hold-b3x-both": WorldModelledHoldB3xBoth,
+    "hold-b3-tax": WorldModelledHoldB3Tax,
+    "hold-b3-gar": WorldModelledHoldB3Gar,
+    "hold-b3-both": WorldModelledHoldB3Both,
+}
+"""``--variant hold-b3x-tax`` etc.: K1-K3 of §20 on B3' (or on B3). Module-level classes:
+the ensemble's workers unpickle the scenario class by name."""
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
+    **COSTS,
     "hold-base": WorldModelledHoldBase,
     "hold-b1": WorldModelledHoldB1,
     "hold-b2": WorldModelledHoldB2,
     "hold-b3": WorldModelledHoldB3,
     "hold-b4": WorldModelledHoldB4,
+    "hold-b3x": WorldModelledHoldB3x,
     "ab+herd+area": WorldModelledAreaCap,
     "ab+herd+people": WorldModelledPeopleCap,
     "ab+herd+hold": WorldModelledHolding,

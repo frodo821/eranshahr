@@ -100,6 +100,7 @@ from eranshahr.state.borders import UNOWNED, frontier_edges
 from eranshahr.state.polity import War, frontier_distance
 from eranshahr.systems.common import (
     FOOD,
+    GARRISON,
     LIVELIHOODS,
     MILITARY_GRAIN,
     MILITARY_STRENGTH,
@@ -162,6 +163,24 @@ class PolityParams:
     tax, stays whole: candidate 4's tax efficiency would weigh it by the same ``w``).
     Without the state (before the border model's first year), ``w`` = 1."""
 
+    integrated_taxation: bool = False
+    """New land yields its surplus to the tax as far as it is integrated (candidate 4,
+    second half, ``docs/g6-expansion-diagnosis.md`` §20; ``BorderModelParams.
+    holding_taxation``): with the state ``mobilization_weight`` ``w`` (``κ_u`` on new land,
+    1 elsewhere), each node's taxable surplus is weighted by ``e_occ + (1 - e_occ) w``
+    (``e_occ`` = ``occupation_efficiency``: an occupier's share when the land is ceded, the
+    whole when it is integrated; Kiser 1994, Stasavage 2010 on the cost of collecting from
+    land the ruler does not control). The grain not collected stays in the country, as the
+    occupation's (column ``grain_integration_loss``, so ``military_grain + grain_exported
+    + grain_occupation_loss + grain_integration_loss = surplus``). The weight is on the
+    grain, ``integrated_mobilization``'s on the people: each term of the soldiers' ``min``
+    is weighed once. Without the state, ``w`` = 1."""
+    garrison_drain: bool = False
+    """The garrison of new land does not fight elsewhere (candidate 4, second half, §20;
+    ``BorderModelParams.holding_garrison``): ``military_strength = max(0, quality x
+    soldiers - G)`` with ``G`` the state ``garrison`` of the polity (strength units). The
+    table's ``soldiers`` stay the soldiers raised; the column ``garrison`` is ``G``."""
+
     herding_record: float | None = None
     """Diagnostic (G-6, ``docs/evaluation-criteria.md`` §3): the ``polity`` table gets the
     column ``herding`` every year (the herding labour of the nodes where it is at least
@@ -217,8 +236,10 @@ class PolitySystem(System):
             if LIVELIHOODS not in self.optional:
                 self.optional = (*self.optional, LIVELIHOODS)
             self.outputs = (*self.outputs, MOBILIZABLE)
-        if self.params.integrated_mobilization:
+        if self.params.integrated_mobilization or self.params.integrated_taxation:
             self.optional = (*self.optional, MOBILIZATION_WEIGHT)
+        if self.params.garrison_drain:
+            self.optional = (*self.optional, GARRISON)
         self.after = ("war",)
         self.step = 1.0
         self._loss_column = False
@@ -328,6 +349,17 @@ class PolitySystem(System):
         if s_c is not None:
             eff = 1.0 / (1.0 + self._slopes(ctx) / s_c)
             taxable = m.totals(eff * np.asarray(ctx.state[SURPLUS], dtype=np.float64))
+        integration: dict[FeatureId, float] | None = None
+        if self.params.integrated_taxation and MOBILIZATION_WEIGHT in ctx.state:
+            e_occ = param(self.params.occupation_efficiency)
+            w_tax = e_occ + (1.0 - e_occ) * np.asarray(
+                ctx.state[MOBILIZATION_WEIGHT], dtype=np.float64
+            )
+            values = np.asarray(ctx.state[SURPLUS], dtype=np.float64)
+            if s_c is not None:
+                values = eff * values
+            integration = dict(m.totals((1.0 - w_tax) * values))
+            taxable = {f: taxable[f] - integration[f] for f in m.ids}
         occupied = self._occupied(ctx)
         loss: dict[FeatureId, float] = dict.fromkeys(m.ids, 0.0)
         if occupied:
@@ -384,6 +416,9 @@ class PolitySystem(System):
                 herd, farm = self._herding(ctx)
                 for k in np.flatnonzero(herd > 0).tolist():
                     ctx.record("herding_nodes", node=k, herding=herd[k], farm=farm[k])
+        garrison: Mapping[FeatureId, float] | None = None
+        if self.params.garrison_drain:
+            garrison = ctx.state.get(GARRISON) or {}
         strength: dict[FeatureId, float] = {}
         pay: dict[FeatureId, float] = {}
         for f in m.ids:
@@ -407,6 +442,11 @@ class PolitySystem(System):
                 herder_soldiers = mu_h * h_r
                 soldiers += herder_soldiers
             strength[f] = m.property(f, "military_quality") * soldiers
+            kept = 0.0
+            if garrison is not None:
+                kept = float(garrison.get(f, 0.0))
+                strength[f] = max(0.0, strength[f] - kept)
+            lost_new = 0.0 if integration is None else integration[f]
             ctx.record(
                 "polity",
                 polity=str(f),
@@ -418,11 +458,13 @@ class PolitySystem(System):
                 tax_trade=dues,
                 soldiers=soldiers,
                 military_grain=military_grain,
-                grain_exported=surplus[f] - military_grain - loss[f],
+                grain_exported=surplus[f] - military_grain - loss[f] - lost_new,
                 military_strength=strength[f],
                 at_war=at_war[f],
                 **({} if external is None else {"external_strength": external[f]}),
                 **({"grain_occupation_loss": loss[f]} if self._loss_column else {}),
+                **({} if integration is None else {"grain_integration_loss": lost_new}),
+                **({} if garrison is None else {"garrison": kept}),
                 **({} if herders is None else {"herders": h, "herder_soldiers": herder_soldiers}),
                 **({} if herding is None else {"herding": min(float(herding[f]), float(pop[f]))}),
             )

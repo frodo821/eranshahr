@@ -2545,7 +2545,12 @@ def test_new_land_over_the_holding_capacity_goes_back_or_breaks_away() -> None:
 
 
 def test_the_holding_conditions_need_holding_capacity() -> None:
-    for name in ("holding_resistance", "holding_supply_order", "holding_mobilization"):
+    for name in (
+        "holding_resistance",
+        "holding_supply_order",
+        "holding_mobilization",
+        "holding_exclude_self",
+    ):
         with pytest.raises(ValueError, match=name):
             BorderModelParams(**{name: True})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="holding_record"):
@@ -2694,3 +2699,123 @@ def test_new_land_is_raised_as_far_as_it_is_integrated() -> None:
         node_share = np.asarray(shares.T @ mine).reshape(-1)
         expect = float((node_share * half).sum() / node_share.sum())
         assert soldiers[True][str(pol)] / soldiers[False][str(pol)] == pytest.approx(expect)
+
+
+# -- the double count of κ (docs/g6-expansion-diagnosis.md §19)
+
+
+def test_a_new_unit_is_no_supply_source_of_its_own_holding() -> None:
+    """``holding_exclude_self``: with ``supply_integration`` a new unit becomes a source
+    of its own at ``-λ ln κ``; the holding's cost leaves it out (the cost from the other
+    sources: the same as in the year it was taken, when ``κ`` = 0), the armies' does not."""
+    own = {NW: E, SW: W, NE: E, SE: E}
+    p = bargain(
+        holding_capacity=True,
+        holding_rate=1e-9,
+        holding_record=True,
+        supply_integration=True,
+        integration_years=1.0,
+        holding_supply_order=True,
+    )
+    plain = go([_Ceded(p)], state(owner=own), years=4.0)
+    fixed = go([_Ceded(replace(p, holding_exclude_self=True))], state(owner=own), years=4.0)
+    assert owners(plain) == owners(fixed)
+    a = {r["t"]: r for r in plain.recorder.rows("holding_units")}
+    b = {r["t"]: r for r in fixed.recorder.rows("holding_units")}
+    assert "cost_hold" not in a[0.0]
+    for t in (0.0, 1.0, 2.0, 3.0):
+        assert b[t]["cost"] == pytest.approx(a[t]["cost"])  # all sources: as before
+        assert b[t]["cost_hold"] == pytest.approx(b[0.0]["cost"])  # the other sources
+    # by year 3 the unit supplies itself: its cost is -ln κ, below the others'
+    k3 = b[3.0]["kappa"]
+    assert b[3.0]["cost"] == pytest.approx(-math.log(k3))
+    assert b[3.0]["cost"] < b[3.0]["cost_hold"]
+    # the load reads the cost without the unit: (1 - κ) P / exp(-c_hold)
+    for t in (0.0, 3.0):
+        r = b[t]
+        assert r["load"] == pytest.approx((1 - r["kappa"]) * r["people"] * math.exp(r["cost_hold"]))
+    assert b[3.0]["load"] > a[3.0]["load"]
+    assert b[0.0]["load"] == pytest.approx(a[0.0]["load"])  # κ = 0: no source yet
+
+
+# -- candidate 4, second half: the costs of holding (docs/g6-expansion-diagnosis.md §20)
+
+
+def test_the_costs_of_holding_need_what_they_share() -> None:
+    with pytest.raises(ValueError, match="holding_taxation"):
+        BorderModelParams(holding_taxation=True)
+    with pytest.raises(ValueError, match="holding_garrison"):
+        BorderModelParams(holding_capacity=True, holding_garrison=True)
+    BorderModelParams(holding_capacity=True, holding_resistance=True, holding_garrison=True)
+    BorderModelParams(holding_capacity=True, holding_taxation=True)
+
+
+def test_the_garrison_is_the_covered_load_and_leaves_the_strength() -> None:
+    """``holding_garrison`` publishes ``G = min(L, C)``; the polity system with
+    ``garrison_drain`` takes it out of the strength; the capacity reads the gross."""
+    own = {NW: E, SW: W, NE: E, SE: E}
+    p = bargain(
+        holding_capacity=True,
+        holding_resistance=True,
+        holding_garrison=True,
+        holding_rate=1e-9,
+        holding_record=True,
+    )
+    world = make_world(MESH)
+    for s_e in (1e3, 1e7):  # over capacity (G = C) and under (G = L)
+        sim = run(
+            world,
+            [_Ceded(p)],
+            {**init(state(owner=own)), "military_strength": {E: s_e}},
+            years=1.0,
+        )
+        (row,) = sim.recorder.rows("holding")
+        assert row["capacity"] == pytest.approx(0.1 * s_e)
+        assert row["garrison"] == pytest.approx(min(row["load"], row["capacity"]))
+        assert dict(sim.state["garrison"].value) == {E: pytest.approx(row["garrison"])}
+    # the polity system: strength net of the garrison, soldiers as raised
+    rich = {**init(state()), "surplus": np.full(MESH.n_nodes, 1e6)}
+    rows = {}
+    for on in (False, True):
+        sim = run(
+            world,
+            [HistoricalBorders(()), PolitySystem(PolityParams(garrison_drain=on))],
+            {**rich, "garrison": {W: 5.0}},
+            years=1.0,
+        )
+        rows[on] = {r["polity"]: r for r in sim.recorder.rows("polity")}
+    w0, w1 = rows[False][str(W)], rows[True][str(W)]
+    assert w1["soldiers"] == w0["soldiers"]
+    assert w1["military_strength"] == pytest.approx(w0["military_strength"] - 5.0)
+    assert w1["garrison"] == 5.0
+    assert rows[True][str(E)]["military_strength"] == rows[False][str(E)]["military_strength"]
+
+
+def test_new_land_is_taxed_as_far_as_it_is_integrated() -> None:
+    """``integrated_taxation``: the taxable surplus weighted by ``e_occ + (1 - e_occ) w``;
+    the grain not collected is ``grain_integration_loss`` and the balance closes."""
+    half = np.where(np.arange(MESH.n_nodes) % 2 == 0, 0.0, 1.0)  # κ = 0 on half the nodes
+    world = make_world(MESH)
+    base = {**init(state()), "mobilization_weight": half}
+    rows = {}
+    for on in (False, True):
+        sim = run(
+            world,
+            [HistoricalBorders(()), PolitySystem(PolityParams(integrated_taxation=on))],
+            base,
+            years=1.0,
+        )
+        rows[on] = {r["polity"]: r for r in sim.recorder.rows("polity")}
+    st = state()
+    shares = unit_shares(st.units, MESH).shares
+    for pol in (W, E):
+        a, b = rows[False][str(pol)], rows[True][str(pol)]
+        mine = np.array([1.0 if st.owner[u] == pol else 0.0 for u in st.units.ids])
+        node_share = np.asarray(shares.T @ mine).reshape(-1)
+        weight = float((node_share * (0.5 + 0.5 * half)).sum() / node_share.sum())
+        assert b["tax"] == pytest.approx(weight * a["tax"])
+        assert b["grain_integration_loss"] == pytest.approx((1 - weight) * a["surplus"])
+        assert b["military_grain"] + b["grain_exported"] + b[
+            "grain_integration_loss"
+        ] == pytest.approx(b["surplus"])
+        assert "grain_integration_loss" not in a

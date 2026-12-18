@@ -160,6 +160,7 @@ from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorder
 from eranshahr.systems.common import (
     FAMINE_THRESHOLD,
     FOOD_RATIO,
+    GARRISON,
     MILITARY_GRAIN,
     MILITARY_STRENGTH,
     MOBILIZABLE,
@@ -798,13 +799,44 @@ class BorderModelParams(BorderParams):
     ``κ_u R_u`` there (the conqueror's available soldiers; the rest, ``(1 - κ_u) R_u``, is
     the resistance the load counts), so no person counts for both. The surplus is still
     taxed whole (the tax efficiency of new land is candidate 4's second half)."""
+    holding_exclude_self: bool = False
+    """A new unit is no supply source of its own holding (fix of the double count of
+    ``κ``, ``docs/g6-expansion-diagnosis.md`` §19; needs ``holding_capacity``): the
+    supply factor of the holding load, ``φ_u = exp(-c_u/λ)``, takes ``c_u`` from the
+    polity's supply sources other than ``u`` itself (with ``supply_integration`` ``u``'s
+    node is otherwise a source at ``garrison_cost - λ ln κ_u``, so ``φ_u ≥ κ_u e^{-g/λ}``
+    and ``κ_u`` entered the load twice, through ``1 - κ_u`` and through ``φ_u``; without
+    it, ``u``'s cities). Other new units stay sources at their own ``κ``. The order of
+    ``holding_supply_order`` uses the same ``c_u``. If no other source is left, the
+    polity's other held units at cost 0 (the rule without sources); with none, ``c_u`` =
+    ``∞`` (``φ_u`` = 0: wholly uncovered under ``holding_supply_order``, floored at 1e-12
+    otherwise). The armies' supply (``_potential``) is unchanged: there ``κ`` enters once.
+    Off: ``φ_u`` from all the polity's sources (conditions B1-B4 of §18)."""
+    holding_garrison: bool = False
+    """Candidate 4, second half (costs; ``docs/g6-expansion-diagnosis.md`` §20; needs
+    ``holding_resistance``): the garrison that holds the new land is not free. Each year a
+    polity with new land keeps ``G = min(L, C)`` soldier-equivalents there (the load its
+    garrison capacity covers: the same ``L`` and ``C`` as the holding), published as the
+    state ``garrison``; the polity system with ``PolityParams.garrison_drain`` takes it out
+    of the ``military_strength`` the wars read (the garrison cannot also fight elsewhere:
+    Liberman 1996, Gilpin 1981). ``C`` itself reads the gross strength (the net plus last
+    year's ``G``), so the garrison does not shrink the capacity that sets it. No new
+    coefficient. Off: holding is free (B1-B4)."""
+    holding_taxation: bool = False
+    """Candidate 4, second half (costs; §20; needs ``holding_capacity``): publish the
+    state ``mobilization_weight`` (``κ_u`` on the new land, 1 elsewhere, as
+    ``holding_mobilization``) for ``PolityParams.integrated_taxation``: new land yields
+    its surplus to the tax at ``e_occ + (1 - e_occ) κ_u`` (from the occupier's share to
+    the whole as it is integrated). Off: new land is taxed whole from the year it is
+    ceded."""
     holding_record: bool = False
     """Diagnostic (needs ``holding_capacity``): the tables ``holding`` (per polity and
     year with new land: load, capacity, units, units out of reach) and ``holding_units``
     (per new unit and year: age, ``κ``, supply cost from the polity's sources and from its
     capital alone in units of ``λ``, people, the measure of the load, its load, the hazard,
-    lost). The run is the same either way (one more route search per polity with new land
-    and year)."""
+    lost; with ``holding_exclude_self`` also ``cost_hold``, the cost without the unit as a
+    source, that of the load). The run is the same either way (one more route search per
+    polity with new land and year)."""
 
     def __post_init__(self) -> None:
         if self.max_occupations < 0:
@@ -993,13 +1025,15 @@ class BorderModelParams(BorderParams):
                     "holding_resistance",
                     "holding_supply_order",
                     "holding_mobilization",
+                    "holding_exclude_self",
+                    "holding_taxation",
                     "holding_record",
                 ),
             ),
             (
                 not self.holding_resistance,
                 "needs holding_resistance",
-                ("holding_soldier_share",),
+                ("holding_soldier_share", "holding_garrison"),
             ),
         )
         out = []
@@ -1315,8 +1349,10 @@ class BorderModel(HistoricalBorders):
         if self.params.holding_resistance:  # the herders the polity system raises
             self.optional = (*self.optional, MOBILIZABLE)
         self.outputs = (*self.outputs, WARS_ENDED, MODEL_WARS)
-        if self.params.holding_mobilization:
+        if self.params.holding_mobilization or self.params.holding_taxation:
             self.outputs = (*self.outputs, MOBILIZATION_WEIGHT)
+        if self.params.holding_garrison:
+            self.outputs = (*self.outputs, GARRISON)
         self._reset()
 
     def _reset(self) -> None:
@@ -1326,6 +1362,11 @@ class BorderModel(HistoricalBorders):
         """The rebels of each crisis (by its event id), ``one_revolt_per_crisis``."""
         self._drift: dict[int, NDArray[np.float64]] = {}
         self._costs: dict[tuple[Any, ...], tuple[Any, PolityState, NDArray[np.float64]]] = {}
+        self._rev: tuple[Any, scipy.sparse.csr_matrix] | None = None
+        self._garrison: dict[FeatureId, float] = {}
+        """``holding_garrison``: the garrison published last (the polity system took it out
+        of the strength the border model reads this year)."""
+        self._garrison_new: dict[FeatureId, float] | None = None
         self._treaty_events: list[int] = []
         self._step_treaties: list[int] = []
         self._weariness: dict[FeatureId, float] = {}
@@ -1429,17 +1470,24 @@ class BorderModel(HistoricalBorders):
             p.start if p.start is not None else (p.until if p.until is not None else ctx.t)
         )
         init: dict[str, Any] = {WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
-        if p.holding_mobilization:  # nothing ceded yet: every node raised whole
+        if p.holding_mobilization or p.holding_taxation:  # nothing ceded yet: all whole
             init[MOBILIZATION_WEIGHT] = np.ones(ctx.mesh.n_nodes)
+        if p.holding_garrison:
+            init[GARRISON] = MappingProxyType({})
         return {**out, **init}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         before, started = len(self._ended_early), len(self._model_wars())
         out = super().run(ctx)
         extra: dict[str, Any] = {}
-        if self.params.holding_mobilization and self._mob_weight is not None:
+        weigh = self.params.holding_mobilization or self.params.holding_taxation
+        if weigh and self._mob_weight is not None:
             extra[MOBILIZATION_WEIGHT] = self._mob_weight
             self._mob_weight = None
+        if self.params.holding_garrison and self._garrison_new is not None:
+            extra[GARRISON] = MappingProxyType(dict(self._garrison_new))
+            self._garrison = self._garrison_new
+            self._garrison_new = None
         if len(self._ended_early) != before:
             extra[WARS_ENDED] = MappingProxyType(dict(self._ended_early))
         if len(self._model_wars()) != started:
@@ -1573,16 +1621,7 @@ class BorderModel(HistoricalBorders):
         if integrated:
             out = self._integrated_cost(ctx, state, polity, held, places)
         elif kind == "internal":
-            capital = state.polities[polity].capital
-            seat = self._seat.get(polity) if self.params.capital else None
-            g = param(self.params.garrison_cost)
-            for u in held:
-                for c, node in places.cities[u]:
-                    sources.append(node)
-                    offsets.append(0.0 if c == capital or u == seat else g)
-            if not sources:
-                sources = [places.node[u] for u in held]
-                offsets = [0.0] * len(sources)
+            sources, offsets, _ = self._city_sources(state, polity, held, places)
         else:
             known = set(state.units.ids)
             entry = [u for u in self._entries(polity) if u in known]
@@ -1611,20 +1650,59 @@ class BorderModel(HistoricalBorders):
         exp(-a/τ_I)`` after ``a`` years held (none at ``κ`` = 0); without any source (a
         polity of new land only and no capital), from all its held units at 0 (the rule
         without cities)."""
+        sources, offsets, _ = self._integrated_sources(ctx.t, state, polity, held, places)
+        if not sources:
+            return np.full(ctx.graph.n_nodes, math.inf)
+        return supply_costs_from(ctx.graph, sources, offsets)
+
+    def _city_sources(
+        self, state: PolityState, polity: FeatureId, held: Sequence[FeatureId], places: _Places
+    ) -> tuple[list[int], list[float], list[FeatureId]]:
+        """The internal supply sources without ``supply_integration``: the held units'
+        cities (the capital's, or the seat's, at 0, the others at ``garrison_cost``), else
+        the held units' nodes at 0; graph nodes, offsets and the unit of each."""
+        capital = state.polities[polity].capital
+        seat = self._seat.get(polity) if self.params.capital else None
+        g = param(self.params.garrison_cost)
+        sources: list[int] = []
+        offsets: list[float] = []
+        owners: list[FeatureId] = []
+        for u in held:
+            for c, node in places.cities[u]:
+                sources.append(node)
+                offsets.append(0.0 if c == capital or u == seat else g)
+                owners.append(u)
+        if not sources:
+            sources = [places.node[u] for u in held]
+            offsets = [0.0] * len(sources)
+            owners = list(held)
+        return sources, offsets, owners
+
+    def _integrated_sources(
+        self,
+        t: float,
+        state: PolityState,
+        polity: FeatureId,
+        held: Sequence[FeatureId],
+        places: _Places,
+    ) -> tuple[list[int], list[float], list[FeatureId]]:
+        """The supply sources of :meth:`_integrated_cost`: graph nodes, offsets and the
+        unit of each (all held units at 0 if there is none)."""
         p = self.params
-        t = ctx.t
         lam, tau = param(p.lambda_logistics), param(p.integration_years)
         g = param(p.garrison_cost)
         seat = self._seat.get(polity) if p.capital else None
         capital = state.polities[polity].capital
         sources: list[int] = []
         offsets: list[float] = []
+        owners: list[FeatureId] = []
         for u in held:
             if u == seat or (
                 capital is not None and any(c == capital for c, _ in places.cities[u])
             ):
                 sources.append(places.node[u])
                 offsets.append(0.0)
+                owners.append(u)
                 continue
             rec = self._held_since.get(u)
             age = t - rec[1] if rec is not None and rec[0] == polity else 0.0
@@ -1633,12 +1711,70 @@ class BorderModel(HistoricalBorders):
                 continue
             sources.append(places.node[u])
             offsets.append(g - lam * math.log(kappa))
+            owners.append(u)
         if not sources:
             sources = [places.node[u] for u in held]
             offsets = [0.0] * len(sources)
-        if not sources:
-            return np.full(ctx.graph.n_nodes, math.inf)
-        return supply_costs_from(ctx.graph, sources, offsets)
+            owners = list(held)
+        return sources, offsets, owners
+
+    def _costs_without_self(
+        self,
+        ctx: SystemContext,
+        state: PolityState,
+        polity: FeatureId,
+        units: Sequence[FeatureId],
+        full: NDArray[np.float64],
+        places: _Places,
+    ) -> dict[FeatureId, float]:
+        """``holding_exclude_self``: each of ``units``' internal supply cost at its node
+        from ``polity``'s sources other than the unit itself. ``full`` is the cost from all
+        of them (:meth:`_cost`): where it is below the unit's own offsets, its cheapest
+        route starts at another source and stays; else one reverse search from the unit's
+        node (all such units in one call) gives the least over the other sources."""
+        held = [u for u in state.units.ids if state.controller[u] == polity]
+        if self.params.supply_integration:
+            sources, offsets, owners = self._integrated_sources(ctx.t, state, polity, held, places)
+        else:
+            sources, offsets, owners = self._city_sources(state, polity, held, places)
+        out: dict[FeatureId, float] = {}
+        redo: list[FeatureId] = []
+        for u in units:
+            c = float(full[places.node[u]])
+            own = [o for o, w in zip(offsets, owners, strict=True) if w == u]
+            if own and not c < min(own) - 1e-9 * max(1.0, abs(min(own))):
+                redo.append(u)
+            else:
+                out[u] = c
+        if not redo:
+            return out
+        src = np.asarray(sources, dtype=np.intp)
+        off = np.asarray(offsets, dtype=np.float64)
+        who = np.asarray([str(w) for w in owners], dtype=object)
+        rev = self._reverse_graph(ctx)
+        for k0 in range(0, len(redo), 16):  # rows of n nodes each: in chunks
+            chunk = redo[k0 : k0 + 16]
+            d = scipy.sparse.csgraph.dijkstra(
+                rev, directed=True, indices=[places.node[u] for u in chunk]
+            )
+            for i, u in enumerate(chunk):
+                keep = who != str(u)
+                if keep.any():
+                    out[u] = float(np.min(off[keep] + d[i, src[keep]]))
+                    continue
+                rest = [places.node[v] for v in held if v != u]  # no other source
+                out[u] = float(np.min(d[i, rest])) if rest else math.inf
+        return out
+
+    def _reverse_graph(self, ctx: SystemContext) -> scipy.sparse.csr_matrix:
+        """The routing graph with its arcs reversed (row ``i`` of a search from ``x``: the
+        cost from ``i`` to ``x``), cached per graph."""
+        hit = self._rev
+        if hit is not None and hit[0] is ctx.graph:
+            return hit[1]
+        rev = scipy.sparse.csr_matrix(ctx.graph.to_csgraph().T)
+        self._rev = (ctx.graph, rev)
+        return rev
 
     def _update_holdings(self, state: PolityState, t: float) -> None:
         """The year each unit's controller took it (``supply_integration``): units held
@@ -1784,7 +1920,7 @@ class BorderModel(HistoricalBorders):
                 work = apply(work, lost)
                 work = self._losses(ctx, before, work, apply, ())
                 self._update_capitals(ctx, work)
-            if self.params.holding_mobilization:
+            if self.params.holding_mobilization or self.params.holding_taxation:
                 self._mob_weight = self._mobilization_weight(ctx, work)
         if informed and self.params.table:
             self._record_beliefs(ctx, work)
@@ -3549,6 +3685,10 @@ class BorderModel(HistoricalBorders):
         soldiers = p.holding_resistance
         ordered = p.holding_supply_order
         record = p.holding_record and self.params.table
+        garrison = p.holding_garrison
+        kept: dict[FeatureId, float] = {}
+        if garrison:
+            self._garrison_new = kept  # filled below; empty if no new land
         for u in [u for u, (to, _, _) in self._acquired.items() if state.owner.get(u) != to]:
             del self._acquired[u]  # retaken, seceded or ceded again since
         if not self._acquired:
@@ -3576,20 +3716,24 @@ class BorderModel(HistoricalBorders):
             if not new:
                 continue
             cost = self._cost(ctx, state, pol, "internal")
+            hold_cost: dict[FeatureId, float] | None = None
+            if p.holding_exclude_self:
+                hold_cost = self._costs_without_self(
+                    ctx, state, pol, [u for u, _ in new], cost, places
+                )
             load = 0.0
             terms: list[tuple[FeatureId, float, float, float]] = []  # (u, 1 - κ, c, ℓ)
             for u, w_ in new:
-                c = float(cost[places.node[u]])
+                c = float(cost[places.node[u]]) if hold_cost is None else hold_cost[u]
                 phi = math.exp(-c / lam) if math.isfinite(c) else 0.0
                 term = w_ * measure.get(u, 0.0) / max(phi, 1e-12)
                 if not ordered or math.isfinite(c):
                     load += term
                 terms.append((u, w_, c, term))
-            cap = (
-                param(p.holding_soldier_share) * strength.get(pol, 0.0)
-                if soldiers
-                else r_g * g * strength.get(pol, 0.0)
-            )
+            gross = strength.get(pol, 0.0) + self._garrison.get(pol, 0.0)  # 0 if off
+            cap = param(p.holding_soldier_share) * gross if soldiers else r_g * g * gross
+            if garrison:
+                kept[pol] = min(load, cap)
             if ordered:  # the garrison covers the units cheapest to supply first
                 risk: dict[FeatureId, float] = {}
                 left = cap
@@ -3625,7 +3769,17 @@ class BorderModel(HistoricalBorders):
                     leaving = []
             if record:
                 self._record_holding(
-                    ctx, state, pol, terms, people, measure, risk, load, cap, set(leaving)
+                    ctx,
+                    state,
+                    pol,
+                    terms,
+                    people,
+                    measure,
+                    risk,
+                    load,
+                    cap,
+                    set(leaving),
+                    None if hold_cost is None else {u: float(cost[places.node[u]]) for u, _ in new},
                 )
             if not leaving:
                 continue
@@ -3707,10 +3861,13 @@ class BorderModel(HistoricalBorders):
         load: float,
         cap: float,
         lost: set[FeatureId],
+        full: Mapping[FeatureId, float] | None = None,
     ) -> None:
         """``holding_record``: the ``holding`` row of ``pol`` and the ``holding_units`` rows
         of its new units (no draw; the supply cost from the capital alone is one more route
-        search, for the diagnostics of ``supply_integration``)."""
+        search, for the diagnostics of ``supply_integration``). With ``full`` (the costs
+        from all the polity's sources, ``holding_exclude_self``), ``cost`` is that and
+        ``cost_hold`` the holding's (``terms``), else ``cost`` is the holding's."""
         lam, tau = param(self.params.lambda_logistics), param(self.params.integration_years)
         places = self._places(ctx, state)
         seat = self._seat.get(pol) if self.params.capital else None
@@ -3736,6 +3893,7 @@ class BorderModel(HistoricalBorders):
             units=len(terms),
             unreachable=out,
             lost=len(lost),
+            **({"garrison": min(load, cap)} if self.params.holding_garrison else {}),
         )
         for u, w_, c, term in terms:
             ca = float(alone[places.node[u]]) if alone is not None else math.nan
@@ -3745,7 +3903,8 @@ class BorderModel(HistoricalBorders):
                 polity=str(pol),
                 age=-tau * math.log(w_),
                 kappa=1.0 - w_,
-                cost=c / lam,
+                cost=(c if full is None else full[u]) / lam,
+                **({} if full is None else {"cost_hold": c / lam}),
                 cost_capital=ca / lam,
                 people=people.get(u, 0.0),
                 measure=measure.get(u, 0.0),
