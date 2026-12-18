@@ -90,10 +90,12 @@ def variant_changes(name: str) -> dict[str, Any]:
         out["intensity"] = dict(THRESHOLDS) if name.endswith("-g") else {}
         out["planting"] = "optimal" if name.startswith("int") else "proportional"
         out["over"] = "land" if name.startswith(("land", "slope", "comb")) else "arable"
-        if name.startswith("comb"):  # §2k: + all farm workers, seasonal labour
+        if name.startswith("comb"):  # §2k (also combslope-*): all farm workers, seasons
             out["workers"] = "farm"
             out["seasons"] = dict(SEASONS)
             out["steep_upkeep"] = 1.0  # slope through δ (no Δg); no value for f yet
+        if name.startswith("combslope"):  # §2m: the erosion-based f
+            out["steep_upkeep"] = STEEP_EROSION
         if name.startswith("slope"):
             out["steep_upkeep"] = STEEP_UPKEEP
     return out
@@ -116,6 +118,10 @@ STEEP_UPKEEP = 1.0 + (5.0 + 420.0 / 20.0) / 165.0
 """§2j: ``f`` = the steep share's upkeep over the gentle share's: weeding ``δ_c`` plus
 terrace repair (about 5 person-days/ha/yr) and construction (about 420 person-days/ha)
 spread over 20 years (WOCAT 1411, one case; the 20 years a placeholder): about 1.16."""
+STEEP_EROSION = 2.4
+"""§2m: ``f`` from erosion without terraces: continuous low-input cropping on 13-34 %
+slopes reaches the yield threshold 1.75-3.4 times sooner than on 1-2 % slopes (FAO 2019
+Table 4 citing Stocking 2003; secondary, confounded with soil); geometric mean."""
 STEEP_SHIFT = 0.66
 """§2i: ``Δg`` on the steep share (slope >= 0.15) of the land: terraced fields are
 permanently cultivated (Ruthenberg's R > 66); (placeholder; order only: terraces cost labour,
@@ -123,7 +129,7 @@ WOCAT 1411)."""
 
 INTENSITY_VARIANTS = (
     "int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g", "slope-g0", "slope-g",
-    "comb-g0", "comb-g",
+    "comb-g0", "comb-g", "combslope-g0", "combslope-g",
 )  # fmt: skip
 SEASONS: dict[str, str] = {
     "rain": "winter", "stream": "winter", "canal": "winter", "qanat": "winter",

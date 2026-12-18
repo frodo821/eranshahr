@@ -941,6 +941,25 @@ Bogaard 2004、Clark & Haswell 1970、Ruthenberg 1980、FAO SB24、Kennett・Pip
   *Global Ecology and Biogeography*, 19, 607–620. https://doi.org/10.1111/j.1466-8238.2010.00551.x — 要旨（作物暦、季節の労働）。
 - Portmann, F. T., Siebert, S., & Döll, P. (2010). MIRCA2000—Global monthly irrigated and rainfed crop areas around the year 2000.
   *Global Biogeochemical Cycles*, 24. https://doi.org/10.1029/2008GB003435 — 要旨。
+- FAO (2019). *Soil erosion: the greatest challenge for sustainable soil management* (D. Pennock). FAO, Rome. ISBN
+  978-92-5-131426-5（DOI 無し）— 本文 p. 11 §1.4.1、p. 16 Table 4（Stocking 2003 の二次）、p. 65 §6.4。Stocking, M. A. (2003).
+  Tropical soils and food security: the next 50 years. *Science*, 302, 1356–1359. https://doi.org/10.1126/science.1088579 — DOI だけ。
+- Montgomery, D. R. (2007). Soil erosion and agricultural sustainability. *PNAS*, 104, 13268–13272.
+  https://doi.org/10.1073/pnas.0611508104 — 本文 Table 1、Fig. 3。
+- Wischmeier, W. H., & Smith, D. D. (1978). *Predicting Rainfall Erosion Losses*. USDA Agriculture Handbook 537（DOI 無し）— 本文
+  pp. 12–14、式 5。
+- FAO & IIASA (2012). *GAEZ v3.0 Model Documentation*（DOI 無し）— 本文 §6.5、Table 6-11 p. 79。
+- Pimentel, D., et al. (1995). *Science*, 267, 1117–1123. https://doi.org/10.1126/science.267.5201.1117 — 要旨。Pimentel, D., &
+  Burgess, M. (2013). Soil erosion threatens food production. *Agriculture*, 3, 443–463. https://doi.org/10.3390/agriculture3030443 —
+  本文 pp. 446、448（食い違い）。
+- den Biggelaar, C., Lal, R., Wiebe, K., & Breneman, V. (2003). *Advances in Agronomy*, 81, 1–48.
+  https://doi.org/10.1016/S0065-2113(03)81001-5 ；同 Part II https://doi.org/10.1016/S0065-2113(03)81002-7 — 要旨。
+- Bakker, M. M., Govers, G., Kosmas, C., et al. (2005). Soil erosion as a driver of land-use change. *Agriculture, Ecosystems &
+  Environment*, 105, 467–481. https://doi.org/10.1016/j.agee.2004.07.009 — 要旨。
+- Valentin, C., et al. (2008). Runoff and sediment losses from 27 upland catchments in Southeast Asia. *Agriculture, Ecosystems &
+  Environment*, 128, 225–238. https://doi.org/10.1016/j.agee.2008.06.004 — 要旨。Ribolzi, O., et al. (2017). *Scientific Reports*, 7,
+  3987. https://doi.org/10.1038/s41598-017-04385-2 — 本文 Results・Fig. 2e。
+- Hudson, N. W. (1987). *Soil and Water Conservation in Semi-arid Areas*. FAO Soils Bulletin 64（DOI 無し）— 本文 §4.3.2、§4.3.4。
 - Mallory, W. H. (1926). *China: Land of Famine*. American Geographical Society（DOI 無し）— p. 1。
 - Alfani, G., & Ó Gráda, C. (Eds.) (2017). *Famine in European History*. Cambridge UP. https://doi.org/10.1017/9781316841235 —
   第 1 章・Table 1.1、p. 8。
