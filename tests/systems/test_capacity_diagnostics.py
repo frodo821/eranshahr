@@ -1,0 +1,101 @@
+"""The diagnostic overrides of the carrying-capacity study (``docs/p7-cap.md``): the
+intensification cap (``ProductionParams.intensity_cap``) and the arable scale
+(``CroplandParams.arable_scale``). Both are off by default."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+from systems_support import make_world, uniform_population
+
+from eranshahr.engine import Simulation
+from eranshahr.layers import ConstantLayer
+from eranshahr.mesh.spec import rectangle_mesh
+from eranshahr.systems import ProductionParams, ProductionSystem
+from eranshahr.systems.common import LIVELIHOODS, POPULATION
+from eranshahr.systems.cropland import CROPLAND, CroplandParams
+from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS, WorldLandParams
+from eranshahr.systems.production import (
+    factor_shares,
+    food_capacity,
+    output,
+    subsistence_population,
+)
+
+H = 100_000.0
+NAMES = [lv.name for lv in WORLD_LIVELIHOODS]
+CROPS = [i for i, lv in enumerate(WORLD_LIVELIHOODS) if lv.labour_days is not None]
+FIXED = tuple(0.5 if n in ("rain", "stream") else 0.0 for n in NAMES)
+
+
+def world(**values: float) -> Any:
+    mesh = rectangle_mesh((0.0, 0.0, 6 * H, 2 * H), 6, 2)
+    kw: dict[str, Any] = {"cropland_fraction": 0.0, **values}
+    return make_world(mesh, layers=[ConstantLayer("elevation", 200.0)], **kw)
+
+
+def run(years: float = 3.0, density: float = 200e-6, **kw: Any) -> Simulation:
+    opts: dict[str, Any] = {
+        "livelihoods": WORLD_LIVELIHOODS,
+        "world": WorldLandParams(),
+        "cropland": CroplandParams(),
+        "labour_shares": FIXED,
+    }
+    opts.update(kw)
+    w = world(land_fraction=0.5)
+    sim = Simulation(w, [ProductionSystem(ProductionParams(**opts))], t0=0.0, t1=years, seed=0,
+                     initial={POPULATION: uniform_population(w, density)})  # fmt: skip
+    return sim.run()
+
+
+def test_output_and_factor_shares_with_the_cap() -> None:
+    lam = np.array([[100.0], [50.0]])
+    ref = np.array([[10.0], [10.0]])
+    a = np.array([0.5, 0.5])
+    lab = np.array([[40.0], [5.0]])
+    cap = np.array([2.0, np.inf])
+    y = output(lam, ref, a, lab, cap)
+    assert y[0, 0] == pytest.approx(100.0 * 2.0**0.5)
+    assert y[1, 0] == pytest.approx(output(lam, ref, a, lab)[1, 0])
+    sig = factor_shares(lam, ref, a, lab / 45.0, np.array([45.0]), cap)
+    assert sig[0, 0] == 0.0
+    assert sig[1, 0] == pytest.approx(1.0)
+
+
+def test_subsistence_and_food_capacity_with_the_cap() -> None:
+    """One crop, no other livelihood: with the cap at the reference the food is ``Λ`` and
+    feeds ``Λ / need`` (the idle people included); uncapped it is G4's closed form."""
+    need, sigma, a = 250.0, 0.1, 0.65
+    lam, ref = np.array([[880.0 * 80.0]]), np.array([[80.0]])
+    free = subsistence_population(lam, ref, np.array([a]), need, nonfarm=sigma)[0]
+    assert free == pytest.approx(ref[0, 0] / 0.9 * (0.9 * 880.0 / need) ** (1 / a), rel=1e-6)
+    capped = subsistence_population(lam, ref, np.array([a]), need, nonfarm=sigma,
+                                    cap=np.array([1.0]))[0]  # fmt: skip
+    assert capped == pytest.approx(lam[0, 0] / need, rel=1e-6)
+    kf = food_capacity(lam, ref, np.array([a]), np.array([[1.0]]), np.array([200.0]), need,
+                       nonfarm=sigma, steps=8, cap=np.array([1.0]))[0]  # fmt: skip
+    assert kf == pytest.approx(lam[0, 0] / need, rel=1e-6)
+
+
+def test_off_by_default_and_the_cap_in_a_run() -> None:
+    base = run()
+    again = run(intensity_cap=None)
+    for name in ("population", CROPLAND):
+        assert np.array_equal(np.asarray(base.state[name].value),
+                              np.asarray(again.state[name].value))  # fmt: skip
+    capped = run(intensity_cap=1.0)
+    live = capped.state[LIVELIHOODS].value
+    lam, ref = np.asarray(live.potential)[CROPS], np.asarray(live.reference)[CROPS]
+    y = np.asarray(live.output)[CROPS]
+    assert (y <= lam * (1.0 + 1e-12)).all()  # no output beyond the reference intensity
+    lab = np.asarray(live.labour)[CROPS].sum(0)
+    assert (lab > 2.0 * ref.sum(0)).all()  # the labour is there, it earns nothing more
+
+
+def test_arable_scale() -> None:
+    sim = run(cropland=CroplandParams(arable_scale=0.4))
+    assert np.asarray(sim.state[CROPLAND].value) == pytest.approx(0.2)
+    with pytest.raises(ValueError, match="arable_scale"):
+        run(cropland=CroplandParams(arable_scale=1.5), years=1.0)

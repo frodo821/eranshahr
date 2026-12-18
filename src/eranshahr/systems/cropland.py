@@ -77,6 +77,11 @@ class CroplandParams:
     small cropland with ample runoff is watered whole) or ``"arable"`` (the fields are
     spread over the arable land: the cropland's watered share is the arable land's)."""
 
+    arable_scale: Param | None = None
+    """Diagnostic only (``docs/p7-cap.md``; ``None``, the default: nothing changes): a
+    uniform factor on the arable share ``A`` (a stand-in for the land the climate and
+    slope allow but the soil does not; not a mechanism of the model)."""
+
     def __post_init__(self) -> None:
         if self.water not in ("cropland", "arable"):
             raise ValueError(f"water must be 'cropland' or 'arable', got {self.water!r}")
