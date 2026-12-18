@@ -22,7 +22,8 @@ persons migration sent; :class:`~eranshahr.systems.movement.ExchangeFlows` and
 ``record_flows``), ``I_jk`` came from nodes that know ``k`` and put at
 least ``s_min`` of their farm labour into it (the livelihoods whose ``crop`` is one of
 ``carriers[k]``: the horse rides with the herders). Where ``k`` is not yet known and
-``I_jk >= I_min`` it becomes known with probability ``1 - exp(-I_jk / I_0)``: one uniform
+``I_jk >= I_min`` (default 0: any arrival) it becomes known with probability
+``1 - exp(-I_jk / I_0)``: one uniform
 per node and key, ``node_uniforms(b, j)`` with ``b`` one 64-bit draw from
 ``ctx.substream("p7.crop", k, t)`` (a counter-based hash of the node index, so adding a node
 or a key shifts no other draw and no generator is made per node).
@@ -111,8 +112,11 @@ class CropKnowledgeParams:
     """``s_min``: the share of a node's farm labour in a key's livelihoods from which its
     emigrants carry the key (a tenth: a practice of many households, not of a few;
     【仮置】)."""
-    inflow_min: Param = 1.0
-    """``I_min`` (persons a year): fewer carriers arriving teach nothing (【仮置】)."""
+    inflow_min: Param = 0.0
+    """``I_min`` (persons a year): fewer carriers arriving teach nothing. 0: no threshold
+    (the owner's decision of 2026-12-18, proposed after the trial's speeds were seen: a
+    per-step threshold depends on the time step, the hazard ``1 - exp(-I/I_0)`` does not;
+    ``docs/p7-agri.md`` §3). The design's 1 person a year remains a choice."""
     inflow_scale: Param = 100.0
     """``I_0`` (persons a year): carriers arriving whose knowledge takes hold with
     probability ``1 - 1/e`` within the year (a band to a few households; 【仮置】)."""

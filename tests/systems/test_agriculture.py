@@ -211,7 +211,8 @@ def test_spread_follows_the_flows_not_distance() -> None:
     assert not kc.known[far, kc.index("winter_cereals")]
     # below I_min nothing; carriers below s_min carry nothing
     f = Flows(np.array([src]), np.array([far]), np.array([0.5]))
-    assert not _spread(f, years=20).known[far, 0]
+    assert not _spread(f, years=20, inflow_min=1.0).known[far, 0]
+    assert CropKnowledgeParams().inflow_min == 0.0
     f = Flows(np.array([src]), np.array([far]), np.array([1000.0]))
     assert not _spread(f, share_min=1.5).known[far, 0]
     # the horse rides with the herders, not with the farmers

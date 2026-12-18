@@ -774,6 +774,34 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
 - Steele, G. L., Lea, D., & Flood, C. H. (2014). Fast splittable pseudorandom number generators. In *Proceedings of the
   2014 ACM International Conference on Object Oriented Programming Systems Languages & Applications* (OOPSLA), 453–472.
   https://doi.org/10.1145/2660193.2660195 — splitmix64（`systems/agriculture.py` の `node_uniforms`）。
+- **仕組みの文献の裏付け（`docs/p7-agri.md` §8）**：
+  Fort, J. (2012). Synthesis between demic and cultural diffusion in the Neolithic transition in Europe. *PNAS*, 109,
+  18669–18673. https://doi.org/10.1073/pnas.1200662109 — 要旨、Fig. 1（C = 1.0–10.9）、Methods 式 7–8。
+  Fort, J. (2015). Demic and cultural diffusion propagated the Neolithic transition across different regions of Europe.
+  *Journal of the Royal Society Interface*, 12, 20150166. https://doi.org/10.1098/rsif.2015.0166 — 要旨、式 2.3。
+  Ammerman, A. J., & Cavalli-Sforza, L. L. (1971). Measuring the rate of spread of early farming in Europe. *Man*, 6, 674.
+  https://doi.org/10.2307/2799190 ；(1984). *The Neolithic Transition and the Genetics of Populations in Europe*. Princeton
+  University Press. https://doi.org/10.1515/9781400853113 （どちらも DOI だけ）。
+  Skoglund, P., et al. (2012). *Science*, 336, 466–469. https://doi.org/10.1126/science.1216304 ；Haak, W., et al. (2015).
+  *Nature*, 522, 207–211. https://doi.org/10.1038/nature14317 ；Mathieson, I., et al. (2015). *Nature*, 528, 499–503.
+  https://doi.org/10.1038/nature16152 ；Lazaridis, I., et al. (2016). *Nature*, 536, 419–424.
+  https://doi.org/10.1038/nature19310 ；Olalde, I., et al. (2018). *Nature*, 555, 190–196. https://doi.org/10.1038/nature25738 。
+  Dickau, R., Ranere, A. J., & Cooke, R. G. (2007). Starch grain evidence for the preceramic dispersals of maize and root
+  crops into tropical dry and humid forests of Panama. *PNAS*, 104, 3651–3656. https://doi.org/10.1073/pnas.0611605104
+  Bass, F. M. (1969). A new product growth for model consumer durables. *Management Science*, 15, 215–227.
+  https://doi.org/10.1287/mnsc.15.5.215 ；Granovetter, M. (1978). Threshold models of collective behavior. *American Journal
+  of Sociology*, 83, 1420–1443. https://doi.org/10.1086/226707 ；Henrich, J. (2001). Cultural transmission and the diffusion
+  of innovations. *American Anthropologist*, 103, 992–1013. https://doi.org/10.1525/aa.2001.103.4.992 ；Cavalli-Sforza, L. L.,
+  & Feldman, M. W. (1981). *Cultural Transmission and Evolution*. Princeton University Press.
+  https://doi.org/10.1515/9780691209357 （この 4 つは DOI だけ）。Anthony, D. W. (2007). *The Horse, the Wheel, and Language*.
+  Princeton University Press. https://doi.org/10.1515/9781400831104 （Crossref の年は 2008、DOI だけ）。
+- **要確認の年代の裏付け（同 §8）**：Fuller, D. Q., et al. (2021). Transition from wild to domesticated pearl millet
+  (*Pennisetum glaucum*) revealed in ceramic temper at three Middle Holocene sites in northern Mali. *African Archaeological
+  Review*, 38, 211–230. https://doi.org/10.1007/s10437-021-09428-8 ；Yacobaccio, H. D. (2021). The domestication of South
+  American camelids: a review. *Animal Frontiers*, 11, 43–51. https://doi.org/10.1093/af/vfaa065 ；Mengoni Goñalons, G. L.
+  (2008). Camelids in ancient Andean societies. *Quaternary International*, 185, 59–68.
+  https://doi.org/10.1016/j.quaint.2007.05.022 （DOI だけ）；Isendahl, C. (2011). The domestication and early spread of manioc
+  (*Manihot esculenta* Crantz). *Latin American Antiquity*, 22, 452–468. https://doi.org/10.7183/1045-6635.22.4.452 。
 - 照合したが値を読めなかったもの：Fuller, Asouti & Purugganan (2012). *Vegetation History and Archaeobotany*, 21, 131–145.
   https://doi.org/10.1007/s00334-011-0329-8（要確認）。Champion, L., & Fuller, D. Q. (2018). In *Plants and People in the
   African Past* (pp. 529–547). https://doi.org/10.1007/978-3-319-89839-1_23（既存、本文は要確認）。

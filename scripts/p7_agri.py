@@ -182,12 +182,21 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--worlds", nargs="+", default=["strip", "gap", "desert"])
     ap.add_argument("--sea-passable", action="store_true", help="gap: migration may cross")
+    ap.add_argument(
+        "--defaults", action="store_true", help="only the system's defaults (exchange, I_min)"
+    )
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     res: dict[str, Any] = {"years": a.years, "runs": []}
+    from eranshahr.engine.system import param
+    from eranshahr.systems import CropKnowledgeParams
+
+    d = CropKnowledgeParams()
+    exchanges = (d.exchange,) if a.defaults else ("one_way", "net")
+    i_mins = (param(d.inflow_min),) if a.defaults else (1.0, 0.0)
     for world_kind in a.worlds:
-        for exchange in ("one_way", "net"):
-            for i_min in (1.0, 0.0):
+        for exchange in exchanges:
+            for i_min in i_mins:
                 for seed in range(a.seeds):
                     t = time.perf_counter()
                     sim, xy, land, prc = build(
