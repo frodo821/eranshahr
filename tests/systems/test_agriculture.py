@@ -36,6 +36,7 @@ from eranshahr.systems import (
     ProductionSystem,
 )
 from eranshahr.systems.agriculture import (
+    INFLOW_SCALE_BAND,
     KnownCrops,
     carrier_shares,
     node_uniforms,
@@ -220,6 +221,22 @@ def test_spread_follows_the_flows_not_distance() -> None:
     assert not kc.known[far, kc.index("horse")]
 
 
+def test_p7_4_values() -> None:
+    """The owner's P7-4 values (2026-12-18, docs/p7-fix.md §5)."""
+    by = {c.name: c for c in DOMESTICATION_CENTRES}
+    manioc = by["South-western Amazonia (manioc)"]
+    assert manioc.completion == 9_000.0
+    assert manioc.completion_range == (10_000.0, 7_000.0)
+    assert manioc.year == 1950.0 - 9_000.0
+    assert any("Isendahl 2011" in s for s in manioc.sources)
+    assert by["Central Andes (llama, alpaca)"].completion == 4_000.0
+    assert by["Central Balsas valley (maize)"].completion == 8_700.0
+    assert CropKnowledgeParams().inflow_scale == 10.0
+    assert INFLOW_SCALE_BAND == (3.0, 35.0)
+    # Fort 2012's T / C (C 1.0-10.9 per generation, T 29-35 years) brackets the band
+    assert 29.0 / 10.9 < INFLOW_SCALE_BAND[0] < 10.0 < INFLOW_SCALE_BAND[1] <= 35.0 / 1.0
+
+
 def test_spread_probability_and_determinism() -> None:
     mesh = strip(4, 1)
     x = np.asarray(mesh.nodes)[:, 0]
@@ -231,7 +248,8 @@ def test_spread_probability_and_determinism() -> None:
         mesh_w = make_world(mesh)
         c = centre(0.5 * H, year=-10.0)
         sim = Simulation(mesh_w, [Movers(f, mesh.n_nodes),
-                                  CropKnowledge(CropKnowledgeParams(centres=(c,)))],
+                                  CropKnowledge(CropKnowledgeParams(centres=(c,),
+                                                                    inflow_scale=100.0))],
                          t0=0.0, t1=60.0, seed=seed, initial={}).run()  # fmt: skip
         kc = sim.state[KNOWN_CROPS].value
         years.append(kc.since[far, kc.index("winter_cereals")])
