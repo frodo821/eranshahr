@@ -188,6 +188,31 @@ def test_intensity_leaves_the_foragers_their_land() -> None:
     live, live0 = sim.state[LIVELIHOODS].value, base.state[LIVELIHOODS].value
     other = [i for i, lv in enumerate(WORLD_LIVELIHOODS) if lv.labour_days is None]
     crop, crop0 = np.asarray(sim.state[CROPLAND].value), np.asarray(base.state[CROPLAND].value)
-    assert crop.max() < 0.01 and crop0.max() < 0.01  # tiny fields in both
+    assert crop.max() < 0.01  # tiny fields in both
+    assert crop0.max() < 0.01
     lam, lam0 = np.asarray(live.potential)[other], np.asarray(live0.potential)[other]
     assert lam == pytest.approx(lam0, rel=0.02)
+
+
+def test_proportional_planting() -> None:
+    """The owner's rule: ``w_i = p_i / Σ p`` with ``p_i ~ Λ_i clamp(A - g_i)``; the planted
+    share of a node is ``Σ w_i σ_i <= 1`` of its arable land."""
+    from eranshahr.systems.cropland import INTENSITY, IntensityParams
+
+    with pytest.raises(ValueError, match="planting"):
+        IntensityParams(planting="max")
+    ip = IntensityParams(thresholds={"paddy": 0.66}, planting="proportional")
+    sim = run(years=20.0, density=50e-6, labour_shares=None,
+              cropland=CroplandParams(intensity=ip))  # fmt: skip
+    a = np.asarray(sim.state[INTENSITY].value)
+    c = np.asarray(sim.state[CROPLAND].value)
+    assert (a > 0).all()
+    assert (c > 0).all()
+    assert (c <= 0.5 * np.minimum(a, 1.0) + 1e-12).all()
+    opt = run(
+        years=20.0,
+        density=50e-6,
+        labour_shares=None,
+        cropland=CroplandParams(intensity=IntensityParams(thresholds={"paddy": 0.66})),
+    )
+    assert not np.array_equal(c, np.asarray(opt.state[CROPLAND].value))

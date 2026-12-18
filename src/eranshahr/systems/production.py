@@ -2187,7 +2187,14 @@ class ProductionSystem(System):
                 + (1.0 - a[:, None]) * np.log(he)
             )
         log_c = np.where(ok & np.isfinite(log_c), log_c, -np.inf)
-        w = plant_shares(log_c, a)
+        if ip.planting == "proportional":
+            # c_i = nu_i Λ_i / (need × arable km²): persons a km² of crop i feeds at the
+            # reference labour; need and the area are common to a node, so w ~ Λ_i σ_i
+            pk = np.where(ok, big_l * planted, 0.0)
+            tot = pk.sum(axis=0)
+            w = np.where(tot[None, :] > 0, pk / np.where(tot > 0, tot, 1.0)[None, :], 0.0)
+        else:
+            w = plant_shares(log_c, a)
         f = w * planted  # the share of the arable land each crop is planted on
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
         lam[crops] *= f

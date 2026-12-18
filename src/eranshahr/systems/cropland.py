@@ -93,6 +93,14 @@ class IntensityParams:
     """``upsilon``, ``δ_c`` and ``κ`` of the equation."""
     thresholds: Mapping[str, float] = field(default_factory=dict)
     """``g_i`` by livelihood name (dimensionless; missing: 0)."""
+    planting: str = "optimal"
+    """How ``w`` is set: ``"optimal"`` (the food-maximising shares, :func:`plant_shares`,
+    §2f) or ``"proportional"`` (the owner's rule, §2h: ``w_i = p_i / Σ p_k`` with
+    ``p_i = c_i clamp(A - g_i, 0, 1)``, ``c_i`` the persons a km² of crop ``i`` feeds)."""
+
+    def __post_init__(self) -> None:
+        if self.planting not in ("optimal", "proportional"):
+            raise ValueError(f"planting must be 'optimal' or 'proportional', got {self.planting!r}")
 
 
 @dataclass(frozen=True)

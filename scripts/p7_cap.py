@@ -86,8 +86,9 @@ def variant_changes(name: str) -> dict[str, Any]:
         out["labour_days"] = dict(LABOUR_DAYS)
     if name == "stock":  # the owner's candidate, values docs/p7-cap.md §2d
         out["stock"] = True
-    if name in ("int-g0", "int-g"):  # the owner's equation, A an intensity (§2f)
-        out["intensity"] = dict(THRESHOLDS) if name == "int-g" else {}
+    if name in ("int-g0", "int-g", "prop-g0", "prop-g"):  # A an intensity (§2f, §2h)
+        out["intensity"] = dict(THRESHOLDS) if name.endswith("-g") else {}
+        out["planting"] = "proportional" if name.startswith("prop") else "optimal"
     return out
 
 
@@ -105,7 +106,7 @@ THRESHOLDS: dict[str, float] = {
 }  # fmt: skip
 """§2f: ``g_i`` at Ruthenberg's class bounds (shifting < 33, fallow 33-66, permanent > 66)."""
 
-VARIANTS = ("base", *FACTORS, "all", "stock", "int-g0", "int-g")
+VARIANTS = ("base", *FACTORS, "all", "stock", "int-g0", "int-g", "prop-g0", "prop-g")
 
 
 def production_params(prod: Any, changes: dict[str, Any]) -> Any:
@@ -145,7 +146,8 @@ def scenario_for(changes: dict[str, Any]) -> Any:
 
         sp = StockParams(efficiency=A2_PER_DENSITY * UPKEEP / TAU_S, upkeep=UPKEEP,
                          reversion=1.0 / (UPKEEP * TAU_S))  # fmt: skip
-        cp = dataclasses.replace(cp, intensity=IntensityParams(sp, changes["intensity"]))
+        ip = IntensityParams(sp, changes["intensity"], changes.get("planting", "optimal"))
+        cp = dataclasses.replace(cp, intensity=ip)
     opts = dataclasses.replace(o, cropland=cp)
 
     class Variant(P7Farmers):
