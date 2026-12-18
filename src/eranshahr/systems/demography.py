@@ -64,6 +64,7 @@ from eranshahr.systems.common import (
     POLITIES,
     POLITY_STATE,
     POPULATION,
+    VITAL,
     WAR_PRESSURE,
     cached,
     membership,
@@ -134,6 +135,9 @@ class DemographyParams:
     famine_event_min: float = 1_000.0
     """Famine deaths (persons) in a polity and step that make an event."""
     polities: str = POLITIES
+    vital_state: bool = False
+    """Write the state ``vital`` (each node's births and deaths of the step, persons; P7-5's
+    population groups read it). A record: the population is the same either way."""
 
 
 def vital_rates(
@@ -159,7 +163,7 @@ class DemographySystem(System):
         self.name = name
         self.inputs = (FOOD_RATIO, HARVEST)
         self.optional = (FOOD_CAPACITY, WAR_PRESSURE, POLITY_STATE)
-        self.outputs = (POPULATION,)
+        self.outputs = (POPULATION, VITAL) if self.params.vital_state else (POPULATION,)
         self.step = 1.0
 
     def _shock_mask(self, ctx: SystemContext, shock: MortalityShock) -> NDArray[np.bool_]:
@@ -283,6 +287,12 @@ class DemographySystem(System):
                     ),
                 ),
             )
+        if p.vital_state:
+            born = survivors * births * dt
+            return {
+                POPULATION: Update(new, nodal),
+                VITAL: {"births": born, "deaths": pop + born - new},
+            }
         return {POPULATION: Update(new, nodal)}
 
     def _famine_event(

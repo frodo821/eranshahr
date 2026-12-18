@@ -104,6 +104,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "borders": "eranshahr.systems.borders:BorderSystem",
         "demography": "eranshahr.systems.demography:DemographySystem",
         "diffusion": "eranshahr.systems.movement:Diffusion",
+        "groups": "eranshahr.systems.groups:GroupsSystem",
         "local_exchange": "eranshahr.systems.movement:LocalExchange",
         "migration": "eranshahr.systems.movement:Migration",
         "polity": "eranshahr.systems.polity:PolitySystem",
