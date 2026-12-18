@@ -84,10 +84,12 @@ def variant_changes(name: str) -> dict[str, Any]:
         out["arable_scale"] = ARABLE_SCALE
     if "f4" in on:
         out["labour_days"] = dict(LABOUR_DAYS)
+    if name == "stock":  # the owner's candidate, values docs/p7-cap.md §2d
+        out["stock"] = True
     return out
 
 
-VARIANTS = ("base", *FACTORS, "all")
+VARIANTS = ("base", *FACTORS, "all", "stock")
 
 
 def production_params(prod: Any, changes: dict[str, Any]) -> Any:
@@ -118,6 +120,10 @@ def scenario_for(changes: dict[str, Any]) -> Any:
     cp = o.cropland
     if changes.get("arable_scale") is not None:
         cp = dataclasses.replace(cp, arable_scale=changes["arable_scale"])
+    if changes.get("stock"):
+        from eranshahr.systems.cropland import StockParams
+
+        cp = dataclasses.replace(cp, stock=StockParams())
     opts = dataclasses.replace(o, cropland=cp)
 
     class Variant(P7Farmers):
@@ -483,9 +489,9 @@ def cmd_analyse(args: argparse.Namespace) -> None:
             n = Path(run).name
             one[n] = math.log(pb / res["runs"][n][t]["population"])
         entry: dict[str, Any] = {"ln_base_over_variant": one, "ln_rise_base": math.log(pb / p0)}
-        alls = [n for n in one if n.endswith("all")]
+        alls = [n for n in one if "all" in n]
         if alls:
-            singles = [n for n in one if not n.endswith("all")]
+            singles = [n for n in one if "all" not in n]
             entry["interaction"] = one[alls[0]] - sum(one[n] for n in singles)
         dec[t] = entry
     res["run_decomposition"] = dec

@@ -111,3 +111,29 @@ def test_the_cap_leaves_the_frontier_alone() -> None:
     assert c0.max() < 0.5  # never at the bound
     assert c0.sum() > 0
     assert c1 == pytest.approx(c0, rel=1e-6)
+
+
+def test_stock_step_relaxes_as_the_owner_equation() -> None:
+    """``dA/dt = (upsilon/δ) n/A - κδA``: the equilibrium ``(1/δ) sqrt(upsilon n / κ)``, the exact
+    relaxation of ``A²`` at the rate ``2κδ``, and a small explicit step agrees."""
+    from eranshahr.systems.cropland import stock_step
+
+    u, d, k = 2.64e-3, 165.0, 1.0 / (165.0 * 25.0)
+    n = np.array([0.0, 4.0, 100.0])
+    star = np.sqrt(u * n / k) / d
+    far = stock_step(np.array([0.3, 0.0, 0.0]), n, u, d, k, dt=5000.0)
+    assert far == pytest.approx(star, rel=1e-9, abs=1e-12)
+    a0 = np.array([0.05, 0.05, 0.05])
+    one = stock_step(a0, n, u, d, k, dt=1e-3)
+    explicit = a0 + 1e-3 * ((u / d) * n / a0 - k * d * a0)
+    assert one == pytest.approx(explicit, rel=1e-6)
+
+
+def test_stock_cropland_in_a_run() -> None:
+    from eranshahr.systems.cropland import StockParams
+
+    sim = run(years=40.0, density=50e-6, labour_shares=None,
+              cropland=CroplandParams(stock=StockParams()))  # fmt: skip
+    c = np.asarray(sim.state[CROPLAND].value)
+    assert (c > 0).all()
+    assert (c <= 0.5 + 1e-12).all()

@@ -43,17 +43,34 @@ from eranshahr.core.uncertain import Param
 __all__ = [
     "CROPLAND",
     "CroplandParams",
+    "StockParams",
     "arable_fraction",
     "area_per_person",
     "crop_keys",
     "cropland_step",
     "seed_mask",
+    "stock_step",
     "worked_area",
 ]
 
 CROPLAND: Final = "cropland"
 """State: the worked cropland per node as a share of the node's area, ``(N,)``
 (:class:`CroplandParams`; the seed of the potential not included)."""
+
+
+@dataclass(frozen=True)
+class StockParams:
+    """The owner's candidate equation of the cultivated share ``A`` of a node (2026-12-19,
+    ``docs/p7-cap.md`` §5): ``dA/dt = (upsilon / δ_c) n / A - κ δ_c A`` with ``n`` the crop
+    labour per km² of the node. Units: ``δ_c`` person-days of upkeep per ha a year,
+    ``κ δ_c`` per year, ``upsilon`` such that ``upsilon n / δ_c`` is per year. Off by default."""
+
+    efficiency: Param = 2.64e-3
+    """``upsilon`` (【仮置】, docs/p7-cap.md §2d)."""
+    upkeep: Param = 165.0
+    """``δ_c`` (person-days/ha/yr, docs/p7-cap.md §2d)."""
+    reversion: Param = 1.0 / (165.0 * 25.0)
+    """``κ`` (``κ δ_c = 1 / τ_s``, docs/p7-cap.md §2d)."""
 
 
 @dataclass(frozen=True)
@@ -81,6 +98,11 @@ class CroplandParams:
     """Diagnostic only (``docs/p7-cap.md``; ``None``, the default: nothing changes): a
     uniform factor on the arable share ``A`` (a stand-in for the land the climate and
     slope allow but the soil does not; not a mechanism of the model)."""
+
+    stock: StockParams | None = None
+    """The owner's candidate (``docs/p7-cap.md`` §5; ``None``, the default: the rule
+    above): the cropland is a stock moved by opening and abandonment, :func:`stock_step`,
+    in place of the area the labour works."""
 
     def __post_init__(self) -> None:
         if self.water not in ("cropland", "arable"):
@@ -144,6 +166,28 @@ def cropland_step(
 
     r = np.where(target > prev, rate(clearing_years), rate(abandon_years))
     out: NDArray[np.float64] = prev + (target - prev) * r
+    return out
+
+
+def stock_step(
+    previous: NDArray[np.float64] | None,
+    labour_density: NDArray[np.float64],
+    efficiency: float,
+    upkeep: float,
+    reversion: float,
+    dt: float = 1.0,
+) -> NDArray[np.float64]:
+    """One step of ``dA/dt = (upsilon / δ_c) n / A - κ δ_c A`` (:class:`StockParams`), solved
+    exactly: ``u = A²`` obeys ``du/dt = 2 upsilon n / δ_c - 2 κ δ_c u``, so ``u`` relaxes to
+    ``u* = upsilon n / (κ δ_c²)`` at the rate ``2 κ δ_c`` (``n`` held over the step; no
+    singularity at ``A = 0``). Not bounded here (the caller bounds by the arable share)."""
+    n = np.clip(np.asarray(labour_density, dtype=np.float64), 0.0, None)
+    if efficiency < 0 or upkeep <= 0 or reversion <= 0:
+        raise ValueError("need efficiency >= 0, upkeep > 0 and reversion > 0")
+    u_star = efficiency * n / (reversion * upkeep**2)
+    u0 = np.zeros_like(n) if previous is None else np.asarray(previous, dtype=np.float64) ** 2
+    decay = exp(-2.0 * reversion * upkeep * dt)
+    out: NDArray[np.float64] = np.sqrt(u_star + (u0 - u_star) * decay)
     return out
 
 

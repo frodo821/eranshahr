@@ -2066,10 +2066,30 @@ class ProductionSystem(System):
             mass > 0, np.minimum(worked_area(shares, farm, per_person) / safe, arable), 0.0
         )
         prev = np.asarray(ctx.state[CROPLAND], dtype=np.float64) if CROPLAND in ctx.state else None
-        worked = np.minimum(
-            cropland_step(prev, target, param(cp.clearing_years), param(cp.abandon_years), ctx.dt),
-            arable,
-        )
+        if cp.stock is None:
+            worked = np.minimum(
+                cropland_step(
+                    prev, target, param(cp.clearing_years), param(cp.abandon_years), ctx.dt
+                ),
+                arable,
+            )
+        else:  # the owner's candidate (docs/p7-cap.md §5): a stock with upkeep
+            from eranshahr.systems.cropland import stock_step
+
+            crops = per_person > 0
+            density = np.where(mass > 0, shares[:, crops].sum(axis=1) * farm / (safe / 1e6), 0.0)
+            sp = cp.stock
+            worked = np.minimum(
+                stock_step(
+                    prev,
+                    density,
+                    float(param(sp.efficiency)),
+                    float(param(sp.upkeep)),
+                    float(param(sp.reversion)),
+                    ctx.dt,
+                ),
+                arable,
+            )
         known = None
         if p.crop_knowledge:  # the seed where a crop is known (else everywhere)
             if KNOWN_CROPS not in ctx.state:
