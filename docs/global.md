@@ -1296,6 +1296,23 @@ Modal の実行器は別パッケージのプラグイン（gmsh と同じく `p
       B3 と同じで、**B3 に代わる候補**。費用（K1 税・K2 守り・K3 両方、16 メンバー）は事前の規則で**候補なし**（G-4 を動かさない）。
       K1 はほぼ効かない（人の上限が兵を縛る）。K2 は G-8 を否 → 境（規則の外の観測）。問題 3（喪失が補給の費用に単調でない）は
       受領の政体の強さによる合成（層の中では単調）。既定には入れていない（所有者の決定）。
+- **B3′ を `WorldModelled` の既定に（2026-12-18、所有者の決定「保持も入れよう」、ブランチ `g6-adopt`、未マージ。
+  `docs/g6-expansion-diagnosis.md` §21 の決定）**：`WORLD_HOLDING_PARAMS`（`holding_capacity`・`holding_resistance`・
+  `holding_supply_order`・`holding_exclude_self`）と `WORLD_HOLDING_POLITY_PARAMS`（`mobilizable`）、診断の表 `holding`・
+  `holding_units`。地域のシナリオと G5 は切のまま。前の既定は `WorldModelledPreHolding`（`scripts/g6_run.py --variant ab+herd`）、
+  新しい既定は `--variant default`（= `hold-b3x`）。それまでの全ての条件は前の形を明示し、保存済みの実行をそのまま再現する。
+  - **同一性**：新しい既定の seed 0（`runs/g6-adopt-default`）は保存済みの `runs/g6-hx-b3x` の seed 0 と、`ab+herd` の seed 0
+    （`runs/g6-adopt-repro-herd`）は `runs/g6-ren-herd` と、表・出来事・スナップショットが全て同じ（違うのは `run.json` と
+    `border_versions` の出所の文字列の中のクラスの名だけ）。`hold-base` の seed 0（`runs/g6-adopt-repro-base`）は `runs/g6-hc-base`
+    と **IDENTICAL**。表 `holding` を書かない新しい既定（`runs/g6-adopt-norecord`）は、その二つの表が無いことのほかは同じ（記録は
+    診断）。地域 4 つ（P4・P6c・p6d12 は `runs/g6v-adopt` 対 `runs/g6v-ren`、`ModelledOnset` は両側 `PYTHONHASHSEED=0` で
+    `runs/g6v-adopt-h0` 対 `runs/g6v-ren-h0`）と G5 `WorldHistorical` seed 0（`runs/g5v-adopt-new` 対 5622187 の `git archive` の写し
+    `runs/g5v-adopt-old`）はビット単位で **IDENTICAL**。`make check` 1,308 件が通る。
+  - **判定**：既定の判定は保存済みの B3′ 64 メンバー（§19.6）：必須は全部合、G-1・G-2・G-3・G-6・G-7 合、G-4 境、G-8・G-11・G-12 否。
+  - **費用**（K1・K2・K3）は既定に入れない。軽いトイモデルで先に確かめた（所有者の決定、`docs/g6-expansion-diagnosis.md` §22、
+    `scripts/toy_holding_costs.py`、事前の読み方で）：K1 は「効きえない」（新しい土地を持つ政体・年の 2.4 % でしか穀物が兵を縛らない）、
+    K2 は戦いの確率への効きが「中間」（差 < 0.02 が 88 %、`γ` = 1 で `δ/4` 以下）、K1・K2・B4 は独立に重なる（二重の減衰なし）。
+    全モデルの実行は勧めない。K2 の G-8 の変化は開戦の shift の項という仮説（未検証）。
 
 #### もっともらしさの検査表（G6）
 

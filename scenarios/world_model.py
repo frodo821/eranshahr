@@ -23,6 +23,13 @@ node-set units, 0-200 CE.
 - **herders** (:data:`WORLD_HERDER_PARAMS`, G6 fix 2): a herding people's soldiers are a
   share of its herders, fed by their herds and not by the state's grain
   (``PolityParams.herder_mobilization``; off in the regional scenarios and in G5);
+- **holding** (:data:`WORLD_HOLDING_PARAMS`, G6 fix 3, B3', the default from 2026-12-18):
+  conquering is not keeping. Land a peace cedes weighs on its new holder until it is
+  integrated: its potential resistance, by supply cost, against a tenth of the holder's
+  soldiers; uncovered new land is lost, back to the polity that ceded it or independent
+  (:data:`WORLD_HOLDING_POLITY_PARAMS`: the polity system writes the herders it raises,
+  which the resistance reads). :class:`WorldModelledPreHolding` is the model before (the
+  runs up to ``runs/g6-ren-herd`` and the holding variants of ``scripts/g6_run.py``);
 - **parameters** (:data:`WORLD_ONSET_PARAMS`): the regional ``ONSET_PARAMS``
   (``scenarios.sasanian_borders``) unchanged (``h_0`` = 0.01, weariness off, no fitting),
   except the two entries that are data of the Sasanian region: ``onset_history`` (the
@@ -90,10 +97,13 @@ __all__ = [
     "WORLD_CAPITALS",
     "WORLD_DISTANCE_PARAMS",
     "WORLD_HERDER_PARAMS",
+    "WORLD_HOLDING_PARAMS",
+    "WORLD_HOLDING_POLITY_PARAMS",
     "WORLD_ONSET_PARAMS",
     "WorldCapital",
     "WorldModelled",
     "WorldModelledNoWarPressure",
+    "WorldModelledPreHolding",
     "capital_units",
     "timeline_nodes",
     "world_model_params",
@@ -403,17 +413,55 @@ in the regional scenarios and in G5 (``PolityParams()``); ``WorldModelled.herder
 chooses (``{}``: off)."""
 
 
+WORLD_HOLDING_PARAMS: Final[Mapping[str, Any]] = {
+    "holding_capacity": True,
+    "holding_resistance": True,
+    "holding_supply_order": True,
+    "holding_exclude_self": True,
+}
+"""G6 fix 3, holding capacity in the form B3' (``docs/g6-expansion-diagnosis.md``
+§16-§19; owner's decision of 2026-12-18, "保持も入れよう": the default of
+:class:`WorldModelled`). Each year a polity's units ceded to it by an interstate peace and
+not yet integrated (``κ = 1 - exp(-a/τ_I)``, ``a`` the years held) weigh on its garrison
+(``holding_capacity``): the load is their potential resistance in soldier-equivalents,
+``Σ (1 - κ_u) R_u / φ_u`` with ``R_u = μ_s (P_u - H_u) + μ_h H_u`` (``holding_resistance``),
+against the capacity ``g_s S`` (``holding_soldier_share`` ``g_s`` 0.1, 【仮置】: the field
+share 0.2 over two garrison soldiers per potential resister), covered in the order of the
+units' supply cost (``holding_supply_order``), the cost read without the unit itself as a
+source (``holding_exclude_self``: ``κ`` counted once). An uncovered unit is lost at the
+hazard ``h (1 - κ_u) f_u`` (``holding_rate`` ``h`` 0.2 a year, 【仮置】), back to the polity
+that ceded it or independent. The other coefficients keep their ``BorderModelParams``
+defaults (``integration_years`` 25, 【仮置】, shared with ``supply_integration``). The
+costs of holding (tax efficiency of new land, garrisons out of the war strength,
+``holding_taxation``/``holding_garrison``, §20) are not adopted: off until a toy model
+has checked them (owner's decision of 2026-12-18). Off in the regional scenarios and in
+G5; :func:`world_model_params` ``(holding=False)`` and :class:`WorldModelledPreHolding`:
+the model before."""
+
+WORLD_HOLDING_POLITY_PARAMS: Final[Mapping[str, Any]] = {"mobilizable": True}
+"""The polity system's side of :data:`WORLD_HOLDING_PARAMS`: it writes the state
+``mobilizable`` (each node's herders it raises, and ``μ_h``), the ``H_u`` and ``μ_h`` of the
+potential resistance (``PolityParams.mobilizable``; a record the run reads only through
+``holding_resistance``)."""
+
+
 def world_model_params(
-    front_balance: bool = True, supply_integration: bool = True, **kw: Any
+    front_balance: bool = True,
+    supply_integration: bool = True,
+    holding: bool = True,
+    **kw: Any,
 ) -> BorderModelParams:
     """:data:`WORLD_ONSET_PARAMS` with the distance fixes chosen one by one (both:
-    :class:`WorldModelled`'s default; neither: the model of ``runs/g6-r4``) and any
-    other override."""
+    :class:`WorldModelled`'s default; neither: the model of ``runs/g6-r4``), the holding
+    of :data:`WORLD_HOLDING_PARAMS` with its diagnostic tables (``holding_record``; the run
+    is the same without them) or none (``holding=False``: the model before 2026-12-18,
+    :class:`WorldModelledPreHolding`), and any other override."""
     return BorderModelParams(
         **{
             **WORLD_ONSET_PARAMS,
             "front_balance": front_balance,
             "supply_integration": supply_integration,
+            **({**WORLD_HOLDING_PARAMS, "holding_record": True} if holding else {}),
             **kw,
         }
     )
@@ -466,16 +514,15 @@ def timeline_nodes(
 class WorldModelled(WorldHistorical):
     """The global model mode (module docstring). ``branch``: the branch year (default
     :data:`BRANCH`); ``model``: the border model's parameters (default
-    :data:`WORLD_ONSET_PARAMS` with :data:`WORLD_DISTANCE_PARAMS`); ``capitals``: the
+    :data:`WORLD_ONSET_PARAMS` with :data:`WORLD_DISTANCE_PARAMS` and
+    :data:`WORLD_HOLDING_PARAMS`, :func:`world_model_params`); ``capitals``: the
     seats at the branch (default :data:`WORLD_CAPITALS`; ``()`` for none), added to
     ``model.capitals`` (if
     ``model.capital``); ``plague``: one of :data:`PLAGUE_MODES` (default ``"timeline"``);
     the other arguments as :class:`WorldHistorical`."""
 
     branch: ClassVar[float] = BRANCH
-    model_params: ClassVar[BorderModelParams] = BorderModelParams(
-        **{**WORLD_ONSET_PARAMS, **WORLD_DISTANCE_PARAMS}
-    )
+    model_params: ClassVar[BorderModelParams] = world_model_params()
     world_capitals: ClassVar[tuple[WorldCapital, ...]] = WORLD_CAPITALS
     plague_mode: ClassVar[str] = "timeline"
     war_pressure: ClassVar[bool] = True
@@ -483,9 +530,14 @@ class WorldModelled(WorldHistorical):
     ``ModelledOnset``'s)."""
     war_loss_table: ClassVar[bool] = True
     """The war system's ``war_losses`` diagnostic table (the run is the same either way)."""
-    herder_params: ClassVar[Mapping[str, Any]] = WORLD_HERDER_PARAMS
-    """``PolityParams`` overrides of the polity system (:data:`WORLD_HERDER_PARAMS`; ``{}``:
-    every soldier paid in grain, the model of ``runs/g6-dist-ab``)."""
+    herder_params: ClassVar[Mapping[str, Any]] = {
+        **WORLD_HERDER_PARAMS,
+        **WORLD_HOLDING_POLITY_PARAMS,
+    }
+    """``PolityParams`` overrides of the polity system (:data:`WORLD_HERDER_PARAMS` and
+    :data:`WORLD_HOLDING_POLITY_PARAMS`; :data:`WORLD_HERDER_PARAMS` alone in
+    :class:`WorldModelledPreHolding`; ``{}``: every soldier paid in grain, the model of
+    ``runs/g6-dist-ab``)."""
     herding_record: ClassVar[bool] = True
     """The evaluation's G-6 observation (``PolityParams.herding_record`` at the branch): the
     herding nodes of the branch year and each polity's herders, whatever the herder
@@ -606,6 +658,17 @@ class WorldModelled(WorldHistorical):
         if type(self).war_pressure:
             out.append(WarSystem(sp["war"]))
         return tuple(out)
+
+
+class WorldModelledPreHolding(WorldModelled):
+    """:class:`WorldModelled` as it was before the holding became its default (2026-12-18):
+    the distance fixes and herder mobilisation, no holding (``world_model_params(holding=
+    False)``, :data:`WORLD_HERDER_PARAMS` without ``mobilizable``). The model of
+    ``runs/g6-ren-herd`` (``scripts/g6_run.py --variant ab+herd``) and the base of the
+    earlier variants, which keep reproducing their saved runs."""
+
+    model_params: ClassVar[BorderModelParams] = world_model_params(holding=False)
+    herder_params: ClassVar[Mapping[str, Any]] = WORLD_HERDER_PARAMS
 
 
 class WorldModelledNoWarPressure(WorldModelled):
