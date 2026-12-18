@@ -257,6 +257,7 @@ from eranshahr.systems.livelihoods import (
 __all__ = [
     "FISH_PRODUCTIVITY",
     "LIVELIHOODS",
+    "SUMMER_SHARES",
     "DrainageLevels",
     "Harvest",
     "Livelihoods",
@@ -275,6 +276,7 @@ __all__ = [
     "people_of_labour",
     "ramp",
     "salt_flats",
+    "seasonal_subsistence",
     "subsistence_population",
     "summer_ranges",
     "transhumance",
@@ -527,12 +529,69 @@ class ProductionParams:
     labour to other livelihoods, and ``K_f`` and ``K*`` count the idle people the food
     feeds). Not a mechanism of the model: a counterfactual of the carrying-capacity
     study. The first year's equal-marginal-product allocation ignores it."""
+    seasons: Mapping[str, str] | None = None
+    """Seasonal labour (``docs/p7-cap.md`` §2k; ``None``, the default: one labour budget a
+    year): livelihood name → ``"winter"`` or ``"summer"`` (the rest year-round). At a node
+    with both a winter and a summer livelihood, each season has the whole farm labour:
+    the winter economy is the winter livelihoods and half of each year-round one (half
+    its potential, the same reference labour), the summer economy likewise; each has its
+    own labour shares (the summer ones in the state :data:`SUMMER_SHARES`), transition,
+    output, ``K_f`` and ``K*``. Elsewhere nothing changes."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
     area) or ``"elite"`` (global: the ruling households eat it; the share that reaches a
     city by the provisioning accessibility is eaten in the city, the rest where it was
     raised)."""
+
+
+SUMMER_SHARES: Final = "labour_shares_summer"
+"""State: the summer economy's labour shares ``(N, K)`` at the nodes with two seasons
+(:attr:`ProductionParams.seasons`; 0 elsewhere)."""
+
+
+def seasonal_subsistence(
+    winter: NDArray[np.float64],
+    summer: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    need: float,
+    imports: Any = 0.0,
+    *,
+    rent_share: Any = 0.0,
+    nonfarm: float = 0.0,
+    town: Any = 0.0,
+    town_farmers: float = 1.0,
+    iterations: int = 60,
+) -> NDArray[np.float64]:
+    """``K*`` with two seasons (:attr:`ProductionParams.seasons`): the farm labour ``H``
+    works both the ``winter`` and the ``summer`` potentials (``(K, N)`` each), each by
+    equal marginal products; the root of the food gap of :func:`subsistence_population`
+    by bisection on ``log H`` (the food is concave in ``H``)."""
+    n = winter.shape[1]
+    imp = np.broadcast_to(np.asarray(imports, dtype=np.float64), (n,))
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
+    a_k = np.asarray(alpha, dtype=np.float64)
+
+    def gap(t: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        h = np.exp(t)
+        y = np.zeros(n)
+        for lam in (winter, summer):
+            lab, _ = allocate(lam, reference, a_k, h)
+            y = y + output(lam, reference, a_k, lab).sum(axis=0)
+        pop = people_of_labour(h, nonfarm, u, town_farmers)
+        fed = (1.0 - rent_share) * y + np.minimum(rent_share * y, need * (pop - h)) + imp
+        return fed - need * pop, pop
+
+    lo, hi = np.full(n, -30.0), np.full(n, 40.0)
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        g, _ = gap(mid)
+        ok = g >= 0
+        lo = np.where(ok, mid, lo)
+        hi = np.where(ok, hi, mid)
+    _, pop = gap(lo)
+    return pop
 
 
 LAND_PRECIP_SCALE: Final = 150.0
@@ -1381,6 +1440,8 @@ class ProductionSystem(System):
             from eranshahr.systems.cropland import CROPLAND
 
             self.outputs = (*self.outputs, CROPLAND)
+            if self.params.seasons is not None:
+                self.outputs = (*self.outputs, SUMMER_SHARES)
             if getattr(self.params.cropland, "intensity", None) is not None:
                 from eranshahr.systems.cropland import INTENSITY
 
@@ -2155,7 +2216,8 @@ class ProductionSystem(System):
         shares = self._shares(ctx, lam, ref, alpha, farm)
         h = shares * farm[None, :]
         arable_km2 = arable * mass / 1e6
-        density = np.where(arable_km2 > 0, h[crops].sum(axis=0) / np.where(
+        workers = farm if ip.workers == "farm" else h[crops].sum(axis=0)
+        density = np.where(arable_km2 > 0, workers / np.where(
             arable_km2 > 0, arable_km2, 1.0), 0.0)  # fmt: skip
         prev = (
             np.asarray(ctx.state[INTENSITY], dtype=np.float64) if INTENSITY in ctx.state else None
@@ -2211,6 +2273,65 @@ class ProductionSystem(System):
         gross[crops] *= f
         crop_share = f.sum(axis=0) * arable
         return lam, ref, gross, crop_share, a_now
+
+    def _seasonal(
+        self,
+        ctx: SystemContext,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        alpha: NDArray[np.float64],
+        farm: NDArray[np.float64],
+        shares: NDArray[np.float64],
+        rates: Any,
+    ) -> _Seasonal | None:
+        """The two-season economies at the nodes with both a winter and a summer
+        livelihood (:attr:`ProductionParams.seasons`), or ``None`` if there are none."""
+        p = self.params
+        seasons = p.seasons or {}
+        bad = set(seasons.values()) - {"winter", "summer"}
+        if bad:
+            raise ValueError(f"seasons must be 'winter' or 'summer', got {sorted(bad)}")
+        if p.labour_shares is not None or rates is None or self.intensity_cap is not None:
+            raise ValueError("seasons need the labour transition (and no intensity_cap)")
+        names = self.names
+        win = np.array([seasons.get(nm) == "winter" for nm in names])
+        sum_ = np.array([seasons.get(nm) == "summer" for nm in names])
+        year = ~(win | sum_)
+        has = (lam > 0) & (ref > 0)
+        nodes = np.flatnonzero(has[win].any(axis=0) & has[sum_].any(axis=0))
+        if not len(nodes):
+            return None
+        lam_o, ref_o, h = lam[:, nodes], ref[:, nodes], farm[nodes]
+        half = np.where(year, 0.5, 1.0)[:, None]
+        lam_w = np.where(sum_[:, None], 0.0, lam_o * half)
+        lam_s = np.where(win[:, None], 0.0, lam_o * half)
+        held = shares[:, nodes]  # the merged state: winter and year-round, summer rows
+        s_w0 = np.where(sum_[:, None], 0.0, held)
+        if SUMMER_SHARES in ctx.state:
+            s_s0 = np.asarray(ctx.state[SUMMER_SHARES], dtype=np.float64)[nodes].T
+        else:
+            s_s0 = np.zeros_like(held)
+        s_s0 = np.where(s_s0.sum(axis=0)[None, :] > 0, s_s0, np.where(win[:, None], 0.0, held))
+        entry = param(p.entry_rate)
+        out_s = []
+        for lam_x, s0 in ((lam_w, s_w0), (lam_s, s_s0)):
+            now, _ = labour_transition(s0, lam_x, ref_o, alpha, h, rates, 0.0, 0.0)
+            nxt, _ = labour_transition(now, lam_x, ref_o, alpha, h, rates, entry, ctx.dt)
+            out_s.append((now, nxt))
+        (s_w, n_w), (s_s, n_s) = out_s
+        y_w = output(lam_w, ref_o, alpha, s_w * h[None, :])
+        y_s = output(lam_s, ref_o, alpha, s_s * h[None, :])
+        y = y_w + y_s
+        labour = (
+            np.where(win[:, None], s_w, np.where(sum_[:, None], s_s, 0.5 * (s_w + s_s)))
+            * h[None, :]
+        )
+        wage = np.where(
+            h > 0, ((1.0 - alpha)[:, None] * y).sum(axis=0) / np.maximum(h, 1e-300), 0.0
+        )
+        merged = np.where(sum_[:, None], s_s, s_w)
+        merged_next = np.where(sum_[:, None], n_s, n_w)
+        return _Seasonal(nodes, lam_w, lam_s, s_w, s_s, n_s, merged, merged_next, labour, y, wage)
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
@@ -2327,6 +2448,18 @@ class ProductionSystem(System):
                 ((1.0 - alpha)[:, None] * y_mp).sum(axis=0) / np.maximum(farm, 1e-300),
                 0.0,
             )
+        season = None
+        if p.seasons is not None:  # two seasons where a node has both (docs/p7-cap.md §2k)
+            season = self._seasonal(ctx, lam, ref, alpha, farm, shares, rates)
+            if season is not None:
+                o = season.nodes
+                shares = shares.copy()
+                next_shares = next_shares.copy()
+                labour = labour.copy()
+                y = y.copy()
+                wage = np.asarray(wage, dtype=np.float64).copy()
+                shares[:, o], next_shares[:, o] = season.merged, season.merged_next
+                labour[:, o], y[:, o], wage[o] = season.labour, season.output, season.wage
         eps = self._harvest_factor(ctx)
         y_gross = y / nu[:, None]
         gross = eps[None, :] * y_gross
@@ -2441,6 +2574,40 @@ class ProductionSystem(System):
                 shares=p.labour_shares,
                 cap=cap,
             )
+        if season is not None:  # the two-season capacities (docs/p7-cap.md §2k)
+            o = season.nodes
+            two = np.concatenate([season.winter_potential, season.summer_potential])
+            k_food = np.asarray(k_food, dtype=np.float64).copy()
+            k_food[o] = food_capacity(
+                two,
+                np.concatenate([ref[:, o], ref[:, o]]),
+                np.concatenate([alpha, alpha]),
+                np.concatenate([season.winter_shares, season.summer_shares]),
+                pop[o],
+                need,
+                np.asarray(imports_k)[o] if np.ndim(imports_k) else imports_k,
+                rent_share=np.asarray(rent_k)[o] if np.ndim(rent_k) else rent_k,
+                nonfarm=sigma,
+                town=room[o],
+                town_farmers=s_pu,
+            )
+            if p.active_nodes:
+                self._k_food = k_food.copy()
+            if capacity_now:
+                assert self._capacity is not None
+                self._capacity = np.asarray(self._capacity, dtype=np.float64).copy()
+                self._capacity[o] = seasonal_subsistence(
+                    season.winter_potential,
+                    season.summer_potential,
+                    ref[:, o],
+                    alpha,
+                    need,
+                    np.asarray(imports_k)[o] if np.ndim(imports_k) else imports_k,
+                    rent_share=np.asarray(rent_k)[o] if np.ndim(rent_k) else rent_k,
+                    nonfarm=sigma,
+                    town=room[o],
+                    town_farmers=s_pu,
+                )
         k_star = self._capacity
         assert k_star is not None
         for c, f in enumerate(ids):
@@ -2534,7 +2701,32 @@ class ProductionSystem(System):
             from eranshahr.systems.cropland import INTENSITY
 
             out[INTENSITY] = Update(intensity, land_prov)
+        if p.seasons is not None:
+            summer = np.zeros((n, len(self.table)))
+            if season is not None:
+                summer[season.nodes] = season.summer_next.T
+            out[SUMMER_SHARES] = Update(summer, land_prov)
         return out
+
+
+@dataclass(frozen=True, eq=False)
+class _Seasonal:
+    """The two-season economies of :meth:`ProductionSystem._seasonal` at ``nodes``
+    (columns): the winter and summer potentials, this year's and next year's shares, the
+    merged shares (summer rows from the summer economy), the labour (persons; year-round
+    livelihoods the mean of the seasons), the output and the wage (both seasons)."""
+
+    nodes: NDArray[np.intp]
+    winter_potential: NDArray[np.float64]
+    summer_potential: NDArray[np.float64]
+    winter_shares: NDArray[np.float64]
+    summer_shares: NDArray[np.float64]
+    summer_next: NDArray[np.float64]
+    merged: NDArray[np.float64]
+    merged_next: NDArray[np.float64]
+    labour: NDArray[np.float64]
+    output: NDArray[np.float64]
+    wage: NDArray[np.float64]
 
 
 @dataclass(frozen=True, eq=False)

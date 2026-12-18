@@ -89,7 +89,11 @@ def variant_changes(name: str) -> dict[str, Any]:
     if name in INTENSITY_VARIANTS:  # §2f-§2j
         out["intensity"] = dict(THRESHOLDS) if name.endswith("-g") else {}
         out["planting"] = "optimal" if name.startswith("int") else "proportional"
-        out["over"] = "land" if name.startswith(("land", "slope")) else "arable"
+        out["over"] = "land" if name.startswith(("land", "slope", "comb")) else "arable"
+        if name.startswith("comb"):  # §2k: + all farm workers, seasonal labour
+            out["workers"] = "farm"
+            out["seasons"] = dict(SEASONS)
+            out["steep_upkeep"] = 1.0  # slope through δ (no Δg); no value for f yet
         if name.startswith("slope"):
             out["steep_upkeep"] = STEEP_UPKEEP
     return out
@@ -118,8 +122,16 @@ permanently cultivated (Ruthenberg's R > 66); (placeholder; order only: terraces
 WOCAT 1411)."""
 
 INTENSITY_VARIANTS = (
-    "int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g", "slope-g0", "slope-g"
+    "int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g", "slope-g0", "slope-g",
+    "comb-g0", "comb-g",
 )  # fmt: skip
+SEASONS: dict[str, str] = {
+    "rain": "winter", "stream": "winter", "canal": "winter", "qanat": "winter",
+    "paddy": "summer", "millet": "summer", "milpa": "summer", "andean": "summer",
+}  # fmt: skip
+"""§2k: the crop calendars (winter cereals sown in autumn; maize, millet, rice and the
+Andean crops in the warm/wet season: Sacks et al. 2010, Portmann et al. 2010, abstracts);
+roots, dates, herding, hunting and fishing year-round."""
 VARIANTS = ("base", *FACTORS, "all", "stock", *INTENSITY_VARIANTS)
 
 
@@ -141,6 +153,8 @@ def production_params(prod: Any, changes: dict[str, Any]) -> Any:
         kw["labour_days"] = tuple(float(days.get(lv.name, lv.labour_days or 0.0)) for lv in crops)
     if changes.get("arable_scale") is not None:
         kw["cropland"] = dataclasses.replace(prod.cropland, arable_scale=changes["arable_scale"])
+    if changes.get("seasons") is not None:
+        kw["seasons"] = dict(changes["seasons"])
     return dataclasses.replace(prod, **kw)
 
 
@@ -167,6 +181,7 @@ def scenario_for(changes: dict[str, Any]) -> Any:
             over=changes.get("over", "arable"),
             steep_shift=STEEP_SHIFT,
             steep_upkeep=changes.get("steep_upkeep"),
+            workers=changes.get("workers", "crops"),
         )
         cp = dataclasses.replace(cp, intensity=ip)
     opts = dataclasses.replace(o, cropland=cp)

@@ -109,7 +109,13 @@ class IntensityParams:
     the gentle share's (§2j). The node's upkeep is ``δ_c (s_g + (1 - s_g) f)`` and no
     threshold shift is used; ``None``: the threshold shift :attr:`steep_shift`."""
 
+    workers: str = "crops"
+    """``∂N``: ``"crops"`` (the crop labour, §2f) or ``"farm"`` (all the farm workers,
+    the owner's decision 2026-12-19, §2k), per km² of ``Ω``."""
+
     def __post_init__(self) -> None:
+        if self.workers not in ("crops", "farm"):
+            raise ValueError(f"workers must be 'crops' or 'farm', got {self.workers!r}")
         if self.over not in ("arable", "land"):
             raise ValueError(f"over must be 'arable' or 'land', got {self.over!r}")
         if self.planting not in ("optimal", "proportional"):

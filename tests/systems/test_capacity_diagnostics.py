@@ -259,3 +259,67 @@ def test_upkeep_per_node() -> None:
     assert np.asarray(a.state[CROPLAND].value) == pytest.approx(
         np.asarray(b.state[CROPLAND].value), rel=1e-12
     )  # no slope layer: all gentle
+
+
+SEASONS = {"rain": "winter", "stream": "winter", "millet": "summer", "milpa": "summer",
+           "andean": "summer"}  # fmt: skip
+
+
+def test_seasons_without_overlap_change_nothing() -> None:
+    """Seasonal labour only acts where a node has both a winter and a summer
+    livelihood: with no summer livelihood the run is bit-identical."""
+    base = run(years=5.0, labour_shares=None)
+    one = run(years=5.0, labour_shares=None, seasons={"rain": "winter", "stream": "winter"})
+    for name in ("population", CROPLAND, "labour_shares", "food_capacity", "food"):
+        assert np.array_equal(np.asarray(base.state[name].value),
+                              np.asarray(one.state[name].value))  # fmt: skip
+    from eranshahr.systems.production import SUMMER_SHARES
+
+    assert not np.asarray(one.state[SUMMER_SHARES].value).any()
+
+
+def test_seasons_with_overlap() -> None:
+    """Both seasons: each season's shares sum to 1 and the summer ones are kept; the
+    same workforce works both seasons, so the food per person is higher than with one
+    budget."""
+    from eranshahr.systems.production import SUMMER_SHARES
+
+    base = run(years=5.0, labour_shares=None)
+    two = run(years=5.0, labour_shares=None, seasons=SEASONS)
+    summer = np.asarray(two.state[SUMMER_SHARES].value)
+    assert summer.sum(axis=1) == pytest.approx(1.0)
+    summer_rows = [NAMES.index(n) for n in ("millet", "milpa", "andean")]
+    assert not summer[:, [NAMES.index(n) for n in ("rain", "stream")]].any()
+    merged = np.asarray(two.state["labour_shares"].value)
+    assert (merged[:, summer_rows].sum(axis=1) > 0).all()
+    y0 = np.asarray(base.state[LIVELIHOODS].value.output).sum(0)
+    y1 = np.asarray(two.state[LIVELIHOODS].value.output).sum(0)
+    assert (y1 > y0).all()
+
+
+def test_seasonal_subsistence_closed_form() -> None:
+    """One winter and one summer crop, the same ``a`` and ``H°``, no non-farm people:
+    ``need P = (L_w + L_s) (P / H°)^(1-a)``."""
+    from eranshahr.systems.production import seasonal_subsistence
+
+    lam_w, lam_s, h0, a, need = 5e5, 3e5, 1e3, 0.6, 250.0
+    w = np.array([[lam_w], [0.0]])
+    s = np.array([[0.0], [lam_s]])
+    ref = np.array([[h0], [h0]])
+    k = seasonal_subsistence(w, s, ref, np.array([a, a]), need)[0]
+    assert k == pytest.approx(((lam_w + lam_s) / need) ** (1 / a) * h0 ** ((a - 1) / a), rel=1e-6)
+
+
+def test_intensity_driven_by_all_farm_workers() -> None:
+    from eranshahr.systems.cropland import INTENSITY, IntensityParams
+
+    with pytest.raises(ValueError, match="workers"):
+        IntensityParams(workers="all")
+    kw: dict[str, Any] = {"planting": "proportional"}
+    crops = run(years=10.0, density=50e-6, labour_shares=None,
+                cropland=CroplandParams(intensity=IntensityParams(**kw)))  # fmt: skip
+    ip = IntensityParams(workers="farm", **kw)
+    farm = run(years=10.0, density=50e-6, labour_shares=None, cropland=CroplandParams(intensity=ip))
+    a0, a1 = np.asarray(crops.state[INTENSITY].value), np.asarray(farm.state[INTENSITY].value)
+    assert (a1 >= a0 - 1e-12).all()  # all the farm workers are at least the crop labour
+    assert (a1 > a0).any()

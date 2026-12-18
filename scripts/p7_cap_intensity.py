@@ -1,7 +1,8 @@
 """The pre-registered extra metrics of the intensity runs (``docs/p7-cap.md`` §2f.3) at
 the snapshot times: ``A`` at the farming nodes (median, 90th percentile), persons per km²
 of node area at the farming nodes, the saturated nodes (cropland >= 0.99 x arable) and the
-nodes with labour in both a winter and a summer crop. Observations, nothing judged.
+nodes with labour in both a winter and a summer crop, and in two or more crops
+(share > 0.001). Observations, nothing judged.
 
     uv run python scripts/p7_cap_intensity.py <out.json> --probe <npz> <run> [<run> ...]
 """
@@ -52,6 +53,7 @@ def metrics(run: Path, probe: dict[str, Any]) -> dict[str, Any]:
             "persons_per_km2_farming_p90": float(np.percentile(df, 90)),
             "cropland_km2": float((crop * mass).sum() / 1e6),
             "nodes_winter_and_summer": int(both.sum()),
+            "nodes_two_or_more_crops": int(((sh[:, crops] > 1e-3).sum(axis=1) > 1).sum()),
         }
         k = f"cultivation_intensity@{t:.1f}"
         if k in snap and farming.any():
