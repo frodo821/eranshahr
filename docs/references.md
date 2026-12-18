@@ -644,6 +644,70 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
   *American Political Science Review*, 104(4), 625–643. https://doi.org/10.1017/S0003055410000444 — 距離が統治と監督の費用を
   上げた。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §20.1; `polity.py`（`integrated_taxation`）.
 
+### P7 の設計（2026-12-18 に Crossref で照合して足したもの）
+
+著者・年・題・誌・巻・頁を Crossref の API で照合した。値の頁は本文で確かめていないものがある（`docs/p7-design.md` §13 の要確認）。
+引用箇所はすべて `docs/p7-design.md`。
+
+- Spratt & Lisiecki 2016：上の「データの出典」の項（データの版と sha256 もそこ）。海面の曲線（Beyer 2020・Krapp 2021 の海陸もこれ）。§4.1。
+- Lambeck, K., Rouby, H., Purcell, A., Sun, Y., & Sambridge, M. (2014). Sea level and global ice volumes from the Last Glacial
+  Maximum to the Holocene. *PNAS*, 111, 15296–15303. https://doi.org/10.1073/pnas.1411762111 — §4.1。
+- Waelbroeck, C., et al. (2002). Sea-level and deep water temperature changes derived from benthic foraminifera isotopic records.
+  *Quaternary Science Reviews*, 21, 295–305. https://doi.org/10.1016/S0277-3791(01)00101-9 — §4.1。
+- Peltier, W. R., Argus, D. F., & Drummond, R. (2015). Space geodesy constrains ice age terminal deglaciation: The global
+  ICE-6G_C (VM5a) model. *JGR Solid Earth*, 120, 450–487. https://doi.org/10.1002/2014JB011176 — 氷床・GIA。§4.1。
+- Hublin, J.-J., et al. (2020). Initial Upper Palaeolithic *Homo sapiens* from Bacho Kiro Cave, Bulgaria. *Nature*, 581,
+  299–302. https://doi.org/10.1038/s41586-020-2259-z — ヨーロッパの到達（P7-E1）。
+- Slimak, L., et al. (2022). Modern human incursion into Neanderthal territories 54,000 years ago at Mandrin, France.
+  *Science Advances*, 8, eabj9496. https://doi.org/10.1126/sciadv.abj9496 — P7-E1。
+- Clarkson, C., et al. (2017). Human occupation of northern Australia by 65,000 years ago. *Nature*, 547, 306–310.
+  https://doi.org/10.1038/nature22968 — サフル（P7-E2）。
+- O'Connell, J. F., et al. (2018). When did *Homo sapiens* first reach Southeast Asia and Sahul? *PNAS*, 115, 8482–8490.
+  https://doi.org/10.1073/pnas.1808385115 — P7-E2。
+- Bennett, M. R., et al. (2021). Evidence of humans in North America during the Last Glacial Maximum. *Science*, 373,
+  1528–1531. https://doi.org/10.1126/science.abg7586 — アメリカ（P7-E3）。
+- Waters, M. R. (2019). Late Pleistocene exploration and settlement of the Americas by modern humans. *Science*, 365,
+  eaat5447. https://doi.org/10.1126/science.aat5447 — P7-E3。
+- Bergström, A., Stringer, C., Hajdinjak, M., Scerri, E. M. L., & Skoglund, P. (2021). Origins of modern human ancestry.
+  *Nature*, 590, 229–237. https://doi.org/10.1038/s41586-021-03244-5 — §1。
+- Groucutt, H. S., et al. (2015). Rethinking the dispersal of *Homo sapiens* out of Africa. *Evolutionary Anthropology*, 24,
+  149–164. https://doi.org/10.1002/evan.21455 — §1。
+- Hoffecker, J. F., Elias, S. A., & O'Rourke, D. H. (2014). Out of Beringia? *Science*, 343, 979–980.
+  https://doi.org/10.1126/science.1250768 — §4.2。
+- Bird, M. I., et al. (2019). Early human settlement of Sahul was not an accident. *Scientific Reports*, 9, 8220.
+  https://doi.org/10.1038/s41598-019-42946-9 — 渡海（§5.3）。
+- Timmermann, A., et al. (2022). Climate effects on archaic human habitats and species successions. *Nature*, 604, 495–501.
+  https://doi.org/10.1038/s41586-022-04600-9 — 他の人類（範囲の外、§1）。
+- Li, H., & Durbin, R. (2011). Inference of human population history from individual whole-genome sequences. *Nature*, 475,
+  493–496. https://doi.org/10.1038/nature10231 — 有効集団の大きさ（§6）。
+- Scerri, E. M. L., et al. (2018). Did our species evolve in subdivided populations across Africa, and why does it matter?
+  *Trends in Ecology & Evolution*, 33, 582–594. https://doi.org/10.1016/j.tree.2018.05.005 — §6。
+- Tallavaara, M., Luoto, M., Korhonen, N., Järvinen, H., & Seppä, H. (2015). Human population dynamics in Europe over the Last
+  Glacial Maximum. *PNAS*, 112, 8232–8237. https://doi.org/10.1073/pnas.1503784112 — P7-R3 の D。
+- Hamilton, M. J., Milne, B. T., Walker, R. S., Burger, O., & Brown, J. H. (2007). The complex structure of hunter–gatherer
+  social networks. *Proc. R. Soc. B*, 274, 2195–2203. https://doi.org/10.1098/rspb.2007.0564 — L（§8.11）。
+- Marlowe, F. W. (2005). Hunter-gatherers and human evolution. *Evolutionary Anthropology*, 14, 54–67.
+  https://doi.org/10.1002/evan.20046 — §8.11。
+- Dunbar, R. I. M. (1992). Neocortex size as a constraint on group size in primates. *Journal of Human Evolution*, 22,
+  469–493. https://doi.org/10.1016/0047-2484(92)90081-J — λ（§8.11）。
+- Zeder, M. A. (2011). The origins of agriculture in the Near East. *Current Anthropology*, 52, S221–S235.
+  https://doi.org/10.1086/659307 — §7.1。
+- Purugganan, M. D., & Fuller, D. Q. (2009). The nature of selection during plant domestication. *Nature*, 457, 843–848.
+  https://doi.org/10.1038/nature07895 — §7.1。
+- Pinhasi, R., Fort, J., & Ammerman, A. J. (2005). Tracing the origin and spread of agriculture in Europe. *PLoS Biology*, 3,
+  e410. https://doi.org/10.1371/journal.pbio.0030410 — 前線の速さ（P7-R4）。
+- Richerson, P. J., Boyd, R., & Bettinger, R. L. (2001). Was agriculture impossible during the Pleistocene but mandatory during
+  the Holocene? *American Antiquity*, 66, 387–411. https://doi.org/10.2307/2694241 — §7.1。
+- Borcan, O., Olsson, O., & Putterman, L. (2021). Transition to agriculture and first state presence: A global analysis.
+  *Explorations in Economic History*, 82, 101404. https://doi.org/10.1016/j.eeh.2021.101404 — 遅れ 約 3.1 千年（内生）・
+  2.7 千年（外から）は要旨から（本文の表は**要確認**）。P7-R5。
+- Mayshar, J., Moav, O., & Pascali, L. (2022). The origin of the state: Land productivity or appropriability? *Journal of
+  Political Economy*, 130, 1091–1144. https://doi.org/10.1086/718372 — S の取り立てやすさ（§8.3）。
+- Turchin, P. (2009). A theory for formation of large empires. *Journal of Global History*, 4, 191–217.
+  https://doi.org/10.1017/S174002280900312X — §9.3。
+- Turchin, P., Currie, T. E., Turner, E. A. L., & Gavrilets, S. (2013). War, space, and the evolution of Old World complex
+  societies. *PNAS*, 110, 16384–16389. https://doi.org/10.1073/pnas.1308825110 — §9.3。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
