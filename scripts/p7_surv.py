@@ -24,6 +24,7 @@ is known (``trace.npz``), so that per-node growth can be set against ``φ``. The
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import itertools
 import json
 import sys
@@ -195,7 +196,26 @@ def cmd_trace(args: argparse.Namespace) -> None:
     a = time.perf_counter()
     inputs = with_gentle_slopes(load_inputs(paths), paths)
     snaps = np.arange(args.t0, args.t1 + 0.5, 500.0).tolist()
-    sim = simulate(inputs, P7Farmers, seed=0, t0=args.t0, t1=args.t1, snapshot_times=snaps,
+    vital = {
+        k: v
+        for k, v in (
+            ("fertility_elasticity", args.eta_b),
+            ("mortality_elasticity", args.eta_d),
+            ("mortality_floor", args.d_min),
+        )
+        if v is not None
+    }
+    scenario: type[P7Farmers] = P7Farmers
+    if vital:
+
+        class P7FarmersVital(P7Farmers):
+            def system_params(self, p: Any) -> dict[str, Any]:
+                out = super().system_params(p)
+                out["demography"] = dataclasses.replace(out["demography"], **vital)
+                return out
+
+        scenario = P7FarmersVital
+    sim = simulate(inputs, scenario, seed=0, t0=args.t0, t1=args.t1, snapshot_times=snaps,
                    snapshot_variables=(POPULATION,))  # fmt: skip
     days = np.array([np.nan if lv.labour_days is None else lv.labour_days
                      for lv in WORLD_LIVELIHOODS])  # fmt: skip
@@ -233,7 +253,7 @@ def cmd_trace(args: argparse.Namespace) -> None:
             if key in z.files:
                 same[key] = bool(np.array_equal(z[key], v))
     meta = {"t0": args.t0, "t1": args.t1, "every": args.every, "seed": 0,
-            "inputs": inputs.keys, "seconds": time.perf_counter() - a,
+            "inputs": inputs.keys, "seconds": time.perf_counter() - a, "vital": vital,
             "same_as_p7crop-window": same}  # fmt: skip
     (out / "meta.json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
     print(meta["same_as_p7crop-window"])
@@ -312,6 +332,111 @@ def cmd_analyse(args: argparse.Namespace) -> None:
         Path(args.json).write_text(json.dumps(out, indent=1) + "\n")
 
 
+SNAP_YEARS = (-6700.0, -6200.0, -5700.0, -5200.0, -4700.0, -4200.0)
+PHI_EDGES = (0.0, 0.8, 0.95, 1.05, 1.2, 1.5, 2.0, 3.0, 5.0, 1e9)
+
+
+def window_metrics(name: str) -> dict[str, Any]:
+    """The pre-registered metrics of one ``trace`` window (``docs/p7-surv.md`` §8)."""
+    from eranshahr.data import DataPaths
+    from eranshahr.systems.demography import DemographyParams, vital_rates
+
+    run = DataPaths.default().cache_dir("runs", name)
+    meta = json.loads((run / "meta.json").read_text())
+    params = DemographyParams(**meta.get("vital", {}))
+    z = np.load(run / "trace.npz")
+    t, pop = z["t"], z["population"]
+    phi, kf = z["food_ratio"].astype(np.float64), z["food_capacity"].astype(np.float64)
+    known, farm = z["known"], z["crop_share"][:-1] > 0.05
+    dt = float(t[1] - t[0])
+    b, d = vital_rates(phi, params)
+    rv = 0.5 * ((b - d)[:-1] + (b - d)[1:])
+    p0, p1, ph = pop[:-1], pop[1:], phi[:-1]
+    ok = (p0 > 1000.0) & (p1 > 0)
+    g = np.log(np.where(ok, p1, 1.0) / np.where(ok, p0, 1.0)) / dt
+    gain = (p1 - p0).sum()
+    m1 = []
+    for lo, hi in itertools.pairwise(PHI_EDGES):
+        m = ok & (ph >= lo) & (ph < hi)
+        mf = m & farm
+        m1.append({
+            "lo": lo, "hi": hi, "n": int(m.sum()), "n_farm": int(mf.sum()),
+            "r_obs_farm_median": float(np.median(g[mf])) if mf.any() else None,
+            "r_obs_median": float(np.median(g[m])) if m.any() else None,
+            "r_vital_median": float(np.median(rv[m])) if m.any() else None,
+            "gain_share": float((p1 - p0)[(ph >= lo) & (ph < hi)].sum() / gain),
+        })  # fmt: skip
+    reg = _table(run / "run" / "p7_regions.parquet")
+    rt = reg.pop("t")
+    m2: dict[str, Any] = {}
+    for r, v in reg.items():
+        v = np.asarray(v, dtype=np.float64)
+        okr = (v[:-50] > 1e4) & (v[50:] > 0)
+        r50 = np.full(len(v) - 50, np.nan)
+        r50[okr] = np.log(v[50:][okr] / v[:-50][okr]) / 50.0
+        m2[r] = float(np.nanmax(r50)) if np.isfinite(r50).any() else None
+    m2_max = max(v for v in m2.values() if v is not None)
+    first = np.where(known.any(axis=0), known.argmax(axis=0), -1)
+    sat = pop / np.maximum(kf, 1e-9) >= 0.9
+    delays, learned = [], 0
+    for i in np.flatnonzero(first > 0):
+        k0 = first[i]
+        if pop[k0, i] < 1000.0:
+            continue
+        learned += 1
+        after = np.flatnonzero(sat[k0 + 1 :, i])
+        if after.size:
+            delays.append(float(t[k0 + 1 + after[0]] - t[k0]))
+    q = (0.1, 0.5, 0.9)
+    m3 = {
+        "learned": learned,
+        "reached": len(delays),
+        "delay_q": [float(x) for x in np.quantile(delays, q)] if delays else None,
+    }
+    dem = _table(run / "run" / "demography.parquet")
+    dtt, dp = dem["t"], dem["population"]
+    prev = np.concatenate([[dp[0]], dp[:-1]])
+    deaths = dem["births"] - dem["growth"] + dem["famine_deaths"] + dem["war_deaths"]
+    deaths = deaths + dem["epidemic_deaths"]
+    m4 = []
+    for y in range(int(dtt[0]), int(dtt[-1]) + 1, 500):
+        sl = (dtt >= y) & (dtt < y + 500)
+        m4.append({
+            "from": y,
+            "cbr": float((dem["births"][sl] / prev[sl]).mean()),
+            "cdr": float((deaths[sl] / prev[sl]).mean()),
+            "famine": float((dem["famine_deaths"][sl] / prev[sl]).mean()),
+        })  # fmt: skip
+    m5: dict[str, Any] = {}
+    for yr in SNAP_YEARS:
+        k = int(np.argmin(np.abs(rt - yr)))
+        row: dict[str, float] = {r: float(np.asarray(v)[k]) for r, v in reg.items()}
+        row["world"] = float(pop[int(np.argmin(np.abs(t - yr)))].sum())
+        m5[f"{yr:g}"] = row
+    return {"run": name, "vital": meta.get("vital", {}), "m1": m1, "m2": m2, "m2_max": m2_max,
+            "m3": m3, "m4": m4, "m5": m5}  # fmt: skip
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    res = [window_metrics(n) for n in args.runs]
+    for r in res:
+        print(f"== {r['run']} {r['vital']}")
+        print("  M1 phi-class: " + "; ".join(
+            f"[{b['lo']:g},{b['hi']:g}) n{b['n']} "
+            f"farm {(b['r_obs_farm_median'] or 0) * 100:.2f} obs "
+            f"{(b['r_obs_median'] or 0) * 100:.2f} vit {(b['r_vital_median'] or 0) * 100:.2f} "
+            f"gain {b['gain_share']:.2f}" for b in r["m1"]))  # fmt: skip
+        top = sorted(((v, k) for k, v in r["m2"].items() if v is not None), reverse=True)[:4]
+        print(f"  M2 max regional r50 {r['m2_max'] * 100:.2f} %/yr; top "
+              + ", ".join(f"{k} {v * 100:.2f}" for v, k in top))  # fmt: skip
+        print(f"  M3 {r['m3']}")
+        print("  M4 " + "; ".join(f"{x['from']}: {x['cbr'] * 1e3:.1f}/{x['cdr'] * 1e3:.1f}"
+                                  f" fam {x['famine'] * 1e3:.3f}" for x in r["m4"]))  # fmt: skip
+        print("  M5 world " + ", ".join(f"{y} {v['world'] / 1e6:.0f}M" for y, v in r["m5"].items()))
+    if args.json:
+        Path(args.json).write_text(json.dumps(res, indent=1) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -324,6 +449,9 @@ def main() -> None:
     t.add_argument("--t0", type=float, default=-7200.0)
     t.add_argument("--t1", type=float, default=-5700.0)
     t.add_argument("--every", type=float, default=25.0)
+    t.add_argument("--eta-b", type=float, default=None, help="fertility_elasticity")
+    t.add_argument("--eta-d", type=float, default=None, help="mortality_elasticity")
+    t.add_argument("--d-min", type=float, default=None, help="mortality_floor (per year)")
     lk = sub.add_parser("lotka")
     lk.add_argument("--siler", nargs=5, type=float, required=True,
                     metavar=("a1", "b1", "a2", "a3", "b3"))  # fmt: skip
@@ -336,9 +464,12 @@ def main() -> None:
     an.add_argument("run")
     an.add_argument("--min-pop", type=float, default=1000.0)
     an.add_argument("--json", default=None)
+    cp = sub.add_parser("compare")
+    cp.add_argument("runs", nargs="+")
+    cp.add_argument("--json", default=None)
     args = ap.parse_args()
     cmds = {"rates": cmd_rates, "measure": cmd_measure, "trace": cmd_trace, "lotka": cmd_lotka,
-            "analyse": cmd_analyse}  # fmt: skip
+            "analyse": cmd_analyse, "compare": cmd_compare}  # fmt: skip
     cmds[args.cmd](args)
 
 

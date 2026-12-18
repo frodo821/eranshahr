@@ -14,11 +14,12 @@ war system (same year: it runs first):
 4. **births and deaths** of the survivors ``P' = P s_f s_w s_e`` respond to food per
    person (:func:`vital_rates`)::
 
-       b(φ) = b0 min(φ, φ_sat)^η_b,     d(φ) = d0 max(φ, φ_min)^(-η_d),
+       b(φ) = b0 min(φ, φ_sat)^η_b,     d(φ) = max(d_min, d0 max(φ, φ_min)^(-η_d)),
        P'' = P' exp((b - d) dt)
 
    with ``b0 = d0``: the population is stationary when food per person is the need
-   (``φ = 1``), grows above it (faster up to ``φ_sat``) and shrinks below it. The
+   (``φ = 1``), grows above it (faster up to ``φ_sat``) and shrinks below it. The floor
+   ``d_min`` (default ``0``, none) caps the growth at ``b0 φ_sat^η_b - d_min``. The
    population therefore tends to the subsistence population ``K*`` that production
    reports (``carrying_capacity``), which is not an input here (a famine event cites
    ``population / food_capacity`` over the famine nodes).
@@ -123,6 +124,10 @@ class DemographyParams:
     """``φ_sat``: food per person above this does not raise births further."""
     food_floor: Param = 0.2
     """``φ_min``: the background mortality stops rising below this (famine takes over)."""
+    mortality_floor: Param = 0.0
+    """``d_min`` (per year): the background death rate does not fall below this however
+    much food there is (``0``: no floor, the default). P7-surv: the crude death rate of the
+    lowest-mortality pre-industrial life table read (``docs/p7-surv.md``)."""
     famine_threshold: Param = FAMINE_THRESHOLD
     """``φ_f``."""
     spin_up: Param = 0.0
@@ -150,6 +155,9 @@ def vital_rates(
         params.fertility_elasticity
     )
     deaths = b0 * np.maximum(f, param(params.food_floor)) ** (-param(params.mortality_elasticity))
+    d_min = param(params.mortality_floor)
+    if d_min > 0.0:
+        deaths = np.maximum(deaths, d_min)
     return births, deaths
 
 

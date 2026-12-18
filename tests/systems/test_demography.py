@@ -56,6 +56,34 @@ def test_vital_rates() -> None:
     assert r[4] < 0.015  # pre-modern growth stays near 1 %/yr with ample food
 
 
+def test_mortality_floor() -> None:
+    """``d_min`` (P7-surv): deaths never fall below it, so growth is capped at
+    ``b0 φ_sat^η_b - d_min``; off (``0``) by default and then the same as without."""
+    phi = np.array([0.1, 0.5, 1.0, 1.5, 3.0, 10.0, 1e6])
+    b0, d0 = vital_rates(phi, DemographyParams())
+    b, d = vital_rates(phi, DemographyParams(mortality_floor=0.022))
+    np.testing.assert_array_equal(b, b0)
+    np.testing.assert_array_equal(d, np.maximum(d0, 0.022))
+    assert d.min() == pytest.approx(0.022)
+    assert (b - d).max() == pytest.approx(0.04 * 1.5**0.3 - 0.022)
+    assert b[2] == pytest.approx(d[2])  # still stationary at the need
+    off = vital_rates(phi, DemographyParams(mortality_floor=0.0))
+    np.testing.assert_array_equal(off[1], d0)
+
+
+def test_literature_elasticities() -> None:
+    """The P7-surv elasticities (``η_b`` 0.13, ``η_d`` 0.12): stationary at the need,
+    the linear return rate ``b0 (η_b + η_d)`` is 0.01/yr."""
+    p = DemographyParams(
+        fertility_elasticity=0.13, mortality_elasticity=0.12, mortality_floor=0.022
+    )
+    b, d = vital_rates(np.array([0.99, 1.0, 1.01, 3.0]), p)
+    assert b[1] == pytest.approx(d[1])
+    slope = ((b[2] - d[2]) - (b[0] - d[0])) / 0.02
+    assert slope == pytest.approx(0.04 * (0.13 + 0.12), rel=1e-3)
+    assert 0.006 < b[3] - d[3] < 0.008  # about 0.7 %/yr at three times the need
+
+
 def test_growth_through_the_engine() -> None:
     w = make_world()
     pop = np.full(w.n_nodes, 100.0)
