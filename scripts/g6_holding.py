@@ -49,6 +49,7 @@ import g6_cession as gc  # noqa: E402
 import g6_diag as gd  # noqa: E402
 from eranshahr.data import DataPaths  # noqa: E402
 
+MOBILIZATION = 0.01  # PolityParams.mobilization (every global scenario)
 RATIO_BINS = ((1.0, 2.0), (2.0, 5.0), (5.0, 20.0), (20.0, math.inf))
 CHECK_YEARS = (50, 100, 150, 200)
 
@@ -203,6 +204,29 @@ def member_rows(
             float(np.mean([math.isfinite(e.cost) for e in es_obs])) if es_obs else math.nan
         )
         pool["cost_events"] += [(e.cost, e.land_km2, gc.kept(e, 25)) for e in es_obs]
+    # ---- the costs of holding (candidate 4, second half, §20): D only
+    pol = m.polity
+    if pol.get("t"):
+        ms_ = np.asarray(pol["military_strength"], dtype=np.float64)
+        sold = np.asarray(pol["soldiers"], dtype=np.float64)
+        hs_ = np.asarray(pol.get("herder_soldiers", np.zeros(len(sold))), dtype=np.float64)
+        pop_ = np.asarray(pol["population"], dtype=np.float64)
+        hh = np.asarray(pol.get("herders", np.zeros(len(sold))), dtype=np.float64)
+        cap_s = MOBILIZATION * (pop_ - hh)
+        live = (cap_s > 0) & (np.asarray(pol["t"]) >= gd.BRANCH)
+        bound = (sold - hs_)[live] < cap_s[live] * (1 - 1e-9)
+        v["grain_bound_share"] = float(np.mean(bound)) if live.any() else math.nan
+        if "garrison" in pol:
+            gar = np.asarray(pol["garrison"], dtype=np.float64)
+            on = gar > 0
+            share = gar[on] / (ms_[on] + gar[on])
+            v["garrison_share_median"] = float(np.median(share)) if on.any() else 0.0
+            v["garrison_share_p90"] = float(np.quantile(share, 0.9)) if on.any() else 0.0
+            v["garrison_total_share"] = float(gar.sum() / max((ms_ + gar).sum(), 1e-12))
+        if "grain_integration_loss" in pol:
+            lost_g = np.asarray(pol["grain_integration_loss"], dtype=np.float64)
+            sur = np.asarray(pol["surplus"], dtype=np.float64)
+            v["tax_integration_loss_share"] = float(lost_g.sum() / max(sur.sum(), 1e-12))
     # ---- polities
     pc = polity_counts(m)
     for y in CHECK_YEARS:

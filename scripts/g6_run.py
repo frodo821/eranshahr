@@ -215,7 +215,36 @@ class WorldModelledHoldB3x(WorldModelled):
     herder_params: ClassVar[Mapping[str, Any]] = RAISED
 
 
+B3 = {**HOLD, "holding_resistance": True, "holding_supply_order": True}
+B3X = {**B3, "holding_exclude_self": True}
+
+
+def _costs(name: str, base: Mapping[str, Any], tax: bool, gar: bool) -> type[WorldModelled]:
+    """Candidate 4, second half (``docs/g6-expansion-diagnosis.md`` §20) on ``base``: the
+    tax efficiency of new land (``tax``), the garrison out of the strength (``gar``)."""
+    border = {**base, "holding_taxation": tax, "holding_garrison": gar}
+    polity = {**RAISED, "integrated_taxation": tax, "garrison_drain": gar}
+    return type(
+        name,
+        (WorldModelled,),
+        {
+            "__doc__": f"Candidate 4 costs on {name}: tax {tax}, garrison {gar}.",
+            "model_params": world_model_params(**border),
+            "herder_params": polity,
+        },
+    )
+
+
+COSTS: dict[str, type[WorldModelled]] = {
+    f"{tag}-{kind}": _costs(f"WorldModelledHold{tag}{kind}", base, tax, gar)
+    for tag, base in (("hold-b3x", B3X), ("hold-b3", B3))
+    for kind, tax, gar in (("tax", True, False), ("gar", False, True), ("both", True, True))
+}
+"""``--variant hold-b3x-tax`` etc.: K1-K3 of §20 on B3' (or on B3)."""
+
+
 VARIANTS: dict[str, type[WorldModelled]] = {
+    **COSTS,
     "hold-base": WorldModelledHoldBase,
     "hold-b1": WorldModelledHoldB1,
     "hold-b2": WorldModelledHoldB2,

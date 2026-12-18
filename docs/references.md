@@ -607,6 +607,30 @@ Slantchev 2003、Werner 1999、Barfield 1989、Di Cosmo 2002、Hulsewé & Loewe 
 - Turchin, P. (2003). *Historical Dynamics: Why States Rise and Fall*. Princeton University Press. DOI は未確定（**要確認**）。
   — 引用箇所: `docs/g6-expansion-diagnosis.md` §16.1.
 
+### G6 の候補 4 の後半：保持の費用（2026-12-18 に Crossref で照合して足したもの）
+
+`docs/g6-expansion-diagnosis.md` §20（新しい土地の徴税の効率、守りの兵）の形の根拠。値は取っていない（新しい係数は無い）。
+Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特に断らないかぎり**要確認**。
+
+- Bean, R. (1973). War and the birth of the nation state. *Journal of Economic History*, 33(1), 203–221.
+  https://doi.org/10.1017/S0022050700076531 — 国の大きさは軍事の利得と支配の費用の限界の釣り合い。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §20.1.
+- Kiser, E. (1994). Markets and hierarchies in early modern tax systems: a principal-agent analysis. *Politics & Society*,
+  22(3), 284–315. https://doi.org/10.1177/0032329294022003003 — 徴税の代理人を見張る費用。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §20.1; `polity.py`（`integrated_taxation`）.
+- Liberman, P. (1996). *Does Conquest Pay? The Exploitation of Occupied Industrial Societies*. Princeton University Press.
+  https://doi.org/10.2307/j.ctt7t7jh（Crossref の日付は 1998 年の版） — 征服が引き合うかは占領の抑えの費用で決まる（近代の
+  工業国）。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §20.1; `border_model.py`（`holding_garrison`）.
+- Ma, D., & Rubin, J. (2019). The paradox of power: principal-agent problems and administrative capacity in Imperial China
+  (and other absolutist regimes). *Journal of Comparative Economics*, 47(2), 277–294. https://doi.org/10.1016/j.jce.2019.03.002
+  — 引用箇所: `docs/g6-expansion-diagnosis.md` §20.1.
+- Monson, A., & Scheidel, W. (eds.) (2015). *Fiscal Regimes and the Political Economy of Premodern States*. Cambridge
+  University Press. https://doi.org/10.1017/CBO9781316105436 — 前近代の国の財政の体制の比べ。 — 引用箇所:
+  `docs/g6-expansion-diagnosis.md` §20.1.
+- Stasavage, D. (2010). When distance mattered: geographic scale and the development of European representative assemblies.
+  *American Political Science Review*, 104(4), 625–643. https://doi.org/10.1017/S0003055410000444 — 距離が統治と監督の費用を
+  上げた。 — 引用箇所: `docs/g6-expansion-diagnosis.md` §20.1; `polity.py`（`integrated_taxation`）.
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

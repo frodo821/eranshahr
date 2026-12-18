@@ -160,6 +160,7 @@ from eranshahr.systems.borders import BorderParams, ChangePlan, HistoricalBorder
 from eranshahr.systems.common import (
     FAMINE_THRESHOLD,
     FOOD_RATIO,
+    GARRISON,
     MILITARY_GRAIN,
     MILITARY_STRENGTH,
     MOBILIZABLE,
@@ -811,6 +812,23 @@ class BorderModelParams(BorderParams):
     ``∞`` (``φ_u`` = 0: wholly uncovered under ``holding_supply_order``, floored at 1e-12
     otherwise). The armies' supply (``_potential``) is unchanged: there ``κ`` enters once.
     Off: ``φ_u`` from all the polity's sources (conditions B1-B4 of §18)."""
+    holding_garrison: bool = False
+    """Candidate 4, second half (costs; ``docs/g6-expansion-diagnosis.md`` §20; needs
+    ``holding_resistance``): the garrison that holds the new land is not free. Each year a
+    polity with new land keeps ``G = min(L, C)`` soldier-equivalents there (the load its
+    garrison capacity covers: the same ``L`` and ``C`` as the holding), published as the
+    state ``garrison``; the polity system with ``PolityParams.garrison_drain`` takes it out
+    of the ``military_strength`` the wars read (the garrison cannot also fight elsewhere:
+    Liberman 1996, Gilpin 1981). ``C`` itself reads the gross strength (the net plus last
+    year's ``G``), so the garrison does not shrink the capacity that sets it. No new
+    coefficient. Off: holding is free (B1-B4)."""
+    holding_taxation: bool = False
+    """Candidate 4, second half (costs; §20; needs ``holding_capacity``): publish the
+    state ``mobilization_weight`` (``κ_u`` on the new land, 1 elsewhere, as
+    ``holding_mobilization``) for ``PolityParams.integrated_taxation``: new land yields
+    its surplus to the tax at ``e_occ + (1 - e_occ) κ_u`` (from the occupier's share to
+    the whole as it is integrated). Off: new land is taxed whole from the year it is
+    ceded."""
     holding_record: bool = False
     """Diagnostic (needs ``holding_capacity``): the tables ``holding`` (per polity and
     year with new land: load, capacity, units, units out of reach) and ``holding_units``
@@ -1008,13 +1026,14 @@ class BorderModelParams(BorderParams):
                     "holding_supply_order",
                     "holding_mobilization",
                     "holding_exclude_self",
+                    "holding_taxation",
                     "holding_record",
                 ),
             ),
             (
                 not self.holding_resistance,
                 "needs holding_resistance",
-                ("holding_soldier_share",),
+                ("holding_soldier_share", "holding_garrison"),
             ),
         )
         out = []
@@ -1330,8 +1349,10 @@ class BorderModel(HistoricalBorders):
         if self.params.holding_resistance:  # the herders the polity system raises
             self.optional = (*self.optional, MOBILIZABLE)
         self.outputs = (*self.outputs, WARS_ENDED, MODEL_WARS)
-        if self.params.holding_mobilization:
+        if self.params.holding_mobilization or self.params.holding_taxation:
             self.outputs = (*self.outputs, MOBILIZATION_WEIGHT)
+        if self.params.holding_garrison:
+            self.outputs = (*self.outputs, GARRISON)
         self._reset()
 
     def _reset(self) -> None:
@@ -1342,6 +1363,10 @@ class BorderModel(HistoricalBorders):
         self._drift: dict[int, NDArray[np.float64]] = {}
         self._costs: dict[tuple[Any, ...], tuple[Any, PolityState, NDArray[np.float64]]] = {}
         self._rev: tuple[Any, scipy.sparse.csr_matrix] | None = None
+        self._garrison: dict[FeatureId, float] = {}
+        """``holding_garrison``: the garrison published last (the polity system took it out
+        of the strength the border model reads this year)."""
+        self._garrison_new: dict[FeatureId, float] | None = None
         self._treaty_events: list[int] = []
         self._step_treaties: list[int] = []
         self._weariness: dict[FeatureId, float] = {}
@@ -1445,17 +1470,24 @@ class BorderModel(HistoricalBorders):
             p.start if p.start is not None else (p.until if p.until is not None else ctx.t)
         )
         init: dict[str, Any] = {WARS_ENDED: MappingProxyType({}), MODEL_WARS: MappingProxyType({})}
-        if p.holding_mobilization:  # nothing ceded yet: every node raised whole
+        if p.holding_mobilization or p.holding_taxation:  # nothing ceded yet: all whole
             init[MOBILIZATION_WEIGHT] = np.ones(ctx.mesh.n_nodes)
+        if p.holding_garrison:
+            init[GARRISON] = MappingProxyType({})
         return {**out, **init}
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         before, started = len(self._ended_early), len(self._model_wars())
         out = super().run(ctx)
         extra: dict[str, Any] = {}
-        if self.params.holding_mobilization and self._mob_weight is not None:
+        weigh = self.params.holding_mobilization or self.params.holding_taxation
+        if weigh and self._mob_weight is not None:
             extra[MOBILIZATION_WEIGHT] = self._mob_weight
             self._mob_weight = None
+        if self.params.holding_garrison and self._garrison_new is not None:
+            extra[GARRISON] = MappingProxyType(dict(self._garrison_new))
+            self._garrison = self._garrison_new
+            self._garrison_new = None
         if len(self._ended_early) != before:
             extra[WARS_ENDED] = MappingProxyType(dict(self._ended_early))
         if len(self._model_wars()) != started:
@@ -1888,7 +1920,7 @@ class BorderModel(HistoricalBorders):
                 work = apply(work, lost)
                 work = self._losses(ctx, before, work, apply, ())
                 self._update_capitals(ctx, work)
-            if self.params.holding_mobilization:
+            if self.params.holding_mobilization or self.params.holding_taxation:
                 self._mob_weight = self._mobilization_weight(ctx, work)
         if informed and self.params.table:
             self._record_beliefs(ctx, work)
@@ -3653,6 +3685,10 @@ class BorderModel(HistoricalBorders):
         soldiers = p.holding_resistance
         ordered = p.holding_supply_order
         record = p.holding_record and self.params.table
+        garrison = p.holding_garrison
+        kept: dict[FeatureId, float] = {}
+        if garrison:
+            self._garrison_new = kept  # filled below; empty if no new land
         for u in [u for u, (to, _, _) in self._acquired.items() if state.owner.get(u) != to]:
             del self._acquired[u]  # retaken, seceded or ceded again since
         if not self._acquired:
@@ -3694,11 +3730,10 @@ class BorderModel(HistoricalBorders):
                 if not ordered or math.isfinite(c):
                     load += term
                 terms.append((u, w_, c, term))
-            cap = (
-                param(p.holding_soldier_share) * strength.get(pol, 0.0)
-                if soldiers
-                else r_g * g * strength.get(pol, 0.0)
-            )
+            gross = strength.get(pol, 0.0) + self._garrison.get(pol, 0.0)  # 0 if off
+            cap = param(p.holding_soldier_share) * gross if soldiers else r_g * g * gross
+            if garrison:
+                kept[pol] = min(load, cap)
             if ordered:  # the garrison covers the units cheapest to supply first
                 risk: dict[FeatureId, float] = {}
                 left = cap
@@ -3858,6 +3893,7 @@ class BorderModel(HistoricalBorders):
             units=len(terms),
             unreachable=out,
             lost=len(lost),
+            **({"garrison": min(load, cap)} if self.params.holding_garrison else {}),
         )
         for u, w_, c, term in terms:
             ca = float(alone[places.node[u]]) if alone is not None else math.nan
