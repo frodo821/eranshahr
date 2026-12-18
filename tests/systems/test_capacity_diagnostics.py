@@ -174,3 +174,20 @@ def test_intensity_cropland_in_a_run() -> None:
     assert (a > 0).all()
     assert (c > 0).all()
     assert (c <= 0.5 * np.minimum(a, 1.0) + 1e-12).all()  # planted <= arable · clamp(A)
+
+
+def test_intensity_leaves_the_foragers_their_land() -> None:
+    """The crops' potentials come from all the arable land, the other livelihoods' from
+    the land outside this year's cropland (as with the default rule)."""
+    from eranshahr.systems.cropland import INTENSITY, IntensityParams
+
+    sim = run(years=5.0, density=2e-6, labour_shares=None,
+              cropland=CroplandParams(intensity=IntensityParams()))  # fmt: skip
+    base = run(years=5.0, density=2e-6, labour_shares=None)
+    assert INTENSITY in sim.state
+    live, live0 = sim.state[LIVELIHOODS].value, base.state[LIVELIHOODS].value
+    other = [i for i, lv in enumerate(WORLD_LIVELIHOODS) if lv.labour_days is None]
+    crop, crop0 = np.asarray(sim.state[CROPLAND].value), np.asarray(base.state[CROPLAND].value)
+    assert crop.max() < 0.01 and crop0.max() < 0.01  # tiny fields in both
+    lam, lam0 = np.asarray(live.potential)[other], np.asarray(live0.potential)[other]
+    assert lam == pytest.approx(lam0, rel=0.02)

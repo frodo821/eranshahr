@@ -1389,6 +1389,7 @@ class ProductionSystem(System):
         self.land_computed: list[float] = []
         """Times the land potential was computed (not taken from the last computation)."""
         self._land_memo: _LandMemo | None = None
+        self._full_memo: _LandMemo | None = None  # the intensity's land on all arable
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
         self._neighbours: Any = None
@@ -1954,6 +1955,7 @@ class ProductionSystem(System):
     def initialize(self, ctx: SystemContext) -> Mapping[str, Any]:
         self.land_computed = []
         self._land_memo = None
+        self._full_memo = None
         self._capacity = None
         self._k_food = None
         return {}
@@ -2202,7 +2204,13 @@ class ProductionSystem(System):
         water = None
         if arable is not None and p.cropland.water == "arable":
             water = arable
-        gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
+        intensity_on = p.cropland is not None and p.cropland.intensity is not None
+        if intensity_on:  # the crops' potentials on all the arable land (own memo)
+            kept, self._land_memo = self._land_memo, self._full_memo
+            gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
+            self._full_memo, self._land_memo = self._land_memo, kept
+        else:
+            gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
         land_prov = prov
         if LABOUR_SHARES in ctx.state:
             # this year's labour was set at the end of last year from last year's land:
@@ -2247,6 +2255,12 @@ class ProductionSystem(System):
                 ctx, lam, ref, gross_lam, alpha, farm, arable
             )
             crop_worked = crop_used
+            # the other livelihoods on the land outside this year's cropland
+            other_gross, other_ref, harvest, _ = self.land(ctx, crop_used, water)
+            other = np.array([lv.labour_days is None for lv in self.table])
+            gross_lam[other] = other_gross[other]
+            ref[other] = other_ref[other]
+            lam[other] = nu[other, None] * other_gross[other]
         rates = self.rates
         substeps = 0
         active = self._active(ctx, pop)
