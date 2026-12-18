@@ -103,8 +103,13 @@ def by_region(run: Path, probe: Path | None) -> dict[str, Any]:
         end = f"{b:g}"
         sat_share = None
         if pr is not None and f"{end}/mass" in pr:
-            crop, ar = pr[f"{end}/cropland"], pr[f"{end}/f20f30/arable"]
-            pop, sh = pr[f"{end}/population"], pr[f"{end}/shares"]
+            # the run's own state (its snapshots), the probe's arable land (x the scale)
+            snap = np.load(run / "run" / "snapshots.npz")
+            meta = json.loads((run / "meta.json").read_text())
+            scale = (meta.get("changes") or {}).get("arable_scale") or 1.0
+            ar = pr[f"{end}/f20f30/arable"] * scale
+            crop = snap[f"cropland@{b:.1f}"]
+            pop, sh = snap[f"population@{b:.1f}"], snap[f"labour_shares@{b:.1f}"]
             from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS
 
             crops = [k for k, lv in enumerate(WORLD_LIVELIHOODS) if lv.labour_days is not None]
