@@ -18,6 +18,8 @@ name                  source
 ``pleiades``          :class:`~.pleiades.Pleiades` (Pleiades places dump, CC BY 3.0)
 ``reba2016``          :class:`~.reba.Reba2016` (Reba et al. 2016 city populations; NC-SA:
                       local use only, never redistribute)
+``spratt2016``        :class:`~.spratt.SprattLisiecki2016` (Spratt & Lisiecki 2016 sea-level
+                      stack, NOAA/WDS; licence not stated: local use until confirmed)
 ====================  =====================================================================
 
 Every source reads a window across the antimeridian (a bbox with east up to 360, G2).
@@ -33,6 +35,7 @@ from eranshahr.data.sources.hydrorivers import HydroRivers
 from eranshahr.data.sources.naturalearth import NaturalEarth
 from eranshahr.data.sources.pleiades import Pleiades
 from eranshahr.data.sources.reba import Reba2016
+from eranshahr.data.sources.spratt import SprattLisiecki2016
 
 __all__ = [
     "ChelsaTrace21k",
@@ -45,4 +48,5 @@ __all__ = [
     "NaturalEarth",
     "Pleiades",
     "Reba2016",
+    "SprattLisiecki2016",
 ]

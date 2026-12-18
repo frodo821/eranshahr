@@ -201,3 +201,51 @@ def test_extend_to_poles() -> None:
     assert r.grid.south >= -90.0 - 1e-3
     full = GeoRaster(GridSpec(-180.0, -90.0, 60.0, 30.0, 6, 6), np.zeros((6, 6)), None)
     assert extend_to_poles(full) is full
+
+
+def test_p7_land_candidates_refine_the_shelf(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """``fine_below`` (the P7 mesh, S0) meshes the shelf above it at land size; without it
+    the mesh and its key are as before."""
+    import dataclasses
+
+    from eranshahr.data.cache import cache_key
+    from eranshahr.data.world_area import MESH_GENERATOR, P7_WORLD
+    from eranshahr.space.sphere import R_Q
+
+    assert P7_WORLD.fine_below == -150.0
+    assert WORLD.fine_below is None
+    paths = DataPaths.under(tmp_path_factory.mktemp("p7"))
+    _write(paths)
+    glon, glat = _grid(0.25)
+    on = (glon > 0) & (glon < 40) & (glat > 0) & (glat < 40)
+    shelf = (glon >= 40) & (glon < 60) & (glat > 0) & (glat < 40)
+    write_etopo_global(paths, np.where(on, 500.0, np.where(shelf, -100.0, -3000.0)))
+    plain = build_world_area(CONFIG, paths)
+    products = build_global_products(paths, CONFIG.data_config())
+    old_spec = {
+        "name": CONFIG.name, "generator": MESH_GENERATOR,
+        "land_fraction": products.products["land_fraction"].key,
+        "land": products.products["land"].key, "land_size": CONFIG.land_size,
+        "sea_size": CONFIG.sea_size, "transition": CONFIG.transition,
+        "coarse_south": CONFIG.coarse_south, "coarse_greenland": CONFIG.coarse_greenland,
+        "quadrature_level": CONFIG.quadrature_level, "iterations": CONFIG.iterations,
+        "tol": CONFIG.tol, "seed": CONFIG.seed, "radius": R_Q,
+    }  # fmt: skip
+    assert plain.mesh_path.stem == f"{CONFIG.name}-{cache_key(old_spec)}"
+    p7 = build_world_area(dataclasses.replace(CONFIG, name="p7t", fine_below=-150.0), paths)
+    assert p7.mesh.n_nodes > plain.mesh.n_nodes
+    lonlat = np.degrees(
+        np.stack(
+            [np.arctan2(p7.mesh.nodes[:, 1], p7.mesh.nodes[:, 0]), np.arcsin(p7.mesh.nodes[:, 2])],
+            1,
+        )
+    )
+
+    def on_shelf(ll: np.ndarray) -> np.ndarray:
+        return (ll[:, 0] > 42) & (ll[:, 0] < 58) & (ll[:, 1] > 2) & (ll[:, 1] < 38)
+
+    pl = plain.mesh.nodes
+    ll_plain = np.degrees(np.stack([np.arctan2(pl[:, 1], pl[:, 0]), np.arcsin(pl[:, 2])], 1))
+    assert on_shelf(lonlat).sum() > 1.5 * on_shelf(ll_plain).sum()
+    with pytest.raises(ValueError, match="fine_below"):
+        WorldAreaConfig(fine_below=float("nan"))
