@@ -186,7 +186,8 @@ def table_inputs(paths: DataPaths, level: int) -> dict[str, Any]:
     table = SeaLevelTable.load(tpath)
     cpath, _f, _s = p7_land.products_path(paths, None, "time")
     ct = CrossingTable.load(cpath)
-    a, b = ct._range(level)
+    a = int(np.searchsorted(ct.level, level, side="left"))
+    b = int(np.searchsorted(ct.level, level, side="right"))
     comp = table.component[table.index(level)]
     src, dst = ct.src[a:b].astype(np.int64), ct.dst[a:b].astype(np.int64)
     inter = (comp[src] != comp[dst]) & (comp[src] >= 0) & (comp[dst] >= 0)
@@ -331,16 +332,19 @@ def _box_cells(mask: Any, box: tuple[float, float, float, float]) -> tuple[np.nd
 def _tree(lon: np.ndarray, lat: np.ndarray) -> Any:
     from scipy.spatial import cKDTree
 
-    from eranshahr.sealevel.drift_arcs import _unit
+    return cKDTree(unit_vectors(lon, lat))
 
-    return cKDTree(_unit(lon, lat))
+
+def unit_vectors(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    """Unit vectors of (lon, lat) on the sphere (the tracker's plain spherical frame)."""
+    lo, la = np.radians(lon), np.radians(lat)
+    return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
 
 
 def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
     """The comparison with Kaifu et al. 2020 (docs/p7-seafaring.md §10.3)."""
     from eranshahr.core.rng import RngStreams
     from eranshahr.ocean.drift import destination
-    from eranshahr.sealevel.drift_arcs import _unit
     from eranshahr.space.sphere import R_Q
 
     t0 = time.perf_counter()
@@ -357,7 +361,7 @@ def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
     rr, cc = np.nonzero(mask.water[r0:r1, c0:c1])
     wl = mask.west + (c0 + cc + 0.5) * d
     wa = mask.south + (r0 + rr + 0.5) * d
-    dist, _ = tw.query(_unit(wl, wa))
+    dist, _ = tw.query(unit_vectors(wl, wa))
     near = (dist * R_Q <= RELEASE_M) & (wl > TAIWAN_CENTRE_LON)
     rel_lon, rel_lat = wl[near], wa[near]
     # islands to approach
@@ -407,7 +411,7 @@ def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
                 row = np.clip(((lat + 90) / 0.25).astype(int), 0, 719)
                 edge = east_edge[row]
                 crossed |= carried & np.isfinite(edge) & (lon >= edge + 0.25)
-                uvec = _unit(lon, lat)
+                uvec = unit_vectors(lon, lat)
                 app_cs |= cs_tree.query(uvec)[0] * R_Q <= APPROACH_M
                 app_n |= n_tree.query(uvec)[0] * R_Q <= APPROACH_M
                 if st == steps:
