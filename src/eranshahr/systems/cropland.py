@@ -30,8 +30,8 @@ fallow factor. Values: ``docs/p7-crop.md`` §1.6.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from math import exp
 from typing import Any, Final
 
@@ -42,12 +42,15 @@ from eranshahr.core.uncertain import Param
 
 __all__ = [
     "CROPLAND",
+    "INTENSITY",
     "CroplandParams",
+    "IntensityParams",
     "StockParams",
     "arable_fraction",
     "area_per_person",
     "crop_keys",
     "cropland_step",
+    "plant_shares",
     "seed_mask",
     "stock_step",
     "worked_area",
@@ -71,6 +74,25 @@ class StockParams:
     """``δ_c`` (person-days/ha/yr, docs/p7-cap.md §2d)."""
     reversion: Param = 1.0 / (165.0 * 25.0)
     """``κ`` (``κ δ_c = 1 / τ_s``, docs/p7-cap.md §2d)."""
+
+
+INTENSITY: Final = "cultivation_intensity"
+"""State: the cultivation intensity ``A`` per node, ``(N,)`` (:class:`IntensityParams`;
+dimensionless, how continuously the arable land is worked)."""
+
+
+@dataclass(frozen=True)
+class IntensityParams:
+    """The owner's equation read with ``A`` as a cultivation intensity (2026-12-19,
+    ``docs/p7-cap.md`` §2f): ``A`` follows :func:`stock_step` with ``n`` the crop labour
+    per km² of arable land; crop ``i`` is planted on the share ``w_i clamp(A - g_i, 0, 1)``
+    of the arable land, with ``w`` (``Σ w ≤ 1``) the food-maximising planting shares of
+    the year (:func:`plant_shares`). Off by default."""
+
+    stock: StockParams = field(default_factory=lambda: StockParams())
+    """``upsilon``, ``δ_c`` and ``κ`` of the equation."""
+    thresholds: Mapping[str, float] = field(default_factory=dict)
+    """``g_i`` by livelihood name (dimensionless; missing: 0)."""
 
 
 @dataclass(frozen=True)
@@ -103,6 +125,10 @@ class CroplandParams:
     """The owner's candidate (``docs/p7-cap.md`` §5; ``None``, the default: the rule
     above): the cropland is a stock moved by opening and abandonment, :func:`stock_step`,
     in place of the area the labour works."""
+
+    intensity: IntensityParams | None = None
+    """The owner's equation with ``A`` the cultivation intensity (``docs/p7-cap.md`` §2f;
+    ``None``, the default: the rule above). Replaces the worked area and :attr:`stock`."""
 
     def __post_init__(self) -> None:
         if self.water not in ("cropland", "arable"):
@@ -189,6 +215,39 @@ def stock_step(
     decay = exp(-2.0 * reversion * upkeep * dt)
     out: NDArray[np.float64] = np.sqrt(u_star + (u0 - u_star) * decay)
     return out
+
+
+def plant_shares(
+    log_c: NDArray[np.float64], alpha: NDArray[np.float64], iterations: int = 100
+) -> NDArray[np.float64]:
+    """The planting shares ``w`` ``(K, N)`` that maximise ``Σ_i c_i w_i^{a_i}`` with
+    ``w ≥ 0`` and ``Σ_i w_i = 1`` (concave, one solution): ``w_i = (a_i c_i / μ)^{1/(1-a_i)}``
+    with ``μ`` found by bisection on ``log μ``. ``log_c = -inf``: not a candidate (``w`` 0);
+    a node with no candidate gets ``w`` 0."""
+    a = np.asarray(alpha, dtype=np.float64)[:, None]
+    if np.any((a <= 0) | (a >= 1)):
+        raise ValueError("need 0 < a < 1")
+    ok = np.isfinite(log_c)
+    lac = np.where(ok, np.log(a) + np.where(ok, log_c, 0.0), 0.0)
+    any_ok = ok.any(axis=0)
+    lo = np.where(any_ok, np.where(ok, lac, np.inf).min(axis=0) - 200.0, 0.0)
+    hi = np.where(any_ok, np.where(ok, lac, -np.inf).max(axis=0) + 200.0, 0.0)
+
+    def total(x: NDArray[np.float64]) -> NDArray[np.float64]:
+        e = np.clip((lac - x[None, :]) / (1.0 - a), -700.0, 700.0)
+        out: NDArray[np.float64] = np.where(ok, np.exp(e), 0.0).sum(axis=0)
+        return out
+
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        big = total(mid) > 1.0
+        lo = np.where(big, mid, lo)
+        hi = np.where(big, hi, mid)
+    x = 0.5 * (lo + hi)
+    w = np.where(ok, np.exp(np.clip((lac - x[None, :]) / (1.0 - a), -700.0, 700.0)), 0.0)
+    tot = w.sum(axis=0)
+    w = np.where(tot[None, :] > 0, w / np.where(tot > 0, tot, 1.0)[None, :], 0.0)
+    return w
 
 
 def crop_keys(table: Sequence[Any]) -> tuple[str, ...]:

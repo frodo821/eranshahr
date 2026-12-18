@@ -137,3 +137,40 @@ def test_stock_cropland_in_a_run() -> None:
     c = np.asarray(sim.state[CROPLAND].value)
     assert (c > 0).all()
     assert (c <= 0.5 + 1e-12).all()
+
+
+def test_plant_shares_maximise_the_food() -> None:
+    """Equal ``a``: w_i ~ c_i^(1/(1-a)); a non-candidate gets 0; the optimum beats
+    nearby feasible shares."""
+    from eranshahr.systems.cropland import plant_shares
+
+    c = np.array([[2.0, 1.0], [1.0, 0.0], [3.0, 5.0]])
+    log_c = np.log(np.where(c > 0, c, 1.0))
+    log_c[1, 1] = -np.inf
+    a = np.array([0.5, 0.5, 0.5])
+    w = plant_shares(log_c, a)
+    closed = np.where(c > 0, c, 0.0) ** 2
+    closed /= closed.sum(axis=0)
+    assert w == pytest.approx(closed, rel=1e-9)
+    a2 = np.array([0.3, 0.6, 0.45])
+    w2 = plant_shares(np.log(c[:, :1]), a2)[:, 0]
+    best = (c[:, 0] * w2**a2).sum()
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        v = np.abs(w2 + rng.normal(0, 0.02, 3))
+        v /= v.sum()
+        assert (c[:, 0] * v**a2).sum() <= best + 1e-12
+    assert plant_shares(np.full((2, 1), -np.inf), a[:2])[:, 0].tolist() == [0.0, 0.0]
+
+
+def test_intensity_cropland_in_a_run() -> None:
+    from eranshahr.systems.cropland import INTENSITY, IntensityParams
+
+    ip = IntensityParams(thresholds={"paddy": 0.66})
+    sim = run(years=20.0, density=50e-6, labour_shares=None,
+              cropland=CroplandParams(intensity=ip))  # fmt: skip
+    a = np.asarray(sim.state[INTENSITY].value)
+    c = np.asarray(sim.state[CROPLAND].value)
+    assert (a > 0).all()
+    assert (c > 0).all()
+    assert (c <= 0.5 * np.minimum(a, 1.0) + 1e-12).all()  # planted <= arable · clamp(A)

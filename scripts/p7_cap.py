@@ -86,10 +86,26 @@ def variant_changes(name: str) -> dict[str, Any]:
         out["labour_days"] = dict(LABOUR_DAYS)
     if name == "stock":  # the owner's candidate, values docs/p7-cap.md §2d
         out["stock"] = True
+    if name in ("int-g0", "int-g"):  # the owner's equation, A an intensity (§2f)
+        out["intensity"] = dict(THRESHOLDS) if name == "int-g" else {}
     return out
 
 
-VARIANTS = ("base", *FACTORS, "all", "stock")
+TAU_S = 25.0
+"""§2f: years for abandoned land to revert (``κ δ_c = 1 / τ_s``), range 10-66 (§5.4)."""
+UPKEEP = 165.0
+"""§2f: ``δ_c`` (person-days/ha/yr; weeding 140-190, Roder et al. 1997)."""
+A2_PER_DENSITY = 2.5e-3
+"""§2f: ``upsilon τ_s / δ_c = A*² / n`` (km² per crop person): ``A`` = 0.1 at 4 and 1 at 400
+crop persons per km² of arable land (Pingali et al. 1987 Table 2-1 with ``A = R/100``)."""
+THRESHOLDS: dict[str, float] = {
+    "roots": 0.0, "milpa": 0.0,
+    "rain": 0.33, "stream": 0.33, "millet": 0.33, "andean": 0.33,
+    "canal": 0.66, "qanat": 0.66, "paddy": 0.66, "dates": 0.66,
+}  # fmt: skip
+"""§2f: ``g_i`` at Ruthenberg's class bounds (shifting < 33, fallow 33-66, permanent > 66)."""
+
+VARIANTS = ("base", *FACTORS, "all", "stock", "int-g0", "int-g")
 
 
 def production_params(prod: Any, changes: dict[str, Any]) -> Any:
@@ -124,6 +140,12 @@ def scenario_for(changes: dict[str, Any]) -> Any:
         from eranshahr.systems.cropland import StockParams
 
         cp = dataclasses.replace(cp, stock=StockParams())
+    if changes.get("intensity") is not None:
+        from eranshahr.systems.cropland import IntensityParams, StockParams
+
+        sp = StockParams(efficiency=A2_PER_DENSITY * UPKEEP / TAU_S, upkeep=UPKEEP,
+                         reversion=1.0 / (UPKEEP * TAU_S))  # fmt: skip
+        cp = dataclasses.replace(cp, intensity=IntensityParams(sp, changes["intensity"]))
     opts = dataclasses.replace(o, cropland=cp)
 
     class Variant(P7Farmers):
@@ -158,9 +180,12 @@ def cmd_window(args: argparse.Namespace) -> None:
     a = time.perf_counter()
     inputs = with_gentle_slopes(load_inputs(paths), paths)
     snaps = np.arange(args.t0, args.t1 + 0.5, 500.0).tolist()
+    snap_vars: tuple[str, ...] = ("population", "cropland", "labour_shares")
+    if changes.get("intensity") is not None:
+        snap_vars = (*snap_vars, "cultivation_intensity")
     sim = simulate(inputs, scenario_for(changes), seed=args.seed, t0=args.t0, t1=args.t1,
                    snapshot_times=snaps,
-                   snapshot_variables=("population", "cropland", "labour_shares"))  # fmt: skip
+                   snapshot_variables=snap_vars)  # fmt: skip
     build_s = time.perf_counter() - a
     names = [lv.name for lv in WORLD_LIVELIHOODS]
     days = np.array([np.nan if lv.labour_days is None else lv.labour_days

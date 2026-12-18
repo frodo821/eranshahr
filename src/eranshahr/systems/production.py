@@ -1381,6 +1381,10 @@ class ProductionSystem(System):
             from eranshahr.systems.cropland import CROPLAND
 
             self.outputs = (*self.outputs, CROPLAND)
+            if getattr(self.params.cropland, "intensity", None) is not None:
+                from eranshahr.systems.cropland import INTENSITY
+
+                self.outputs = (*self.outputs, INTENSITY)
         self.step = 1.0
         self.land_computed: list[float] = []
         """Times the land potential was computed (not taken from the last computation)."""
@@ -2061,6 +2065,8 @@ class ProductionSystem(System):
             if not 0 < scale <= 1:
                 raise ValueError(f"arable_scale must be in (0, 1], got {scale}")
             arable = arable * scale
+        if cp.intensity is not None:  # the potential on all the arable land (split later)
+            return arable, arable, arable
         safe = np.where(mass > 0, mass, 1.0)
         target = np.where(
             mass > 0, np.minimum(worked_area(shares, farm, per_person) / safe, arable), 0.0
@@ -2099,6 +2105,94 @@ class ProductionSystem(System):
         seed = np.where(seeded & (mass > 0), np.minimum(param(cp.seed_area) / safe, arable), 0.0)
         used: NDArray[np.float64] = np.maximum(worked, seed)
         return used, worked, arable
+
+    def _intensity_split(
+        self,
+        ctx: SystemContext,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        gross: NDArray[np.float64],
+        alpha: NDArray[np.float64],
+        farm: NDArray[np.float64],
+        arable: NDArray[np.float64],
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
+        """The owner's equation with ``A`` the cultivation intensity (``docs/p7-cap.md``
+        §2f): this year's ``A`` from the crop labour per km² of arable land at the start of
+        the year, the planting shares ``w`` that maximise the food given that labour (and
+        the entry labour, so a crop without labour can start) and the potentials of the
+        planted shares ``w_i clamp(A - g_i, 0, 1)`` of the arable land (the potentials on
+        all the arable land scaled: linear in the area). Returns the scaled net and gross
+        potentials and reference labour, the cropland share and ``A``."""
+        from eranshahr.systems.cropland import (
+            INTENSITY,
+            crop_keys,
+            plant_shares,
+            seed_mask,
+            stock_step,
+        )
+
+        p = self.params
+        cp = p.cropland
+        ip = cp.intensity
+        n = len(farm)
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        mass = np.asarray(ctx.mass, dtype=np.float64)
+        safe = np.where(mass > 0, mass, 1.0)
+        shares = self._shares(ctx, lam, ref, alpha, farm)
+        h = shares * farm[None, :]
+        arable_km2 = arable * mass / 1e6
+        density = np.where(arable_km2 > 0, h[crops].sum(axis=0) / np.where(
+            arable_km2 > 0, arable_km2, 1.0), 0.0)  # fmt: skip
+        prev = (
+            np.asarray(ctx.state[INTENSITY], dtype=np.float64) if INTENSITY in ctx.state else None
+        )
+        sp = ip.stock
+        a_now = stock_step(
+            prev,
+            density,
+            float(param(sp.efficiency)),
+            float(param(sp.upkeep)),
+            float(param(sp.reversion)),
+            ctx.dt,
+        )
+        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
+        g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
+        planted = np.clip(a_now[None, :] - g[:, None], 0.0, 1.0)
+        known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
+        seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
+        seed = np.where(
+            seeded,
+            np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
+            0.0,
+        )
+        planted = np.maximum(planted, seed[None, :])
+        big_l, big_r, a = lam[crops], ref[crops], alpha[crops]
+        ok = (big_l > 0) & (big_r > 0) & (planted > 0)
+        r_sum = big_r.sum(axis=0)
+        entry = param(p.entry_rate) * farm[None, :] * big_r / np.where(r_sum > 0, r_sum, 1.0)
+        he = h[crops] + entry
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_c = (
+                np.log(big_l)
+                + (a[:, None] - 1.0) * np.log(big_r)
+                + a[:, None] * np.log(planted)
+                + (1.0 - a[:, None]) * np.log(he)
+            )
+        log_c = np.where(ok & np.isfinite(log_c), log_c, -np.inf)
+        w = plant_shares(log_c, a)
+        f = w * planted  # the share of the arable land each crop is planted on
+        lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
+        lam[crops] *= f
+        ref[crops] *= f
+        gross[crops] *= f
+        crop_share = f.sum(axis=0) * arable
+        return lam, ref, gross, crop_share, a_now
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
@@ -2145,6 +2239,14 @@ class ProductionSystem(System):
         rural = pop - dwellers
         nonfarm = townsfolk + sigma * rural
         farm = s_pu * dwellers + (1.0 - sigma) * rural
+        intensity = None
+        if p.cropland is not None and p.cropland.intensity is not None and arable is not None:
+            if cap is not None:
+                raise ValueError("intensity_cap and the cultivation intensity do not combine")
+            lam, ref, gross_lam, crop_used, intensity = self._intensity_split(
+                ctx, lam, ref, gross_lam, alpha, farm, arable
+            )
+            crop_worked = crop_used
         rates = self.rates
         substeps = 0
         active = self._active(ctx, pop)
@@ -2398,6 +2500,10 @@ class ProductionSystem(System):
             from eranshahr.systems.cropland import CROPLAND
 
             out[CROPLAND] = Update(crop_worked, land_prov)
+        if intensity is not None:
+            from eranshahr.systems.cropland import INTENSITY
+
+            out[INTENSITY] = Update(intensity, land_prov)
         return out
 
 
