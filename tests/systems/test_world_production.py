@@ -311,3 +311,33 @@ def test_river_and_coast_bands() -> None:
     )
     coast_belt = q.fish_range * math.radians(10.0) * R_Q
     assert shelf.sum() == pytest.approx(coast_belt + lake_area, rel=0.02)
+
+
+def test_active_nodes() -> None:
+    """P7 ``active_nodes``: with people on every node it changes nothing (bit for bit);
+    with people on some nodes the empty nodes away from them keep their shares and food
+    capacity, and the populated ones stay close to the full computation; cities refuse."""
+    w = world_sphere()
+    pop = uniform_population(w, 2e-6)
+    keys = ("labour_shares", "food_capacity", "food", "carrying_capacity")
+
+    def go(p: np.ndarray, active: bool) -> Any:
+        return run(w, [ProductionSystem(global_params(active_nodes=active))],
+                   {"population": p}, years=3).state  # fmt: skip
+
+    full, act = go(pop, False), go(pop, True)
+    for k in keys:
+        assert np.array_equal(np.asarray(full[k].value), np.asarray(act[k].value)), k
+    ll = unit_to_lonlat(SPHERE.nodes)
+    part = np.where(ll[:, 0] < 0, pop, 0.0)
+    full, act = go(part, False), go(part, True)
+    a, b = np.asarray(act["food_capacity"].value), np.asarray(full["food_capacity"].value)
+    lived = part > 0
+    assert np.allclose(a[lived], b[lived], rtol=1e-6)
+    assert np.array_equal(np.asarray(act["food"].value), np.asarray(full["food"].value)) or (
+        np.allclose(np.asarray(act["food"].value), np.asarray(full["food"].value), rtol=1e-6)
+    )
+    cities = SiteLayer.of(["x"], [[30.0, 30.0]], [{"population": 2e4}])
+    wc = world_sphere(features={"cities": cities})
+    with pytest.raises(ValueError, match="cities"):
+        run(wc, [ProductionSystem(global_params(active_nodes=True))], {"population": pop}, years=2)

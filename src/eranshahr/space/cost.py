@@ -37,6 +37,15 @@ graph only by the land between them: a route from the Gulf to the Caspian pays f
 the land in between (long arcs integrate the cost field along their chords). All
 constants are fields of :class:`TerrainCost` (scenario parameters). Rivers, roads and
 walls change the graph through effects, not this field.
+
+P7 (``docs/p7-land.md``; both off by default, the values above unchanged):
+``sea_passable=False`` makes every node cost its land cost ``c_land`` (the water part of
+a coastal node is not walked; the sea is crossed only by the crossing arcs of
+:class:`~eranshahr.sealevel.runtime.SeaCrossings`, which also removes the arcs that touch
+water nodes or join two land components). ``ice_penalty`` ``a_ice`` multiplies the land
+cost by ``1 + a_ice * ice`` with ``ice`` the ``ice_fraction`` layer (when present):
+moving over an ice sheet is possible but dear (``docs/p7-design.md`` §3.4, ``c_ice`` = 10
+times dry flat land, 【仮置】).
 """
 
 from __future__ import annotations
@@ -51,6 +60,9 @@ from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import ELEVATION, LAND_FRACTION, PRECIPITATION, WATER_DEPTH
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
+
+ICE_FRACTION = "ice_fraction"
+"""The ice layer read when ``ice_penalty > 0`` (``eranshahr.sealevel.runtime.ICE_FRACTION``)."""
 
 __all__ = ["TerrainCost", "node_slopes"]
 
@@ -93,9 +105,19 @@ class TerrainCost:
     """``c_shoal``: cost per metre on water just deep enough for boats."""
     shallow_cost: float = 3.0
     """``c_shallow``: cost per metre on water too shallow for boats (wading)."""
+    sea_passable: bool = True
+    """``False`` (P7): nodes cost their land cost only (module docstring)."""
+    ice_penalty: float = 0.0
+    """``a_ice`` (P7): extra land cost at full ice cover (0: none)."""
 
     def __post_init__(self) -> None:
-        for name in ("slope_exponent", "altitude_penalty", "arid_penalty", "arid_threshold"):
+        for name in (
+            "slope_exponent",
+            "altitude_penalty",
+            "arid_penalty",
+            "arid_threshold",
+            "ice_penalty",
+        ):
             v = getattr(self, name)
             if not (math.isfinite(v) and v >= 0):
                 raise ValueError(f"{name} must be finite and >= 0, got {v}")
@@ -124,10 +146,12 @@ class TerrainCost:
         land_fraction: NDArray[np.float64] | None = None,
         precipitation: NDArray[np.float64] | None = None,
         water_depth: NDArray[np.float64] | None = None,
+        ice_fraction: NDArray[np.float64] | None = None,
     ) -> NDArray[np.float64]:
         """The cost per metre at the nodes from nodal values (each optional: a missing
         elevation means flat low land, a missing land fraction all land, a missing
-        precipitation no aridity, a missing water depth deep water)."""
+        precipitation no aridity, a missing water depth deep water, a missing ice
+        fraction no ice)."""
         n = mesh.n_nodes
         c_land = np.ones(n)
         if elevation is not None:
@@ -139,7 +163,10 @@ class TerrainCost:
             p = np.asarray(precipitation, dtype=np.float64)
             dry = np.clip((self.arid_threshold - p) / self.arid_threshold, 0.0, 1.0)
             c_land *= 1.0 + self.arid_penalty * dry
-        if land_fraction is None:
+        if ice_fraction is not None and self.ice_penalty > 0:
+            ice = np.clip(np.nan_to_num(np.asarray(ice_fraction, dtype=np.float64)), 0.0, 1.0)
+            c_land *= 1.0 + self.ice_penalty * ice
+        if land_fraction is None or not self.sea_passable:
             return c_land
         f = np.clip(np.asarray(land_fraction, dtype=np.float64), 0.0, 1.0)
         c_water = (
@@ -167,5 +194,6 @@ class TerrainCost:
                 land_fraction=nodal(LAND_FRACTION.name),
                 precipitation=nodal(PRECIPITATION.name),
                 water_depth=nodal(WATER_DEPTH.name),
+                ice_fraction=nodal(ICE_FRACTION) if self.ice_penalty > 0 else None,
             ),
         )

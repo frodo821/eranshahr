@@ -29,7 +29,11 @@ change metric of each is the ``graph_quantile`` quantile over the mesh nodes of 
 / x_built)|``, and when one reaches ``log(1 + graph_change)`` the graph is rebuilt from
 the values at that instant and a ``routing_graph`` event names what changed (with the
 provenance of the inputs). ``graph_change=None`` never rebuilds by time.
-Interventions, new features and effects rebuild it at once, as before.
+Interventions, new features and effects rebuild it at once, as before. An effect may
+also declare a **routing key** (``Effect.routing_key(t)``, P7: the sea-level step): when
+any effect's key at an instant differs from its key when the graph was built, the graph
+is rebuilt there (whatever ``graph_change``), with a ``routing_graph`` event naming the
+effect. Effects without a key (all before P7) leave this path untouched.
 
 ``run(until=...)`` stops before the instant ``until``, so a run can be paused, given a
 runtime intervention (:meth:`intervene`) and resumed; the result is the same as when
@@ -266,6 +270,8 @@ class Simulation:
         self._graph_t = math.nan
         self._graph_inputs: dict[str, Any] = {}
         self._graph_why = "start"
+        self._graph_keys: dict[str, Any] = {}
+        """The effects' routing keys when the graph was built (only effects with a key)."""
         self._routing_seen: dict[str, Any] = {}
         """The routing effects' inputs as their hooks see them (``apply_effects_and_inputs``)."""
         self._effect_ctx: EffectContext | None = None
@@ -524,6 +530,39 @@ class Simulation:
         self._samples.clear()
         self.timings["environment"] += time.perf_counter() - start
 
+    def _restore_environment(self) -> None:
+        """After :func:`~eranshahr.engine.checkpoint.load_checkpoint`: the effective layers
+        of the saved environment instant, without touching the restored graph."""
+        world = self.world
+        t = self._env_t
+        ctx = EffectContext(
+            t,
+            world.mesh,
+            dict(world.features),
+            world.layers,
+            rng=self.streams,
+            polity_state=self._env_polities,
+        )
+        if world.effects:
+            self._layers, self._routing_seen = apply_effects_and_inputs(world.effects, ctx)
+        else:
+            self._layers, self._routing_seen = world.layers, {}
+        self._effect_ctx = ctx
+        self._env_world = world
+        self._samples.clear()
+
+    def save_checkpoint(self, path: str | Path) -> Path:
+        """:func:`~eranshahr.engine.checkpoint.save_checkpoint`."""
+        from eranshahr.engine.checkpoint import save_checkpoint
+
+        return save_checkpoint(self, path)
+
+    def load_checkpoint(self, path: str | Path) -> Simulation:
+        """:func:`~eranshahr.engine.checkpoint.load_checkpoint` into this fresh run."""
+        from eranshahr.engine.checkpoint import load_checkpoint
+
+        return load_checkpoint(self, path)
+
     def graph(self) -> RoutingGraph:
         """The routing graph of the current world: the terrain cost (the effective
         ``movement_cost`` layer if present, else ``World.cost`` from the effective layers,
@@ -561,6 +600,7 @@ class Simulation:
             self._graph = graph
             self._graph_t = t
             self._graph_inputs = self._graph_input_values(t, cost)
+            self._graph_keys = self._routing_keys(t)
             self.graph_builds.append((t, self._graph_why))
             self.graph_seconds.append(time.perf_counter() - start)
             self.timings["environment"] += time.perf_counter() - start
@@ -589,9 +629,45 @@ class Simulation:
             out[name] = np.log(np.maximum(v, 1e-6))
         return out
 
+    def _routing_keys(self, t: float) -> dict[str, Any]:
+        """The routing keys of the world's effect objects that declare one at ``t``."""
+        from eranshahr.features.base import Effect
+
+        out: dict[str, Any] = {}
+        for e in self.world.effects:
+            if isinstance(e, Effect):
+                k = e.routing_key(t)
+                if k is not None:
+                    out[e.name] = k
+        return out
+
     def _watch_graph(self, t: float) -> None:
-        """Rebuild the graph at ``t`` when its inputs changed enough since it was built
-        (module docstring); log why."""
+        """Rebuild the graph at ``t`` when its inputs changed enough since it was built,
+        or an effect's routing key changed (module docstring); log why."""
+        if self._graph is not None and self._graph_keys:
+            self._environment(t)
+            if self._graph is None:  # the world changed: rebuilt anyway
+                return
+            start = time.perf_counter()
+            keys = self._routing_keys(t)
+            changed = sorted(n for n in set(keys) | set(self._graph_keys)
+                             if keys.get(n) != self._graph_keys.get(n))  # fmt: skip
+            self.timings["environment"] += time.perf_counter() - start
+            if changed:
+                self.log.add(
+                    t,
+                    "engine",
+                    "routing_graph",
+                    "routing graph rebuilt because the routing key of "
+                    + ", ".join(
+                        f"{n} changed ({self._graph_keys.get(n)!r} -> {keys.get(n)!r})"
+                        for n in changed
+                    )
+                    + f" since {self._graph_t:g}",
+                )
+                self._graph = None
+                self._graph_why = "+".join(f"key:{n}" for n in changed)
+                return
         if self._graph is None or self.graph_change is None or not self._graph_inputs:
             return
         self._environment(t)

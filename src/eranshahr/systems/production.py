@@ -483,6 +483,13 @@ class ProductionParams:
     """The global land parameters (:class:`~eranshahr.systems.livelihoods_world.WorldLandParams`)
     the global livelihoods read; ``None``: the regional rules (and the defaults of that
     class where a global livelihood is in the table)."""
+    active_nodes: bool = False
+    """P7 (``docs/p7-land.md`` §5.2; off by default, then nothing changes): advance the
+    labour shares and compute the food capacity only at the **active nodes** (people
+    there or at a mesh neighbour); the other nodes keep their last shares and food
+    capacity. Every node is computed in the first run and whenever the land potential is
+    recomputed. An approximation (not bit-identical at the active nodes either: the
+    transition's stiff nodes share one substep count); refused with cities."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
@@ -1265,6 +1272,8 @@ class ProductionSystem(System):
         """Times the land potential was computed (not taken from the last computation)."""
         self._land_memo: _LandMemo | None = None
         self._capacity: NDArray[np.float64] | None = None
+        self._k_food: NDArray[np.float64] | None = None
+        self._neighbours: Any = None
 
     @property
     def table(self) -> tuple[Livelihood, ...]:
@@ -1758,7 +1767,32 @@ class ProductionSystem(System):
         self.land_computed = []
         self._land_memo = None
         self._capacity = None
+        self._k_food = None
         return {}
+
+    def _active(self, ctx: SystemContext, pop: NDArray[np.float64]) -> NDArray[np.intp] | None:
+        """The active nodes (:attr:`ProductionParams.active_nodes`), or ``None`` for all."""
+        if not self.params.active_nodes:
+            return None
+        cities = ctx.world.features.get(self.params.cities)
+        if cities is not None and len(getattr(cities, "ids", ())) > 0:
+            raise ValueError("active_nodes needs a world without cities")
+        if (
+            self._k_food is None
+            or len(self._k_food) != len(pop)
+            or (self.land_computed and self.land_computed[-1] == ctx.t)
+        ):
+            return None
+        if self._neighbours is None:
+            e = np.asarray(ctx.mesh.edges, dtype=np.intp)
+            n = len(pop)
+            self._neighbours = scipy.sparse.coo_matrix(
+                (np.ones(2 * len(e)), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])),
+                shape=(n, n),
+            ).tocsr()
+        live = (pop > 0).astype(np.float64)
+        out: NDArray[np.intp] = np.flatnonzero((live + self._neighbours @ live) > 0).astype(np.intp)
+        return None if len(out) == len(pop) else out
 
     def _shares(
         self,
@@ -1828,6 +1862,7 @@ class ProductionSystem(System):
         farm = s_pu * dwellers + (1.0 - sigma) * rural
         rates = self.rates
         substeps = 0
+        active = self._active(ctx, pop)
         if p.labour_shares is not None or rates is None:
             # fixed shares, or equal marginal products every year (before P4.5)
             labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares)
@@ -1838,9 +1873,22 @@ class ProductionSystem(System):
                 self._shares(ctx, lam, ref, alpha, farm), lam, ref, alpha, farm, rates, 0.0, 0.0
             )
             labour = shares * farm[None, :]
-            next_shares, substeps = labour_transition(
-                shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt
-            )
+            if active is None:
+                next_shares, substeps = labour_transition(
+                    shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt
+                )
+            else:
+                next_shares = shares.copy()
+                next_shares[:, active], substeps = labour_transition(
+                    shares[:, active],
+                    lam[:, active],
+                    ref[:, active],
+                    alpha,
+                    farm[active],
+                    rates,
+                    param(p.entry_rate),
+                    ctx.dt,
+                )
         y = output(lam, ref, alpha, labour)  # average-year net output
         if p.labour_shares is None and rates is not None:
             # the labour-weighted marginal product: Σ_k (1 - a_k) Y_k / H
@@ -1907,19 +1955,43 @@ class ProductionSystem(System):
         elif p.state_grain != "export":
             raise ValueError(f"state_grain must be 'export' or 'elite', got {p.state_grain!r}")
         ratio = np.where(demand_food > 0, food / np.maximum(demand_food, 1e-300), 1e9)
-        k_food = food_capacity(
-            lam,
-            ref,
-            alpha,
-            shares,
-            pop,
-            need,
-            imports_k,
-            rent_share=rent_k,
-            nonfarm=sigma,
-            town=room,
-            town_farmers=s_pu,
-        )
+        if active is None:
+            k_food = food_capacity(
+                lam,
+                ref,
+                alpha,
+                shares,
+                pop,
+                need,
+                imports_k,
+                rent_share=rent_k,
+                nonfarm=sigma,
+                town=room,
+                town_farmers=s_pu,
+            )
+        else:
+            assert self._k_food is not None
+
+            def cols(x: Any) -> Any:
+                a = np.asarray(x)
+                return a[..., active] if a.ndim and a.shape[-1] == n else x
+
+            k_food = self._k_food.copy()
+            k_food[active] = food_capacity(
+                lam[:, active],
+                ref[:, active],
+                alpha,
+                shares[:, active],
+                pop[active],
+                need,
+                cols(imports_k),
+                rent_share=cols(rent_k),
+                nonfarm=sigma,
+                town=cols(room),
+                town_farmers=s_pu,
+            )
+        if p.active_nodes:
+            self._k_food = np.asarray(k_food, dtype=np.float64).copy()
         capacity_now = self._capacity_due(ctx)
         if capacity_now:
             self._capacity = subsistence_population(
