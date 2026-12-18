@@ -24,7 +24,9 @@ of ``rain`` as a second crop; the global table has no ``summer``).
 
 **Crop availability.** Each crop's yield is multiplied by its layer
 ``crop_availability[<crop>]`` (:mod:`eranshahr.data.crop_ranges`: 0/1 by literature
-ranges); a missing layer counts as available everywhere.
+ranges); a missing layer counts as available everywhere. With the crop knowledge of P7-4
+(``ProductionParams.crop_knowledge``) the state ``known_crops`` replaces the layers of its
+keys (:mod:`eranshahr.systems.agriculture`).
 
 **Water and terrain below the node.** Small streams and qanats need the slope of the
 ground; at 100 km the node slope is flat everywhere, so the global rules weight them by
@@ -229,6 +231,10 @@ class WorldLand:
         self.p: WorldLandParams = w if isinstance(w, WorldLandParams) else WorldLandParams()
 
     def avail(self, crop: str) -> NDArray[np.float64]:
+        known = self.env.extra.get("known")  # P7-4: the crop knowledge, when on
+        if known is not None and crop in known.keys:
+            out_k: NDArray[np.float64] = known.column(crop)
+            return out_k
         v = self.env.layer(crop_layer(crop))
         if v is None:
             return np.ones(self.env.n)

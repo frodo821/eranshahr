@@ -45,6 +45,17 @@ pull (``U``: city masses at the city nodes, from trade). Sources sending fewer t
 ``min_migrants`` (and beyond the ``max_sources`` largest) keep their people this step.
 Migrants are moved exactly: ``Σ P`` is unchanged and nothing goes negative.
 
+**Flows** (P7-4, ``docs/p7-agri.md``; off by default). With ``record_flows`` local
+exchange writes the year's conductances and new pressures (:class:`ExchangeFlows`,
+state ``exchange_flows``): the **net** flow along every mesh edge ``F_{i->j} = dt g_ij
+(y_i - y_j)`` (``y = P_new / K``: the backward-Euler flux, which moves exactly ``P_new -
+P``) and, read as random dispersal, the **one-way** flows ``dt g_ij y_i`` from ``i`` to
+``j`` and ``dt g_ij y_j`` back, whose difference is the net flow (each person at ``i``
+moves to ``j`` at the rate ``g_ij / K_i``; an interpretation, ``docs/p7-agri.md`` §2).
+Migration writes the persons it sent from each source to each destination
+(:class:`Flows`, state ``migration_flows``). For the crop knowledge of
+:mod:`eranshahr.systems.agriculture`. Flight on cession is not counted.
+
 **Flight on cession** (P6d, ``docs/p6-borders.md`` §6.5; off by default:
 ``cession_flight = 0``). With a border state, when a unit's owner changes from a polity
 ``p`` to another (a treaty's cession, a conquest), the share ``cession_flight`` of the
@@ -99,10 +110,14 @@ from eranshahr.systems.common import (
 )
 
 __all__ = [
+    "EXCHANGE_FLOWS",
+    "MIGRATION_FLOWS",
     "Diffusion",
     "DiffusionParams",
     "EdgeCosts",
+    "ExchangeFlows",
     "ExchangeSolve",
+    "Flows",
     "LocalExchange",
     "LocalExchangeParams",
     "Migration",
@@ -113,10 +128,68 @@ __all__ = [
     "reachable_costs",
 ]
 
+EXCHANGE_FLOWS: Final = "exchange_flows"
+"""State: the net flows of the year's local exchange (:class:`Flows`; ``record_flows``)."""
+MIGRATION_FLOWS: Final = "migration_flows"
+"""State: the persons the year's migration sent (:class:`Flows`; ``record_flows``)."""
 ROW_CACHE_ELEMENTS: Final = 20_000_000
 """Cached migration destinations (node, cost) per routing graph, at most (~160 MB)."""
 _CHUNK: Final = 256
 """Sources per truncated Dijkstra call (bounds the dense ``(chunk, V)`` result)."""
+
+
+@dataclass(frozen=True, eq=False)
+class Flows:
+    """Persons moved in one step: ``persons[e]`` (> 0) from node ``src[e]`` to node
+    ``dst[e]`` (``src != dst``; a pair may repeat, the persons add up)."""
+
+    src: NDArray[np.intp]
+    dst: NDArray[np.intp]
+    persons: NDArray[np.float64]
+
+    @classmethod
+    def empty(cls) -> Flows:
+        return cls(np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0))
+
+    def inflow(self, n: int, sources: NDArray[np.bool_] | None = None) -> NDArray[np.float64]:
+        """Persons arriving at each of ``n`` nodes (from the ``sources`` only, if given)."""
+        w = self.persons if sources is None else np.where(sources[self.src], self.persons, 0.0)
+        out: NDArray[np.float64] = np.bincount(self.dst, weights=w, minlength=n).astype(np.float64)
+        return out
+
+
+@dataclass(frozen=True, eq=False)
+class ExchangeFlows:
+    """One step of local exchange along the edges ``(i, j)`` with a conductance:
+    ``conductance = dt g_ij`` (persons per unit of pressure) and the new pressures
+    ``pressure`` ``(N,)`` (module docstring)."""
+
+    i: NDArray[np.intp]
+    j: NDArray[np.intp]
+    conductance: NDArray[np.float64]
+    pressure: NDArray[np.float64]
+
+    def net(self) -> Flows:
+        """The net flow of each edge, from the higher pressure to the lower."""
+        f = self.conductance * (self.pressure[self.i] - self.pressure[self.j])
+        fwd = f > 0
+        moving = f != 0
+        return Flows(
+            np.where(fwd, self.i, self.j)[moving].astype(np.intp),
+            np.where(fwd, self.j, self.i)[moving].astype(np.intp),
+            np.abs(f[moving]),
+        )
+
+    def one_way(self) -> Flows:
+        """The two one-way flows of each edge (random dispersal; their difference is
+        :meth:`net`)."""
+        a = self.conductance * self.pressure[self.i]
+        b = self.conductance * self.pressure[self.j]
+        src = np.concatenate([self.i, self.j]).astype(np.intp)
+        dst = np.concatenate([self.j, self.i]).astype(np.intp)
+        w = np.concatenate([a, b])
+        keep = w > 0
+        return Flows(src[keep], dst[keep], w[keep])
 
 
 @dataclass(frozen=True, eq=False)
@@ -234,6 +307,7 @@ def exchange_step(
     tol: float = 1e-10,
     max_iterations: int = 2_000,
     info: list[ExchangeSolve] | None = None,
+    flows: list[ExchangeFlows] | None = None,
 ) -> NDArray[np.float64]:
     """One backward-Euler step of local exchange (see the module docstring).
 
@@ -245,7 +319,8 @@ def exchange_step(
     ``max_iterations``). The exact solution conserves ``Σ P`` and is non-negative (an
     M-matrix); the computed one is made so: negative round-off is set to 0 and ``P_new``
     is scaled by ``Σ P / Σ P_new`` (the error of the total spread in proportion, so
-    nothing turns negative). ``info`` (a list) receives an :class:`ExchangeSolve`."""
+    nothing turns negative). ``info`` (a list) receives an :class:`ExchangeSolve`;
+    ``flows`` (a list) the :class:`ExchangeFlows` of the step (the module docstring)."""
     if solver not in EXCHANGE_SOLVERS:
         raise ValueError(f"solver must be one of {EXCHANGE_SOLVERS}, got {solver!r}")
     p = np.asarray(population, dtype=np.float64)
@@ -263,6 +338,9 @@ def exchange_step(
     if not keep.any():
         if info is not None:
             info.append(ExchangeSolve("none", 0, False, 0.0))
+        if flows is not None:
+            none = np.zeros(0, np.intp)
+            flows.append(ExchangeFlows(none, none, np.zeros(0), u))
         return p.copy()
     i, j, g = i[keep], j[keep], g[keep]
     # diag(K) + dt L: L[a, a] = Σ g, L[a, b] = -g
@@ -301,6 +379,8 @@ def exchange_step(
     total, got = float(p.sum()), float(out.sum())
     if got > 0:
         out *= total / got
+    if flows is not None:
+        flows.append(ExchangeFlows(i, j, dt * g, out / safe_k))
     if info is not None:
         info.append(
             ExchangeSolve(
@@ -324,6 +404,8 @@ class LocalExchangeParams:
     (:func:`exchange_step`)."""
     tol: float = 1e-10
     """Relative residual of the conjugate gradients."""
+    record_flows: bool = False
+    """Write the year's edge flows (state ``exchange_flows``, P7-4; off by default)."""
 
 
 class LocalExchange(System):
@@ -341,12 +423,13 @@ class LocalExchange(System):
         self.params = params or LocalExchangeParams()
         self.name = name
         self.inputs = (POPULATION, FOOD_CAPACITY)
-        self.outputs = (POPULATION,)
+        self.outputs = (POPULATION, EXCHANGE_FLOWS) if self.params.record_flows else (POPULATION,)
         self.after = after
         self.step = 1.0
 
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         costs = mesh_edge_costs(ctx.graph, ctx.mesh)
+        flows: list[ExchangeFlows] | None = [] if self.params.record_flows else None
         pop = np.asarray(ctx.state[POPULATION], dtype=np.float64)
         k = np.asarray(ctx.state[FOOD_CAPACITY], dtype=np.float64)
         solved: list[ExchangeSolve] = []
@@ -360,6 +443,7 @@ class LocalExchange(System):
             solver=self.params.solver,
             tol=self.params.tol,
             info=solved,
+            flows=flows,
         )
         moved = 0.5 * float(np.abs(new - pop).sum())
         how = solved[-1]
@@ -371,6 +455,8 @@ class LocalExchange(System):
             fallback=float(how.fallback),
             mass_correction=how.mass_correction,
         )
+        if flows is not None:
+            return {POPULATION: new, EXCHANGE_FLOWS: flows[-1]}
         return {POPULATION: new}
 
 
@@ -435,6 +521,9 @@ class MigrationParams:
     cession_flight: Param = 0.0
     """Share of a ceded unit's people who leave for the land of its former owner
     (P6d; 0: none). An assumption: e.g. Nisibis in 363 (Ammianus 25.9, 要確認)."""
+    record_flows: bool = False
+    """Write the persons sent from each source to each destination (state
+    ``migration_flows``, P7-4; off by default; flight on cession not counted)."""
 
 
 class Migration(System):
@@ -454,7 +543,7 @@ class Migration(System):
         self.name = name
         self.inputs = (POPULATION, FOOD_CAPACITY, FOOD_RATIO)
         self.optional = (WAR_PRESSURE, URBAN_PULL, POLITY_STATE)
-        self.outputs = (POPULATION,)
+        self.outputs = (POPULATION, MIGRATION_FLOWS) if self.params.record_flows else (POPULATION,)
         self.after = after
         self.step = 1.0
         self._owners: dict[Any, Any] | None = None
@@ -570,6 +659,8 @@ class Migration(System):
         new = pop.copy()
         if not len(cand):
             ctx.record("migration", migrants=0.0, sources=0)
+            if p.record_flows:
+                return {POPULATION: new, MIGRATION_FLOWS: Flows.empty()}
             return {POPULATION: new}
         lam = param(p.distance_scale)
         room = np.where(k > 0, k * np.maximum(0.0, 1.0 - pop / np.maximum(k, 1e-300)), 0.0)
@@ -577,6 +668,7 @@ class Migration(System):
         reach = reachable_costs(ctx.graph, cand.astype(np.intp), param(p.cutoff) * lam)
         moved = np.zeros(n)
         arrivals = np.zeros(n)
+        sent: list[tuple[int, NDArray[np.intp], NDArray[np.float64]]] = []
         for s, (idx, d) in zip(cand.tolist(), reach, strict=True):
             w = attract[idx] * np.exp(-d / lam)
             total = w.sum()
@@ -586,6 +678,8 @@ class Migration(System):
             share = m * w / total
             arrivals += np.bincount(idx, weights=share, minlength=n)
             moved[s] = m
+            if p.record_flows:
+                sent.append((s, idx, share))
         new = pop - moved + arrivals
         new = np.maximum(new, 0.0)
         total_moved = float(moved.sum())
@@ -612,7 +706,21 @@ class Migration(System):
                     ),
                     caused_by=[e.id for e in famine],
                 )
+        if p.record_flows:
+            return {POPULATION: new, MIGRATION_FLOWS: _migration_flows(sent)}
         return {POPULATION: new}
+
+
+def _migration_flows(sent: list[tuple[int, NDArray[np.intp], NDArray[np.float64]]]) -> Flows:
+    """The :class:`Flows` of the migrants sent (``(source, destinations, persons)``),
+    without those a source sent to itself or nobody."""
+    if not sent:
+        return Flows.empty()
+    src = np.concatenate([np.full(len(idx), s, dtype=np.intp) for s, idx, _ in sent])
+    dst = np.concatenate([np.asarray(idx, dtype=np.intp) for _, idx, _ in sent])
+    persons = np.concatenate([np.asarray(w, dtype=np.float64) for _, _, w in sent])
+    keep = (src != dst) & (persons > 0)
+    return Flows(src[keep], dst[keep], persons[keep])
 
 
 @dataclass(frozen=True)
