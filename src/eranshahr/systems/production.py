@@ -1520,7 +1520,10 @@ class ProductionSystem(System):
         return out
 
     def land(
-        self, ctx: SystemContext, cropland: NDArray[np.float64] | None = None
+        self,
+        ctx: SystemContext,
+        cropland: NDArray[np.float64] | None = None,
+        water_base: NDArray[np.float64] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, NodalProvenance]:
         """Land potential ``Λ`` (kg/yr) and reference labour ``H°`` (persons), ``(K, N)``
         in table order, the harvest drivers (no noise yet) and the provenance. The
@@ -1529,7 +1532,8 @@ class ProductionSystem(System):
         other inputs (land use, land fraction, irrigation supply, soil, tech, the world
         and, with transhumance, the routing graph) not at all; the samples and their
         provenance are this year's. ``cropland`` (P7, :attr:`ProductionParams.cropland`):
-        the cropland share per node in place of the ``cropland_fraction`` layer."""
+        the cropland share per node in place of the ``cropland_fraction`` layer;
+        ``water_base``: the land the watered shares are shares of (``None``: the cropland)."""
         p = self.params
         n = ctx.mesh.n_nodes
         if cropland is None:
@@ -1565,6 +1569,8 @@ class ProductionSystem(System):
             known = ctx.state[KNOWN_CROPS]
             digest.update(repr(known.keys).encode())
             digest.update(np.ascontiguousarray(known.known))
+        if water_base is not None:
+            digest.update(np.ascontiguousarray(water_base, dtype=np.float64))
         key = digest.hexdigest()
         prc = np.asarray(samples[PRECIPITATION.name].values, dtype=np.float64)
         tmp = np.asarray(samples[TEMPERATURE.name].values, dtype=np.float64)
@@ -1580,7 +1586,9 @@ class ProductionSystem(System):
             or self.land_drift(memo.precipitation, memo.temperature, prc, tmp) > p.land_change
             or (ice is not None and _ice_drift(memo.ice, ice) > p.land_change)
         ):
-            lam, ref, harvest, uses_graph = self._potentials(ctx, samples, tech, known, ice)
+            lam, ref, harvest, uses_graph = self._potentials(
+                ctx, samples, tech, known, ice, water_base
+            )
             memo = _LandMemo(
                 key,
                 Pin(ctx.world),
@@ -1636,6 +1644,7 @@ class ProductionSystem(System):
         tech: NDArray[np.float64],
         known: Any = None,
         ice: NDArray[np.float64] | None = None,
+        water_base: NDArray[np.float64] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, bool]:
         """:meth:`land` computed from the samples: ``Λ``, ``H°`` (``(K, N)``, table order),
         the harvest drivers (without samples) and whether the routing graph was used
@@ -1646,6 +1655,8 @@ class ProductionSystem(System):
         env = LandContext(self, ctx, samples, tech)
         if known is not None:  # P7-4: the crop knowledge replaces the availability layers
             env.extra["known"] = known
+        if water_base is not None:  # P7 cropland, water="arable"
+            env.extra["water_base"] = water_base
         table = self.table
         days = self.labour_days
         work = param(p.work_days)
@@ -1975,7 +1986,10 @@ class ProductionSystem(System):
         crop_used = crop_worked = arable = None
         if p.cropland is not None:  # P7: the cropland follows the farm labour
             crop_used, crop_worked, arable = self._cropland(ctx)
-        gross_lam, ref, harvest, prov = self.land(ctx, crop_used)
+        water = None
+        if arable is not None and p.cropland.water == "arable":
+            water = arable
+        gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
         land_prov = prov
         if LABOUR_SHARES in ctx.state:
             # this year's labour was set at the end of last year from last year's land:

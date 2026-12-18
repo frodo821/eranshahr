@@ -22,8 +22,10 @@ livelihoods with ``labour_days``):
   ``min(a_seed / m_i, A_i)`` (one household's first field). The cropland recorded
   (state ``cropland``) is ``C_i``, the worked area, without the seed.
 
-The fallow is in the G4 yields and labour days (per m² of cropland, fallow included), so
-no separate fallow factor. Values: ``docs/p7-crop.md`` §1.6.
+The watered shares of the cropland (rivers, small streams, groundwater) are G4's shares
+of the cropland, or with ``water="arable"`` the shares of the arable land. The fallow is
+in the G4 yields and labour days (per m² of cropland, fallow included), so no separate
+fallow factor. Values: ``docs/p7-crop.md`` §1.6.
 """
 
 from __future__ import annotations
@@ -69,6 +71,15 @@ class CroplandParams:
     slope_layer: str | None = None
     """A layer of the node's share with gentle slopes (e.g. ``slope_fraction_below[0.15]``)
     multiplying the arable share; ``None`` or a missing layer: 1."""
+    water: str = "cropland"
+    """Of what the watered shares (rivers ``ι``, small streams ``χ``, groundwater ``g_w``)
+    are shares: ``"cropland"`` (G4's rule: the water goes to the cropland first, so a
+    small cropland with ample runoff is watered whole) or ``"arable"`` (the fields are
+    spread over the arable land: the cropland's watered share is the arable land's)."""
+
+    def __post_init__(self) -> None:
+        if self.water not in ("cropland", "arable"):
+            raise ValueError(f"water must be 'cropland' or 'arable', got {self.water!r}")
 
 
 def area_per_person(labour_days: NDArray[np.float64], work_days: float) -> NDArray[np.float64]:

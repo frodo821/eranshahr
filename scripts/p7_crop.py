@@ -81,6 +81,7 @@ def build_trial(variant: str, seed: int, years: int) -> tuple[Any, Any]:
         "seed10ha": CroplandParams(seed_area=1e5),
         "lag10": CroplandParams(clearing_years=10.0, abandon_years=10.0),
         "lag50": CroplandParams(clearing_years=50.0, abandon_years=50.0),
+        "arable": CroplandParams(water="arable"),
         "fixed0.1": None,
     }[variant]
     prod = dataclasses.replace(sp["production"], crop_knowledge=True, cropland=cp)
@@ -175,6 +176,8 @@ def cmd_trial(args: argparse.Namespace) -> None:
     plan = [("default", s) for s in range(3)] + [
         (v, 0) for v in ("seed0.1ha", "seed10ha", "lag10", "lag50", "fixed0.1")
     ]
+    if args.variants:
+        plan = [(v, s) for v in args.variants for s in range(args.seeds)]
     for variant, seed in plan:
         r = run_trial(variant, seed, args.years)
         last = r["series"][str(args.years)]
@@ -210,7 +213,13 @@ def cmd_window(args: argparse.Namespace) -> None:
 
         inputs = with_gentle_slopes(inputs, paths)
     snaps = np.arange(args.t0, args.t1 + 0.5, 500.0).tolist()
-    sim = simulate(inputs, P7Farmers, seed=args.seed, t0=args.t0, t1=args.t1,
+    scenario: type[P7Farmers] = P7Farmers
+    if args.water != "cropland":
+        o = P7Farmers.options
+        cp = dataclasses.replace(o.cropland, water=args.water)
+        scenario = type("P7FarmersWater", (P7Farmers,),
+                        {"options": dataclasses.replace(o, cropland=cp)})  # fmt: skip
+    sim = simulate(inputs, scenario, seed=args.seed, t0=args.t0, t1=args.t1,
                    snapshot_times=snaps,
                    snapshot_variables=("population", "cropland", "labour_shares"))  # fmt: skip
     build_s = time.perf_counter() - a
@@ -231,6 +240,7 @@ def cmd_window(args: argparse.Namespace) -> None:
         "inputs": inputs.keys,
         "build_s": build_s,
         "subgrid": args.subgrid,
+        "water": args.water,
         "provisional": "straits and Beyer time mapping under revision (another stage)",
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
@@ -280,12 +290,15 @@ def main() -> None:
     t = sub.add_parser("trial")
     t.add_argument("--out", type=Path, default=ROOT / "data/cache/runs/p7crop-trial")
     t.add_argument("--years", type=int, default=2000)
+    t.add_argument("--variants", nargs="+", default=None, help="only these, --seeds each")
+    t.add_argument("--seeds", type=int, default=3)
     w = sub.add_parser("window")
     w.add_argument("out")
     w.add_argument("--t0", type=float, default=-7200.0)
     w.add_argument("--t1", type=float, default=-4200.0)
     w.add_argument("--seed", type=int, default=0)
     w.add_argument("--subgrid", action="store_true", help="gentle-slope share bounds the arable")
+    w.add_argument("--water", choices=("cropland", "arable"), default="cropland")
     args = ap.parse_args()
     if args.cmd == "trial":
         cmd_trial(args)

@@ -317,3 +317,26 @@ def test_checkpoint_resume_is_bit_identical(tmp_path: Any) -> None:
     resumed = make().load_checkpoint(path).run()
     assert np.array_equal(whole.state[CROPLAND].value, resumed.state[CROPLAND].value)
     assert np.array_equal(whole.state[POPULATION].value, resumed.state[POPULATION].value)
+
+
+def test_water_shares_of_the_cropland_or_of_the_arable_land() -> None:
+    """G4's rule (``water="cropland"``): small streams water a small cropland whole, so
+    the rain-fed fields get no land; ``"arable"``: the cropland's watered share is the
+    arable land's, so most of a small cropland is rain-fed."""
+    with pytest.raises(ValueError, match="water"):
+        CroplandParams(water="rivers")
+    w = world()
+    stream = NAMES.index("stream")
+    got = {}
+    for water in ("cropland", "arable"):
+        cp = CroplandParams(water=water)
+        sim = simulate(w, [production(labour_shares=FIXED, cropland=cp)], 0.5e-6, 3.0).run()
+        live = sim.state[LIVELIHOODS].value
+        area = np.asarray(live.reference) * PER_PERSON[:, None]
+        crop = np.asarray(sim.state[CROPLAND].value) * np.asarray(w.mass)
+        rainfed = area[[NAMES.index(n) for n in ("rain", "millet", "milpa", "andean")]].sum()
+        got[water] = (rainfed / crop.sum(), area[stream].sum() / crop.sum())
+    assert got["cropland"][0] == pytest.approx(0.0, abs=1e-12)
+    assert got["cropland"][1] > 0.9
+    assert got["arable"][0] > 0.9  # (no layers: every rain-fed crop is available)
+    assert got["arable"][1] < 0.1
