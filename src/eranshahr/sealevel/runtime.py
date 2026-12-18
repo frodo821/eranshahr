@@ -218,6 +218,10 @@ class CrossingChoice:
     ``"still"`` (the owner's decision: the still-water time, as the table holds them) or
     ``"closed"`` (not passable; the one sensitivity variant of ``docs/p7-land.md`` §8 4)."""
 
+    time_max_s: float | None = None
+    """Voyage-time cap (s; ``docs/p7-land.md`` §9): ``None`` is the table's own (its
+    main cap ``T_max`` = 48 h for a ``"time"`` table, none for a ``G_max`` table)."""
+
     def __post_init__(self) -> None:
         if self.undetermined not in ("still", "closed"):
             raise ValueError(f"undetermined must be 'still' or 'closed', got {self.undetermined!r}")
@@ -263,7 +267,7 @@ class SeaCrossings(Effect):
         out = graph.without_arcs(np.flatnonzero(bad)) if bad.any() else graph
         c = self.choice
         if c.arcs and self.coast.crossings is not None:
-            arcs = self.coast.crossings.at(k, c.ell_m, c.speed)
+            arcs = self.coast.crossings.at(k, c.ell_m, c.speed, c.time_max_s)
             if c.undetermined == "closed":
                 keep = (arcs["flags"] & FLAG_BITS["undetermined"]) == 0
                 arcs = {name: v[keep] for name, v in arcs.items()}
