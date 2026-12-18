@@ -414,6 +414,14 @@ def shapley(values: dict[frozenset[str], float]) -> dict[str, float]:
     return out
 
 
+def kstar_at(tt: Any, cap: Any, t: float) -> tuple[float, float]:
+    """``K*`` (written every ``capacity_interval`` years) nearest to ``t`` and its year."""
+    c = np.asarray(cap, dtype=np.float64)
+    ok = np.flatnonzero(np.isfinite(c))
+    j = ok[np.argmin(np.abs(np.asarray(tt)[ok] - t))]
+    return float(c[j]), float(tt[j])
+
+
 def cmd_analyse(args: argparse.Namespace) -> None:
     import pyarrow.parquet as pq
 
@@ -523,7 +531,7 @@ def cmd_analyse(args: argparse.Namespace) -> None:
                 / max(s.get("cropland_km2", 0.0), 1e-300),
                 "by_crop_persons": s.get("by_crop_persons"),
                 "regions": {r: v["population"] for r, v in s["regions"].items()},
-                "kstar_series": prod["capacity"][i],
+                "kstar_series": kstar_at(tt, prod["capacity"], float(t)),
                 "food_capacity": prod["food_capacity"][i],
             }
         res["runs"][d.name] = row
