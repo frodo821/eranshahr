@@ -14,6 +14,7 @@ from eranshahr.mesh.fields import MeshFieldLayer
 from eranshahr.mesh.sphere import icosphere
 from eranshahr.sealevel.runtime import EraCoast
 from eranshahr.sealevel.tables import SeaLevelTable
+from eranshahr.sealevel.voyages import VoyageParams
 from eranshahr.space.sphere import unit_to_lonlat
 from eranshahr.systems.arrival import region_nodes
 from scenarios.p7 import P7Foragers, P7Inputs, P7Options, simulate
@@ -78,3 +79,39 @@ def test_p7_scenario_assembly() -> None:
     arrival = next(s for s in sim.systems if s.name == "arrival")
     assert arrival.arrivals()["africa"] == 0.0
     assert NoArcs.fingerprint() != P7Foragers.fingerprint()
+
+
+class EmptyOutcomes:
+    def candidates(self, step: int) -> tuple[np.ndarray, np.ndarray]:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+
+    def outcome(self, step: int, src: int, dst: int) -> object:
+        raise AssertionError("no candidates")
+
+
+class WithVoyages(P7Foragers):
+    options = P7Options(crossing_arcs=False, voyages=VoyageParams())
+
+    def voyage_outcomes(self) -> EmptyOutcomes:  # type: ignore[override]
+        return EmptyOutcomes()
+
+
+def test_option_e_is_off_by_default_and_assembles_when_on() -> None:
+    from eranshahr.sealevel.runtime import SeaCrossings
+    from eranshahr.sealevel.voyages import VoyageCrossings
+
+    assert P7Options().voyages is None
+    inputs = _inputs()
+    off = NoArcs(inputs)
+    p: dict[str, float] = {}
+    names_off = [getattr(s, "name", s) for s in off.systems(p)]
+    assert "sea_voyages" not in names_off
+    assert [type(e) for e in off.effects(p)] == [SeaCrossings]
+    on = WithVoyages(inputs)
+    names_on = [getattr(s, "name", s) for s in on.systems(p)]
+    assert names_on == [*names_off[:-1], "sea_voyages", names_off[-1]]
+    assert [type(e) for e in on.effects(p)] == [VoyageCrossings]
+    sim = simulate(inputs, WithVoyages, t0=0.0, t1=3.0).run()
+    rows = sim.recorder.rows("sea_voyages")
+    assert len(rows) == 3
+    assert all(r["launches"] == 0.0 for r in rows)
