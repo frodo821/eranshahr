@@ -341,3 +341,46 @@ def test_active_nodes() -> None:
     wc = world_sphere(features={"cities": cities})
     with pytest.raises(ValueError, match="cities"):
         run(wc, [ProductionSystem(global_params(active_nodes=True))], {"population": pop}, years=2)
+
+
+def test_ice_cuts_crops_and_herds_not_foragers() -> None:
+    """P7-3 ``ice_layer`` (owner's decision 2026-12-18): on ice every livelihood but the
+    hunters and the fishers loses the ice-covered share of its land; the hunters and
+    fishers keep theirs; off (``None``) or without the layer nothing changes, bit for
+    bit; a change of the ice recomputes the land potential."""
+    from eranshahr.mesh.fields import MeshFieldLayer
+    from eranshahr.state.world import World
+
+    ll = unit_to_lonlat(SPHERE.nodes)
+    ice = np.where(ll[:, 0] < 0, 1.0, np.where(ll[:, 0] < 60, 0.5, 0.0))
+    snaps = np.stack([ice, np.zeros_like(ice)])
+    layer = MeshFieldLayer("ice_fraction", SPHERE, [0.0, 80.0], snaps)
+    w0 = world_sphere(temperature=12.0, precipitation=900.0, cropland_fraction=0.2)
+    w = World(SPHERE, w0.layers.with_layer(layer), {}, ())
+    pop = uniform_population(w0, 2e-6)
+
+    def lv(world: Any, **kw: Any) -> Any:
+        sim = run(world, [ProductionSystem(global_params(**kw))], {"population": pop})
+        return sim.state["livelihoods"].value
+
+    base = lv(w0)
+    off = lv(w)  # the layer is there but the rule is off
+    assert np.array_equal(base.potential, off.potential)
+    assert np.array_equal(base.reference, off.reference)
+    no_layer = lv(w0, ice_layer="ice_fraction")  # no such layer: off
+    assert np.array_equal(base.potential, no_layer.potential)
+    on = lv(w, ice_layer="ice_fraction")
+    exempt = {"hunter", "fish"}
+    for k, name in enumerate(NAMES):
+        if name in exempt:
+            assert np.array_equal(on.potential[k], base.potential[k]), name
+        else:
+            assert np.allclose(on.potential[k], base.potential[k] * (1.0 - ice)), name
+            assert np.allclose(on.reference[k], base.reference[k] * (1.0 - ice)), name
+    assert base.potential[NAMES.index("rain")][ll[:, 0] < 0].sum() > 0
+    assert not on.potential[NAMES.index("rain")][ll[:, 0] < 0].any()
+    # the ice melts over 80 years: the potential is recomputed as it changes
+    prod = ProductionSystem(global_params(ice_layer="ice_fraction"))
+    run(w, [prod], {"population": pop}, years=5)
+    # 0.0125 a year at the fully covered nodes: over land_change (0.02) every 2 years
+    assert prod.land_computed == [0.0, 2.0, 4.0]

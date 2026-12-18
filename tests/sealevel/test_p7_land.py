@@ -4,6 +4,7 @@ inputs."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Mapping
 from pathlib import Path
@@ -532,3 +533,27 @@ def test_checkpoint_with_the_world_systems(tmp_path: Path) -> None:
         # repr: NaN equal to NaN, floats to the last bit
         assert repr(straight.recorder.rows(table)) == repr(resumed.recorder.rows(table)), table
     assert len(straight.log) == len(resumed.log)
+
+
+def test_closed_variant_drops_the_undetermined_arcs() -> None:
+    """P7-3's one variant of the undetermined arcs (``CrossingChoice.undetermined``):
+    ``"closed"`` drops them from the routing graph, ``"still"`` (the default) keeps them;
+    judged arcs stay either way."""
+    table = _coast_table()
+    ct = _coast_crossings(table)
+
+    def arcs(flags: int, undetermined: str) -> int:
+        c = dataclasses.replace(ct, flags=np.full(len(ct.flags), flags, np.uint8))
+        coast = EraCoast(MESH, table, lambda t: 0.0, crossings=c)
+        world = _world(coast, CrossingChoice(undetermined=undetermined))
+        sim = Simulation(
+            world, [Probe()], t0=0.0, t1=1.0, seed=0, initial={POPULATION: np.ones(MESH.n_nodes)}
+        ).run()
+        return len(sim.graph().arcs_labelled(CROSSING_LABEL))
+
+    und = FLAG_BITS["undetermined"] | FLAG_BITS["shallow"]
+    assert arcs(und, "still") == 2
+    assert arcs(und, "closed") == 0
+    assert arcs(0, "closed") == 2
+    with pytest.raises(ValueError, match="undetermined"):
+        CrossingChoice(undetermined="open")
