@@ -604,6 +604,15 @@ class Livelihoods:
         return {n: self.capacity * share[k] for k, n in enumerate(self.names)}
 
 
+def _cap_kn(cap: Any, shape: tuple[int, ...]) -> NDArray[np.float64]:
+    """The diagnostic intensity cap as a ``(K, N)`` array (from ``(K,)`` or ``(K, N)``)."""
+    c = np.asarray(cap, dtype=np.float64)
+    if c.ndim == 1 and len(shape) == 2:
+        c = c[:, None]
+    out: NDArray[np.float64] = np.broadcast_to(c, shape)
+    return out
+
+
 def output(
     potential: NDArray[np.float64],
     reference: NDArray[np.float64],
@@ -624,8 +633,7 @@ def output(
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(ok, h / np.where(ok, ref, 1.0), 1.0)
         if cap is not None:
-            c = np.asarray(cap, dtype=np.float64)
-            ratio = np.minimum(ratio, c[:, None] if c.ndim == 1 and lam.ndim == 2 else c)
+            ratio = np.minimum(ratio, _cap_kn(cap, lam.shape))
         y = lam * np.power(ratio, 1.0 - a)
     out: NDArray[np.float64] = np.where(ok, y, 0.0)
     return out
@@ -753,7 +761,7 @@ def factor_shares(
     ok = (lam > 0) & (ref > 0) & (s > 0) & (h > 0)
     if cap is not None:
         with np.errstate(divide="ignore", invalid="ignore"):
-            over = s * h > np.asarray(cap, dtype=np.float64)[:, None] * ref
+            over = s * h > _cap_kn(cap, lam.shape) * ref
         ok = ok & ~over
     with np.errstate(divide="ignore", invalid="ignore"):
         log_g = np.where(
@@ -832,7 +840,8 @@ def labour_transition(
     rate = (float(r.max()) if k_n else 0.0) + entry
     if rate <= 0 or dt <= 0:
         return s, 0
-    sig = factor_shares(lam, ref, a_k, s, h, cap)
+    cap_kn = None if cap is None else _cap_kn(cap, lam.shape)
+    sig = factor_shares(lam, ref, a_k, s, h, cap_kn)
     # stiffness: a livelihood grows faster the farther below its equilibrium share it
     # is; the substep also keeps h (r_max + ε) <= 1 (positivity)
     stiff = r.max(initial=0.0) * np.maximum(1.0, sig / (s + TRANSITION_SHARE_TOL)).max(
@@ -870,11 +879,11 @@ def labour_transition(
             )
         rates_n = np.broadcast_to(r_row, ok.shape)
         limit = None
-        if cap is not None:  # the share beyond which a livelihood's MP is 0 (diagnostic)
+        if cap_kn is not None:  # the share beyond which a livelihood's MP is 0 (diagnostic)
             with np.errstate(divide="ignore", invalid="ignore"):
                 limit = np.where(
                     ok,
-                    np.asarray(cap, dtype=np.float64)[None, :] * ref[:, sel].T / h[sel][:, None],
+                    cap_kn[:, sel].T * ref[:, sel].T / h[sel][:, None],
                     np.inf,
                 )
 
@@ -965,7 +974,7 @@ def food_capacity(
     log_cap = log_s = log_lam = None
     if cap is not None:
         with np.errstate(divide="ignore", invalid="ignore"):
-            log_cap = np.log(np.asarray(cap, dtype=np.float64))[:, None]
+            log_cap = np.log(_cap_kn(cap, lam.shape))
             log_s = np.where(ok, np.log(np.where(ok, s / np.where(ok, ref, 1.0), 1.0)), 0.0)
             log_lam = np.where(ok, np.log(np.where(ok, lam, 1.0)), -np.inf)
 
@@ -1060,7 +1069,7 @@ def subsistence_population(
     log_cap = None
     if cap is not None:
         with np.errstate(divide="ignore"):
-            log_cap = np.log(np.asarray(cap, dtype=np.float64))[pairs.k]
+            log_cap = np.log(_cap_kn(cap, lam.shape))[pairs.k, pairs.node]
     if shares is not None:
         s_p = np.asarray(shares, dtype=np.float64)[pairs.k]
         tot = pairs.per_node(s_p)
@@ -2089,7 +2098,12 @@ class ProductionSystem(System):
             if isinstance(held, NodalProvenance) and len(held) == len(prov):
                 prov = with_assumptions_of(prov, held)
         alpha = self.alpha
-        cap = self.intensity_cap  # diagnostic, None by default
+        cap: Any = self.intensity_cap  # diagnostic, None by default
+        if cap is not None and crop_worked is not None and arable is not None:
+            # with the cropland from labour, only where the cropland is at the arable bound
+            # (elsewhere more labour opens more land next year: not intensification)
+            full = (arable > 0) & (crop_worked >= arable * (1.0 - 1e-9))
+            cap = np.where(full[None, :], cap[:, None], np.inf)
         seed_s, fodder_s, loss_s = self.deductions
         nu = 1.0 - seed_s - fodder_s - loss_s
         lam = nu[:, None] * gross_lam  # net of seed, fodder and losses in an average year
@@ -2147,14 +2161,15 @@ class ProductionSystem(System):
                     rates,
                     param(p.entry_rate),
                     ctx.dt,
-                    cap=cap,
+                    cap=None if cap is None else _cap_kn(cap, lam.shape)[:, active],
                 )
         y = output(lam, ref, alpha, labour, cap)  # average-year net output
         if p.labour_shares is None and rates is not None:
             # the labour-weighted marginal product: Σ_k (1 - a_k) Y_k / H
             y_mp = y
             if cap is not None:  # no marginal product beyond the cap (diagnostic)
-                y_mp = np.where(labour > cap[:, None] * ref, 0.0, y)
+                with np.errstate(invalid="ignore"):  # inf x 0 (no land): not over
+                    y_mp = np.where(labour > _cap_kn(cap, labour.shape) * ref, 0.0, y)
             wage = np.where(
                 farm > 0,
                 ((1.0 - alpha)[:, None] * y_mp).sum(axis=0) / np.maximum(farm, 1e-300),
@@ -2255,7 +2270,7 @@ class ProductionSystem(System):
                 nonfarm=sigma,
                 town=cols(room),
                 town_farmers=s_pu,
-                cap=cap,
+                cap=None if cap is None else _cap_kn(cap, lam.shape)[:, active],
             )
         if p.active_nodes:
             self._k_food = np.asarray(k_food, dtype=np.float64).copy()

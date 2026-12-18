@@ -99,3 +99,15 @@ def test_arable_scale() -> None:
     assert np.asarray(sim.state[CROPLAND].value) == pytest.approx(0.2)
     with pytest.raises(ValueError, match="arable_scale"):
         run(cropland=CroplandParams(arable_scale=1.5), years=1.0)
+
+
+def test_the_cap_leaves_the_frontier_alone() -> None:
+    """Below the arable bound more labour opens more land (not intensification): the cap
+    only acts where the cropland is at the bound, so a sparse world grows the same."""
+    free = run(years=30.0, density=2e-6, labour_shares=None)
+    capped = run(years=30.0, density=2e-6, labour_shares=None, intensity_cap=1.0)
+    c0 = np.asarray(free.state[CROPLAND].value)
+    c1 = np.asarray(capped.state[CROPLAND].value)
+    assert c0.max() < 0.5  # never at the bound
+    assert c0.sum() > 0
+    assert c1 == pytest.approx(c0, rel=1e-6)
