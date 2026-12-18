@@ -47,9 +47,11 @@ def _write(paths: DataPaths, name: str, obj: Any, cap: str = "gap") -> None:
 
 CAPS = ("gap", "time")
 """``--cap``: ``gap`` the S0/P7-2 arcs (``G_max`` 100 km), ``time`` the voyage-time arcs
-of ``docs/p7-land.md`` §9 (pre-filter ``G_pre`` 400 km, pairs 550 km)."""
-TIME_PRE_FILTER_M: float = 400_000.0
-TIME_PAIR_MAX_M: float = 550_000.0
+of ``docs/p7-land.md`` §9 (pre-filter ``G_pre`` 650 km, at most 150 km of land on a line,
+pairs 800 km: the owner's decision of 2026-12-18, §9.7)."""
+TIME_PRE_FILTER_M: float = 650_000.0
+TIME_LAND_MAX_M: float = 150_000.0
+TIME_PAIR_MAX_M: float = TIME_PRE_FILTER_M + TIME_LAND_MAX_M
 TIME_CHUNK_LINES: int = 40_000
 
 
@@ -63,6 +65,7 @@ def crossing_params(cap: str = "gap") -> Any:
         gap_max_m=TIME_PRE_FILTER_M,
         pair_max_m=TIME_PAIR_MAX_M,
         chunk_lines=TIME_CHUNK_LINES,
+        land_max_m=TIME_LAND_MAX_M,
     )
 
 

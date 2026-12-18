@@ -158,6 +158,9 @@ class CrossingParams:
     not stored (the top of the band)."""
     chunk_lines: int = 0
     """``"time"`` mode: lines per chunk (0: one chunk; computation only)."""
+    land_max_m: float = math.inf
+    """``"time"`` mode: the most land on an arc's line (walked at its ends; owner's
+    decision of 2026-12-18: 150 km in the P7 product). ``inf``: no limit."""
 
     def __post_init__(self) -> None:
         for name in ("gap_max_m", "pair_max_m", "sample_m", "shallow_m"):
@@ -170,6 +173,10 @@ class CrossingParams:
             raise ValueError("need 0 < time_max_s <= time_store_max_s")
         if self.chunk_lines < 0:
             raise ValueError("chunk_lines must be >= 0")
+        if not self.land_max_m > 0:
+            raise ValueError("land_max_m must be positive")
+        if self.cap == "gap" and self.land_max_m != math.inf:
+            raise ValueError("land_max_m is a 'time' mode parameter")
         if not self.islet_max_m >= 0:
             raise ValueError("islet_max_m must be >= 0")
         if not all(v > 0 for v in self.speeds) or not all(e > 0 for e in self.ells_m):
@@ -185,7 +192,13 @@ class CrossingParams:
         return d
 
 
-TIME_MODE_FIELDS: Final = ("cap", "time_max_s", "time_store_max_s", "chunk_lines")
+TIME_MODE_FIELDS: Final = (
+    "cap",
+    "time_max_s",
+    "time_store_max_s",
+    "chunk_lines",
+    "land_max_m",
+)
 """Fields of :class:`CrossingParams` left out of the spec in ``"gap"`` mode."""
 
 
@@ -505,6 +518,7 @@ def level_arcs(
     ok = (
         has
         & (gap <= p.gap_max_m * (1 + 1e-12))
+        & (land_len <= p.land_max_m * (1 + 1e-12))
         & (islet <= p.islet_max_m * (1 + 1e-12))
         & (lf[lines.i] > p.min_land)
         & (lf[lines.j] > p.min_land)
@@ -921,7 +935,9 @@ def _time_mode_lines(
     level: the water of a level grows with the level (ocean and detached sea both
     grow), so a line's gap is smallest at the lowest level and largest at the highest;
     a line with more than ``gap_max_m`` of water at the lowest level or none at the
-    highest is never an arc (exact, ``docs/p7-land.md`` §9.1 5)."""
+    highest is never an arc; land shrinks as water grows, so neither is a line with more
+    than ``land_max_m`` of land at the highest level (exact, ``docs/p7-land.md`` §9.1 5,
+    §9.7)."""
     lo, hi = candidate_pairs(nodes_unit, cand, p, radius)
     if not levels:
         return [], {"pairs": len(lo)}
@@ -935,7 +951,12 @@ def _time_mode_lines(
     chunks: list[CrossingLines] = []
     for a in range(0, len(lo), size):
         lines = lines_of_pairs(nodes_unit, lo[a : a + size], hi[a : a + size], grid, p, radius)
-        keep = (line_gaps(lines, w_lo) <= p.gap_max_m * (1 + 1e-12)) & (line_gaps(lines, w_hi) > 0)
+        g_hi = line_gaps(lines, w_hi)
+        keep = (
+            (line_gaps(lines, w_lo) <= p.gap_max_m * (1 + 1e-12))
+            & (g_hi > 0)
+            & (lines.length - g_hi <= p.land_max_m * (1 + 1e-12))
+        )
         chunks.append(lines.subset(keep))
     return [c for c in chunks if c.n_lines], {"pairs": len(lo)}
 

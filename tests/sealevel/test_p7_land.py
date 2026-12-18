@@ -657,3 +657,19 @@ def test_chunks_and_store_cap() -> None:
     short = _time_table(0.5, time_max_s=10 * H, time_store_max_s=10 * H)
     assert _pairs(short.at(0, 200e3, 1.5, 10 * H)) == {(1, 3)}
     assert set(zip(short.src.tolist(), short.dst.tolist(), strict=True)) == {(1, 3)}
+
+
+def test_land_max_limits_the_land_on_a_line() -> None:
+    """The strait's arc A2-B2 has ~9 km of land on its line (the two half-cells of
+    shore): a land cap above it keeps it, one below drops it; the G_max mode refuses
+    the time-mode field."""
+    full = _time_table(0.5)
+    land = float(full.land.max())
+    assert 5e3 < land < 20e3
+    keep = _time_table(0.5, land_max_m=20e3)
+    drop = _time_table(0.5, land_max_m=5e3)
+    assert _pairs(keep.at(0, 200e3, 1.0, 48 * H)) == _pairs(full.at(0, 200e3, 1.0, 48 * H))
+    assert np.array_equal(keep.time, full.time)
+    assert len(drop.src) == 0
+    with pytest.raises(ValueError, match="'time' mode"):
+        CrossingParams(land_max_m=150e3)
