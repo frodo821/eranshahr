@@ -323,3 +323,11 @@ def test_intensity_driven_by_all_farm_workers() -> None:
     a0, a1 = np.asarray(crops.state[INTENSITY].value), np.asarray(farm.state[INTENSITY].value)
     assert (a1 >= a0 - 1e-12).all()  # all the farm workers are at least the crop labour
     assert (a1 > a0).any()
+
+
+def test_seasons_without_cropland() -> None:
+    """The seasonal state is an output with or without the P7 cropland."""
+    sim = run(years=2.0, labour_shares=None, cropland=None, seasons=SEASONS)
+    from eranshahr.systems.production import SUMMER_SHARES
+
+    assert SUMMER_SHARES in sim.state

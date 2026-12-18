@@ -1440,12 +1440,12 @@ class ProductionSystem(System):
             from eranshahr.systems.cropland import CROPLAND
 
             self.outputs = (*self.outputs, CROPLAND)
-            if self.params.seasons is not None:
-                self.outputs = (*self.outputs, SUMMER_SHARES)
             if getattr(self.params.cropland, "intensity", None) is not None:
                 from eranshahr.systems.cropland import INTENSITY
 
                 self.outputs = (*self.outputs, INTENSITY)
+        if self.params.seasons is not None:  # docs/p7-cap.md §2k
+            self.outputs = (*self.outputs, SUMMER_SHARES)
         self.step = 1.0
         self.land_computed: list[float] = []
         """Times the land potential was computed (not taken from the last computation)."""
