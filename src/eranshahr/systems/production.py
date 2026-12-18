@@ -511,6 +511,14 @@ class ProductionParams:
     """The livelihoods :attr:`ice_layer` leaves alone: hunting and gathering and the
     fishing of the coastal belt (foraging; the belt is water, not the ice-covered land;
     frozen seas are already cut by ``fish_ice_temp``)."""
+    cropland: Any = None
+    """P7 (``docs/p7-crop.md``; off by default, then nothing changes): a
+    :class:`~eranshahr.systems.cropland.CroplandParams`. The cropland is not read from
+    the ``cropland_fraction`` layer but follows the farm labour: the area the crop labour
+    works at the reference intensity, bounded by the arable land (land, ice-free, gentle
+    slopes), with a seed field where a crop is known (written as the state ``cropland``).
+    The crop livelihoods then skip the :attr:`ice_layer` rule (their cropland is already
+    off the ice)."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
@@ -1290,6 +1298,10 @@ class ProductionSystem(System):
             LABOUR_SHARES,
             LIVELIHOODS,
         )
+        if self.params.cropland is not None:  # P7: the cropland follows the farm labour
+            from eranshahr.systems.cropland import CROPLAND
+
+            self.outputs = (*self.outputs, CROPLAND)
         self.step = 1.0
         self.land_computed: list[float] = []
         """Times the land potential was computed (not taken from the last computation)."""
@@ -1508,7 +1520,7 @@ class ProductionSystem(System):
         return out
 
     def land(
-        self, ctx: SystemContext
+        self, ctx: SystemContext, cropland: NDArray[np.float64] | None = None
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], Harvest, NodalProvenance]:
         """Land potential ``Λ`` (kg/yr) and reference labour ``H°`` (persons), ``(K, N)``
         in table order, the harvest drivers (no noise yet) and the provenance. The
@@ -1516,10 +1528,18 @@ class ProductionSystem(System):
         temperature have changed by at most ``land_change`` (:meth:`land_drift`) and the
         other inputs (land use, land fraction, irrigation supply, soil, tech, the world
         and, with transhumance, the routing graph) not at all; the samples and their
-        provenance are this year's."""
+        provenance are this year's. ``cropland`` (P7, :attr:`ProductionParams.cropland`):
+        the cropland share per node in place of the ``cropland_fraction`` layer."""
         p = self.params
         n = ctx.mesh.n_nodes
-        crop, irr = self._land_use(ctx)
+        if cropland is None:
+            crop, irr = self._land_use(ctx)
+        else:  # P7: the cropland of the farm labour (a model value), not the layer
+            crop = Sample.uniform(
+                np.asarray(cropland, dtype=np.float64), _model_origin(f"{self.name}.cropland")
+            )
+            year = p.land_use_year
+            irr = ctx.sample(IRRIGATED_FRACTION.name, ctx.t0 if year is None else float(year))
         samples: dict[str, Sample] = {
             TEMPERATURE.name: ctx.sample(TEMPERATURE.name),
             PRECIPITATION.name: ctx.sample(PRECIPITATION.name),
@@ -1642,6 +1662,8 @@ class ProductionSystem(System):
         if ice is not None:  # P7-3: the ice-covered land grows no crops nor herds
             free = 1.0 - ice
             exempt = set(p.ice_exempt)
+            if p.cropland is not None:  # P7: the cropland is already off the ice
+                exempt |= {lv.name for lv in table if lv.labour_days is not None}
             for k, lv in enumerate(table):
                 if lv.name not in exempt:
                     lam[k] *= free
@@ -1884,9 +1906,76 @@ class ProductionSystem(System):
         k = (ctx.t - ctx.t0) / every
         return abs(k - round(k)) * every < 1e-6
 
+    def _cropland(
+        self, ctx: SystemContext
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """P7 (:attr:`ProductionParams.cropland`, :mod:`eranshahr.systems.cropland`): the
+        cropland the potential reads (the worked cropland or the seed, whichever is
+        larger), the worked cropland (state ``cropland``) and the arable share, from the
+        population and labour shares at the start of the year."""
+        from eranshahr.systems.cropland import (
+            CROPLAND,
+            CroplandParams,
+            arable_fraction,
+            area_per_person,
+            crop_keys,
+            cropland_step,
+            seed_mask,
+            worked_area,
+        )
+
+        p = self.params
+        cp = p.cropland
+        if not isinstance(cp, CroplandParams):
+            raise TypeError(f"cropland must be a CroplandParams, got {type(cp).__name__}")
+        n = ctx.mesh.n_nodes
+        k = len(self.table)
+        mass = np.asarray(ctx.mass, dtype=np.float64)
+        pop = np.clip(np.asarray(ctx.state[POPULATION], dtype=np.float64), 0.0, None)
+        sigma = param(p.rural_nonfarm)
+        _, _, dwellers, _ = self.urban(ctx, pop)
+        farm = param(p.town_farmers) * dwellers + (1.0 - sigma) * (pop - dwellers)
+        if LABOUR_SHARES in ctx.state:
+            shares = np.asarray(ctx.state[LABOUR_SHARES], dtype=np.float64)
+            if shares.shape != (n, k):
+                raise ValueError(f"{LABOUR_SHARES} has shape {shares.shape}, need {(n, k)}")
+        else:  # the first year: nobody farms yet (the allocation starts on the seed)
+            shares = np.zeros((n, k))
+        per_person = area_per_person(self.labour_days, param(p.work_days))
+        land = (
+            np.asarray(ctx.values(LAND_FRACTION.name), dtype=np.float64)
+            if ctx.has_layer(LAND_FRACTION.name)
+            else np.ones(n)
+        )
+        gentle = None
+        if cp.slope_layer is not None and ctx.has_layer(cp.slope_layer):
+            gentle = np.asarray(ctx.values(cp.slope_layer), dtype=np.float64)
+        arable = arable_fraction(land, self._ice(ctx), gentle)
+        safe = np.where(mass > 0, mass, 1.0)
+        target = np.where(
+            mass > 0, np.minimum(worked_area(shares, farm, per_person) / safe, arable), 0.0
+        )
+        prev = np.asarray(ctx.state[CROPLAND], dtype=np.float64) if CROPLAND in ctx.state else None
+        worked = np.minimum(
+            cropland_step(prev, target, param(cp.clearing_years), param(cp.abandon_years), ctx.dt),
+            arable,
+        )
+        known = None
+        if p.crop_knowledge:  # the seed where a crop is known (else everywhere)
+            if KNOWN_CROPS not in ctx.state:
+                raise ValueError("crop_knowledge needs the crop knowledge system (known_crops)")
+            known = ctx.state[KNOWN_CROPS]
+        seeded = seed_mask(known, crop_keys(self.table), n)
+        seed = np.where(seeded & (mass > 0), np.minimum(param(cp.seed_area) / safe, arable), 0.0)
+        used: NDArray[np.float64] = np.maximum(worked, seed)
+        return used, worked, arable
+
     def run(self, ctx: SystemContext) -> Mapping[str, Any]:
         p = self.params
-        gross_lam, ref, harvest, prov = self.land(ctx)
+        crop_used = crop_worked = arable = None
+        if p.cropland is not None:  # P7: the cropland follows the farm labour
+            crop_used, crop_worked, arable = self._cropland(ctx)
+        gross_lam, ref, harvest, prov = self.land(ctx, crop_used)
         land_prov = prov
         if LABOUR_SHARES in ctx.state:
             # this year's labour was set at the end of last year from last year's land:
@@ -2126,6 +2215,11 @@ class ProductionSystem(System):
         if p.state_grain == "elite":
             row["elite_local"] = float(elite_local.sum())
             row["elite_cities"] = float(elite_in.sum())
+        if crop_worked is not None and crop_used is not None and arable is not None:
+            mass = np.asarray(ctx.mass, dtype=np.float64)
+            row["cropland"] = float((crop_worked * mass).sum())  # m², worked
+            row["cropland_potential"] = float((crop_used * mass).sum())  # m², with the seed
+            row["arable"] = float((arable * mass).sum())  # m²
         for k, name in enumerate(self.names):
             row[f"output_{name}"] = float(y[k].sum())
             row[f"gross_{name}"] = float(y_gross[k].sum())
@@ -2143,6 +2237,10 @@ class ProductionSystem(System):
         }
         if capacity_now:
             out[CARRYING_CAPACITY] = Update(k_star, prov)
+        if crop_worked is not None:
+            from eranshahr.systems.cropland import CROPLAND
+
+            out[CROPLAND] = Update(crop_worked, land_prov)
         return out
 
 
