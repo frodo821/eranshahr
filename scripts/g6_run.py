@@ -72,6 +72,7 @@ from scenarios.world_model import (  # noqa: E402
     WORLD_HERDER_PARAMS,
     WORLD_ONSET_PARAMS,
     WorldModelled,
+    WorldModelledPreHolding,
     world_model_params,
 )
 
@@ -98,7 +99,19 @@ MOBILIZATION = 0.01  # PolityParams.mobilization (every scenario here)
 SOLDIER_COST = 1500.0  # PolityParams.soldier_cost, kg of grain a year
 
 
-class WorldModelledDistance(WorldModelled):
+# The variants below are the models of saved runs. Since 2026-12-18 ``WorldModelled``
+# holds new land (B3', ``WORLD_HOLDING_PARAMS``); every variant from before pins the model
+# it was run with: ``WorldModelledPreHolding`` (no holding, herders without
+# ``mobilizable``) and ``world_model_params(holding=False, ...)``, so ``--variant X``
+# reproduces its saved members.
+
+
+def _params(**kw: Any) -> BorderModelParams:
+    """``world_model_params`` without the default holding (the variants' explicit form)."""
+    return world_model_params(holding=False, **kw)
+
+
+class WorldModelledDistance(WorldModelledPreHolding):
     """G6 fix 1 (a)+(b), no herder mobilisation: the model of ``runs/g6-dist-ab``."""
 
     herder_params: ClassVar[Mapping[str, Any]] = {}
@@ -107,22 +120,22 @@ class WorldModelledDistance(WorldModelled):
 class WorldModelledFront(WorldModelledDistance):
     """G6 fix 1(a) alone: the peace's balance at the front (``runs/g6-dist-a``)."""
 
-    model_params = world_model_params(supply_integration=False)
+    model_params = _params(supply_integration=False)
 
 
 class WorldModelledSupply(WorldModelledDistance):
     """G6 fix 1(b) alone: supply bases that grow with the years held (``runs/g6-dist-b``)."""
 
-    model_params = world_model_params(front_balance=False)
+    model_params = _params(front_balance=False)
 
 
 class WorldModelledNoDistance(WorldModelledDistance):
     """Neither distance fix: the model of ``runs/g6-r4``."""
 
-    model_params = world_model_params(False, False)
+    model_params = _params(front_balance=False, supply_integration=False)
 
 
-class WorldModelledHerdFed(WorldModelled):
+class WorldModelledHerdFed(WorldModelledPreHolding):
     """G6 fix 2, the logistics alone (``runs/g6-feed``): the herders' soldiers are fed by
     their herds (no grain) but mobilised at the settled share (``mobilization`` 0.01)."""
 
@@ -132,7 +145,7 @@ class WorldModelledHerdFed(WorldModelled):
     }
 
 
-class WorldModelledAllHerders(WorldModelled):
+class WorldModelledAllHerders(WorldModelledPreHolding):
     """G6 fix 2 with every herder counted (``herder_threshold`` 0; owner decision, §14.8)."""
 
     herder_params: ClassVar[Mapping[str, Any]] = {**WORLD_HERDER_PARAMS, "herder_threshold": 0.0}
@@ -143,24 +156,24 @@ CESSION_AREA_CAP_M2 = 1.0e11
 province or commandery, ``docs/g6-expansion-diagnosis.md`` §16.3; not from the runs)."""
 
 
-class WorldModelledAreaCap(WorldModelled):
+class WorldModelledAreaCap(WorldModelledPreHolding):
     """G6 fix 3 (1): an area cap on one ordinary peace (a collapse is exempt)."""
 
-    model_params = world_model_params(cession_area_cap=CESSION_AREA_CAP_M2)
+    model_params = _params(cession_area_cap=CESSION_AREA_CAP_M2)
 
 
-class WorldModelledPeopleCap(WorldModelled):
+class WorldModelledPeopleCap(WorldModelledPreHolding):
     """G6 fix 3 (2): the people one ordinary peace cedes are at most the winner's garrison
     capacity (a collapse is exempt)."""
 
-    model_params = world_model_params(cession_people_cap=True)
+    model_params = _params(cession_people_cap=True)
 
 
-class WorldModelledHolding(WorldModelled):
+class WorldModelledHolding(WorldModelledPreHolding):
     """G6 fix 3 (3): holding capacity: new land over the garrison capacity is lost (back
     to its former owner, or independent), for ordinary and collapse cessions alike."""
 
-    model_params = world_model_params(holding_capacity=True)
+    model_params = _params(holding_capacity=True)
 
 
 HOLD = {"holding_capacity": True, "holding_record": True}
@@ -169,47 +182,48 @@ RAISED = {**WORLD_HERDER_PARAMS, "mobilizable": True}
 """The polity system writes the herders it raises (the potential resistance's ``H``)."""
 
 
-class WorldModelledHoldBase(WorldModelled):
+class WorldModelledHoldBase(WorldModelledPreHolding):
     """Holding capacity, the baseline of ``docs/g6-expansion-diagnosis.md`` §18: candidate 8
     (3) as ``runs/g6-ces-hold``, with the holding tables."""
 
-    model_params = world_model_params(**HOLD)
+    model_params = _params(**HOLD)
 
 
-class WorldModelledHoldB1(WorldModelled):
+class WorldModelledHoldB1(WorldModelledPreHolding):
     """B1: the load in potential resistance, the capacity in soldiers."""
 
-    model_params = world_model_params(**HOLD, holding_resistance=True)
+    model_params = _params(**HOLD, holding_resistance=True)
     herder_params: ClassVar[Mapping[str, Any]] = RAISED
 
 
-class WorldModelledHoldB2(WorldModelled):
+class WorldModelledHoldB2(WorldModelledPreHolding):
     """B2: the load in people (as now), the units lost by supply cost."""
 
-    model_params = world_model_params(**HOLD, holding_supply_order=True)
+    model_params = _params(**HOLD, holding_supply_order=True)
 
 
-class WorldModelledHoldB3(WorldModelled):
+class WorldModelledHoldB3(WorldModelledPreHolding):
     """B3: B1 and B2."""
 
-    model_params = world_model_params(**HOLD, holding_resistance=True, holding_supply_order=True)
+    model_params = _params(**HOLD, holding_resistance=True, holding_supply_order=True)
     herder_params: ClassVar[Mapping[str, Any]] = RAISED
 
 
-class WorldModelledHoldB4(WorldModelled):
+class WorldModelledHoldB4(WorldModelledPreHolding):
     """B4: B3, and new land raised only as far as it is integrated."""
 
-    model_params = world_model_params(
+    model_params = _params(
         **HOLD, holding_resistance=True, holding_supply_order=True, holding_mobilization=True
     )
     herder_params: ClassVar[Mapping[str, Any]] = {**RAISED, "integrated_mobilization": True}
 
 
-class WorldModelledHoldB3x(WorldModelled):
+class WorldModelledHoldB3x(WorldModelledPreHolding):
     """B3' (``docs/g6-expansion-diagnosis.md`` §19): B3 with the new unit no supply source
-    of its own holding (``holding_exclude_self``: κ counted once)."""
+    of its own holding (``holding_exclude_self``: κ counted once). The model of
+    ``WorldModelled``'s default since 2026-12-18 (``--variant default``), here pinned."""
 
-    model_params = world_model_params(
+    model_params = _params(
         **HOLD, holding_resistance=True, holding_supply_order=True, holding_exclude_self=True
     )
     herder_params: ClassVar[Mapping[str, Any]] = RAISED
@@ -220,49 +234,49 @@ B3X = {**B3, "holding_exclude_self": True}
 
 
 def _border(base: Mapping[str, Any], tax: bool, gar: bool) -> BorderModelParams:
-    return world_model_params(**base, holding_taxation=tax, holding_garrison=gar)
+    return _params(**base, holding_taxation=tax, holding_garrison=gar)
 
 
 def _polity(tax: bool, gar: bool) -> dict[str, Any]:
     return {**RAISED, "integrated_taxation": tax, "garrison_drain": gar}
 
 
-class WorldModelledHoldB3xTax(WorldModelled):
+class WorldModelledHoldB3xTax(WorldModelledPreHolding):
     """K1 of ``docs/g6-expansion-diagnosis.md`` §20 on B3': new land taxed as integrated."""
 
     model_params = _border(B3X, True, False)
     herder_params: ClassVar[Mapping[str, Any]] = _polity(True, False)
 
 
-class WorldModelledHoldB3xGar(WorldModelled):
+class WorldModelledHoldB3xGar(WorldModelledPreHolding):
     """K2 of §20 on B3': the garrison of new land out of the strength."""
 
     model_params = _border(B3X, False, True)
     herder_params: ClassVar[Mapping[str, Any]] = _polity(False, True)
 
 
-class WorldModelledHoldB3xBoth(WorldModelled):
+class WorldModelledHoldB3xBoth(WorldModelledPreHolding):
     """K3 of §20 on B3': K1 and K2."""
 
     model_params = _border(B3X, True, True)
     herder_params: ClassVar[Mapping[str, Any]] = _polity(True, True)
 
 
-class WorldModelledHoldB3Tax(WorldModelled):
+class WorldModelledHoldB3Tax(WorldModelledPreHolding):
     """K1 of §20 on B3."""
 
     model_params = _border(B3, True, False)
     herder_params: ClassVar[Mapping[str, Any]] = _polity(True, False)
 
 
-class WorldModelledHoldB3Gar(WorldModelled):
+class WorldModelledHoldB3Gar(WorldModelledPreHolding):
     """K2 of §20 on B3."""
 
     model_params = _border(B3, False, True)
     herder_params: ClassVar[Mapping[str, Any]] = _polity(False, True)
 
 
-class WorldModelledHoldB3Both(WorldModelled):
+class WorldModelledHoldB3Both(WorldModelledPreHolding):
     """K3 of §20 on B3."""
 
     model_params = _border(B3, True, True)
@@ -296,13 +310,15 @@ VARIANTS: dict[str, type[WorldModelled]] = {
     "a": WorldModelledFront,
     "b": WorldModelledSupply,
     "none": WorldModelledNoDistance,
-    "ab+herd": WorldModelled,
+    "ab+herd": WorldModelledPreHolding,
+    "default": WorldModelled,
     "ab+feed": WorldModelledHerdFed,
     "ab+herd0": WorldModelledAllHerders,
 }
-"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11)
-and herder mobilisation (G6 fix 2, §14); ``ab+herd`` is :class:`WorldModelled`'s
-default, ``ab`` the model of ``runs/g6-dist-ab``."""
+"""``--variant``: the distance fixes (G6 fix 1, ``docs/g6-expansion-diagnosis.md`` §11),
+herder mobilisation (G6 fix 2, §14) and holding (G6 fix 3, §16-§20). ``default`` is
+:class:`WorldModelled` (since 2026-12-18 B3', the model of ``hold-b3x``); ``ab+herd`` its
+default before (``runs/g6-ren-herd``), ``ab`` the model of ``runs/g6-dist-ab``."""
 
 
 def say_factory(t0: float) -> Callable[[str], None]:
@@ -1611,8 +1627,8 @@ def main() -> int:
         help="with --analyse-only: write the summary here (keeps the run's summary.json)",
     )
     ap.add_argument("--no-figures", action="store_true", help="the numbers only")  # fmt: skip
-    ap.add_argument("--variant", choices=sorted(VARIANTS), default="ab+herd",
-                    help="ab+herd (default: WorldModelled), ab+feed, ab+herd0; ab (g6-rev-ab), a, b, none (g6-rev-none)")  # fmt: skip
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="default",
+                    help="default (WorldModelled: B3', = hold-b3x); ab+herd (g6-ren-herd), ab+feed, ab+herd0; ab (g6-rev-ab), a, b, none (g6-rev-none); hold-*")  # fmt: skip
     args = ap.parse_args()
     globals()["FIG"] = args.fig
     paths = DataPaths.default()

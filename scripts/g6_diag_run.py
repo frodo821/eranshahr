@@ -56,7 +56,7 @@ from eranshahr.systems import BorderModel, BorderModelParams, PolitySystem, WarS
 from eranshahr.systems.border_model import supply_costs  # noqa: E402
 from scenarios.world import WorldBaseline, WorldMembers  # noqa: E402
 from scenarios.world_borders import POLITY_PROPERTIES  # noqa: E402
-from scenarios.world_model import WORLD_ONSET_PARAMS, WorldModelled  # noqa: E402
+from scenarios.world_model import WORLD_ONSET_PARAMS, WorldModelledPreHolding  # noqa: E402
 
 SNAP = (0.5, 100.5, 200.5)
 SNAP_VARS = ("population", "food_ratio")
@@ -194,8 +194,9 @@ class TracedBorderModel(BorderModel):
                 )
 
 
-class Traced(WorldModelled):
-    """``WorldModelled`` with :class:`TracedBorderModel` (recording only)."""
+class Traced(WorldModelledPreHolding):
+    """``WorldModelled`` with :class:`TracedBorderModel` (recording only); no holding
+    (``WorldModelledPreHolding``: the model of the diagnosis runs, before 2026-12-18)."""
 
     split: ClassVar[bool] = False
     capital_only: ClassVar[bool] = False

@@ -2106,3 +2106,12 @@ B3′ の G-4 が 16 で near（範囲内 11/16）、32 でも near（21/32、�
 - **時間**（他のエージェントと計算機を共有、負荷 15–20）：B3′ 16 メンバー 1,673 s（3 workers）、seed 16–31 1,152 s（4）、
   seed 32–63 1,839 s（4）。K1・K2・K3 各 834–872 s（3）。同一性の実行 P4 90–186 s、P6c 109–237 s、p6d 97–196 s、onset 172–312 s。
   1 メンバーは 180–300 s（並列の中、直しによる探索の増えは測っていない）。
+
+**決定（2026-12-18、所有者）**：(1)「保持も入れよう」：B3′（`holding_capacity` ＋ `holding_resistance` ＋ `holding_supply_order` ＋
+`holding_exclude_self`、政体の系の `mobilizable`）を全球のモデルモード `WorldModelled` の**既定**にする（`WORLD_HOLDING_PARAMS`・
+`WORLD_HOLDING_POLITY_PARAMS`、ブランチ `g6-adopt`）。地域のシナリオと G5 は変えない。係数は §18.1 のまま（`g_s` 0.1、`h` 0.2/年、
+`τ_I` 25 年、どれも【仮置】）。診断の表 `holding`・`holding_units`（`holding_record`）も既定で書く（実行は同じ：seed 0 で確かめた）。
+前の既定は `WorldModelledPreHolding`（`--variant ab+herd`）として残し、それまでの全ての条件はそれと `world_model_params(holding=False, ...)`
+で前の形を明示する（保存済みの実行をそのまま再現する）。新しい既定の判定は保存済みの B3′ 64 メンバー（§19.6）。新しい既定の seed 0 が
+保存済みの `runs/g6-hx-b3x` の seed 0 と同じ（表・出来事・スナップショット。違うのはクラスの名だけ）なので、回し直していない。
+(2)「費用については一旦軽いトイモデルで検証してから」：K1・K2・K3 は既定に入れない。§22 のトイモデルで先に確かめる。
