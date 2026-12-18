@@ -5,6 +5,7 @@ inputs."""
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from eranshahr.layers import ConstantLayer, LayerSet
 from eranshahr.mesh.spec import rectangle_mesh
 from eranshahr.sealevel.crossings import (
     FLAG_BITS,
+    TIME_MODE_FIELDS,
     CrossingParams,
     CrossingTable,
     EraField,
@@ -532,3 +534,126 @@ def test_checkpoint_with_the_world_systems(tmp_path: Path) -> None:
         # repr: NaN equal to NaN, floats to the last bit
         assert repr(straight.recorder.rows(table)) == repr(resumed.recorder.rows(table)), table
     assert len(straight.log) == len(resumed.log)
+
+
+# ---------------------------------------------------------------- voyage-time cap (§9)
+
+H = 3600.0
+GAP = (0.22 - -0.2) * math.radians(1) * R  # the strait's water along the equator, ~46.7 km
+
+
+def _time_table(u: float = 0.5, **kw: Any) -> CrossingTable:
+    grid = _strait_grid()
+    p = {"cap": "time", "gap_max_m": 300e3, "pair_max_m": 450e3, **kw}
+    return build_crossings(
+        grid,
+        NODES,
+        EDGES,
+        _table(),
+        {0.0: _field(u)},
+        CrossingParams(**p),
+        radius=R,
+        former=grid.bed < 0,
+        seeds=((0.0, 0.0),),
+    )
+
+
+def _pairs(arcs: dict[str, np.ndarray]) -> set[tuple[int, int]]:
+    return set(zip(arcs["src"].tolist(), arcs["dst"].tolist(), strict=True))
+
+
+def test_gap_mode_keeps_its_spec_and_key() -> None:
+    """The ``G_max`` mode's spec has none of the new fields: the S0/P7-2 products keep
+    their cache keys (``data/cache/runs/p7-land/arcs.json`` records these keys)."""
+    spec = CrossingParams().spec()
+    assert not set(TIME_MODE_FIELDS) & set(spec)
+    assert sorted(spec) == [
+        "black_sea_open_above",
+        "ells_m",
+        "filled_max",
+        "gap_max_m",
+        "islet_max_m",
+        "min_land",
+        "months",
+        "pair_max_m",
+        "sample_m",
+        "shallow_m",
+        "speeds",
+    ]
+    assert set(TIME_MODE_FIELDS) <= set(CrossingParams(cap="time").spec())
+    ct = _crossings(0.5)
+    assert ct.cap == "gap"
+    assert ct.time_cap() == math.inf
+    assert ct.spec["params"] == spec
+
+
+def test_old_script_spec_is_unchanged() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    import p7_land
+
+    assert p7_land.crossing_params("gap") == CrossingParams()
+    assert p7_land.crossing_params("gap").spec() == CrossingParams().spec()
+
+
+def test_time_cap_is_monotone() -> None:
+    ct = _time_table(0.5)
+    assert ct.cap == "time"
+    assert ct.time_cap() == 48 * H
+    for ell in ct.ells_m:
+        for v in ct.speeds:
+            prev: set[tuple[int, int]] = set()
+            for hours in (0.5, 2, 5, 9, 12, 24, 30, 48, 96):
+                now = _pairs(ct.at(0, ell, v, hours * H))
+                assert prev <= now
+                assert ct.counts(ell, v, hours * H)[0]["passable"] == len(now)
+                prev = now
+    with pytest.raises(ValueError, match="above the stored"):
+        ct.at(0, 200e3, 1.0, 100 * H)
+
+
+def test_current_makes_the_cap_directional() -> None:
+    """East with 0.5 m/s: GAP/1.5 = 8.6 h; west against it: GAP/0.5 = 26 h."""
+    ct = _time_table(0.5)
+    assert _pairs(ct.at(0, 200e3, 1.0, 12 * H)) == {(1, 3)}
+    assert _pairs(ct.at(0, 200e3, 1.0, 30 * H)) == {(1, 3), (3, 1)}
+    # the same strait in still water: both ways or none
+    still = _time_table(0.0)
+    assert _pairs(still.at(0, 200e3, 1.0, 12 * H)) == set()  # GAP/1.0 = 13 h
+    assert _pairs(still.at(0, 200e3, 1.0, 14 * H)) == {(1, 3), (3, 1)}
+    # a G_max below the strait has no arc whatever the current; the time cap has
+    gap_mode = _crossings(0.5)
+    assert _pairs(gap_mode.at(0, 200e3, 1.0)) == {(1, 3), (3, 1)}
+    t = ct.at(0, 200e3, 1.0, 48 * H)
+    k = {p: n for n, p in enumerate(zip(t["src"].tolist(), t["dst"].tolist(), strict=True))}
+    assert t["time"][k[(1, 3)]] == pytest.approx(t["gap"][k[(1, 3)]] / 1.5, rel=1e-3)
+    assert t["gap"][k[(1, 3)]] == pytest.approx(GAP, rel=0.03)
+    # a choice carries the cap into the routing
+    assert CrossingChoice().time_max_s is None
+    assert CrossingChoice(time_max_s=12 * H).time_max_s == 12 * H
+
+
+def test_pre_filter_is_not_binding_inside_the_cap() -> None:
+    """A pre-filter above the strait gives the same arcs as a much larger one; one
+    below it loses the arc (the pre-filter must sit outside the cap)."""
+    wide = _time_table(0.5, gap_max_m=2_000e3, pair_max_m=2_500e3)
+    mid = _time_table(0.5, gap_max_m=60e3, pair_max_m=200e3)
+    narrow = _time_table(0.5, gap_max_m=40e3, pair_max_m=200e3)
+    for hours in (12, 48, 96):
+        a = wide.at(0, 200e3, 1.0, hours * H)
+        b = mid.at(0, 200e3, 1.0, hours * H)
+        assert _pairs(a) == _pairs(b)
+        assert np.array_equal(a["time"], b["time"])
+    assert len(narrow.src) == 0
+
+
+def test_chunks_and_store_cap() -> None:
+    one = _time_table(0.5)
+    many = _time_table(0.5, chunk_lines=1)
+    for k in ("level", "src", "dst", "gap", "land", "flags", "month", "ok_months"):
+        assert np.array_equal(getattr(one, k), getattr(many, k))
+    assert np.allclose(one.time, many.time, rtol=1e-6)
+    # the slow way west (26 h at 1.0 m/s, impossible at 0.5, 17 h at 1.5) is stored
+    # only while some speed is within the stored cap
+    short = _time_table(0.5, time_max_s=10 * H, time_store_max_s=10 * H)
+    assert _pairs(short.at(0, 200e3, 1.5, 10 * H)) == {(1, 3)}
+    assert set(zip(short.src.tolist(), short.dst.tolist(), strict=True)) == {(1, 3)}

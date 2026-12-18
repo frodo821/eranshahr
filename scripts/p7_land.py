@@ -184,6 +184,36 @@ def load_products(
     return CrossingTable.load(cpath), f
 
 
+def pre_filter_check(ct: Any) -> dict[str, dict[str, float]]:
+    """Per ``ell``, speed and cap (§9.1 5): the arcs within the cap, the largest water
+    gap among them against ``G_pre``, how many lie above 75 % and 90 % of it, and the
+    largest mean ground speed ``gap / T`` of a determined arc."""
+    from eranshahr.sealevel.crossings import FLAG_BITS
+
+    g_pre = float(ct.spec["params"]["gap_max_m"])
+    det = (ct.flags & FLAG_BITS["undetermined"]) == 0
+    gap = ct.gap.astype(np.float64)
+    out: dict[str, dict[str, float]] = {}
+    for e, ell in enumerate(ct.ells_m):
+        for s_, sp in enumerate(ct.speeds):
+            t = ct.time[:, e, s_].astype(np.float64)
+            fin = np.isfinite(t)
+            vg = gap[fin & det] / t[fin & det]
+            for h in TIME_CAPS_H:
+                inside = fin & (t <= h * 3600.0)
+                g = gap[inside]
+                out[f"ell{int(ell / 1e3)}_v{sp:g}_T{h:g}h"] = {
+                    "arcs": int(inside.sum()),
+                    "max_gap_km": float(g.max() / 1e3) if len(g) else 0.0,
+                    "max_gap_share_of_G_pre": float(g.max() / g_pre) if len(g) else 0.0,
+                    "above_75pc": int((g > 0.75 * g_pre).sum()),
+                    "above_90pc": int((g > 0.9 * g_pre).sum()),
+                    "bound_km": float(max(vg.max() if len(vg) else 0.0, sp) * h * 3.6),
+                    "max_vg_det": float(vg.max()) if len(vg) else float("nan"),
+                }
+    return out
+
+
 TIME_CAPS_H: tuple[float, ...] = (24.0, 48.0, 96.0)
 """The voyage-time caps reported in ``time`` mode (band 24-96 h, main 48 h)."""
 
@@ -210,6 +240,12 @@ def cmd_summary(paths: DataPaths, levels: list[int] | None, cap: str = "gap") ->
     out["fishing_total_km2"] = {
         int(k): float(fish["area"][n].sum() / 1e6) for n, k in enumerate(fish["levels"].tolist())
     }
+    if cap == "time":
+        out["pre_filter"] = pre_filter_check(ct)
+        old, _f = load_products(paths, levels, "gap")
+        out["old_by_level"] = old.counts(200e3, 1.0)
+        for name, row in out["pre_filter"].items():
+            print(name, row)
     _write(paths, "summary.json" if levels is None else "summary-subset.json", out, cap)
     main = "ell200_v1" + ("_T48h" if cap == "time" else "")
     for k in (0, -50, -100, -120, -130):
@@ -217,9 +253,183 @@ def cmd_summary(paths: DataPaths, levels: list[int] | None, cap: str = "gap") ->
             print(k, out["by_ell_speed"][main][k], {n: flags[n][k] for n in flags})
 
 
+def cmd_verify_gap(paths: DataPaths, levels: list[int] | None, cap: str = "gap") -> None:
+    """Rebuild the ``gap`` (S0/P7-2) arcs with the current code, in memory, and compare
+    every array and the spec with the cached product (§9: the old mode reproduces)."""
+    from eranshahr.sealevel.crossings import CrossingTable, build_crossings
+    from eranshahr.sealevel.currents import ERA_LEVELS, era_field
+    from eranshahr.sealevel.tables import SeaLevelTable
+
+    spec, (mesh, _mpath, tpath), index = arcs_spec(paths, levels, "gap")
+    cpath, _fpath, _spec = products_path(paths, levels, "gap")
+    old = CrossingTable.load(cpath)
+    t0 = time.perf_counter()
+    new = build_crossings(
+        s0.etopo60(),
+        np.asarray(mesh.nodes),
+        np.asarray(mesh.edges, dtype=np.int64),
+        SeaLevelTable.load(tpath),
+        {lv: era_field(index, lv) for lv in ERA_LEVELS},
+        crossing_params("gap"),
+        radius=float(mesh.radius),
+        levels=levels,
+        spec=spec,
+        progress=lambda m: print(m, flush=True),
+    )
+    names = ("level", "src", "dst", "gap", "land", "flags", "era", "time", "month", "ok_months")
+    same = {k: bool(np.array_equal(getattr(old, k), getattr(new, k))) for k in names}
+    out = {
+        "product": str(cpath),
+        "rows": [len(old.level), len(new.level)],
+        "arrays_identical": same,
+        "speeds_ells_identical": old.speeds == new.speeds and old.ells_m == new.ells_m,
+        "spec_identical": old.spec == new.spec,
+        "seconds": time.perf_counter() - t0,
+        "rss_gb": _rss(),
+    }
+    print(json.dumps(out, indent=1))
+    _write(paths, "verify-gap.json", out, "time")
+
+
+REACH_SOURCE: tuple[float, float] = (37.0, 0.0)
+"""East Africa (lon, lat), as the P7-2 one-off check (§1.2)."""
+REACH_TARGETS: dict[str, tuple[float, float]] = {
+    "Sahul (New Guinea)": (143.0, -6.0),
+    "Sahul (Australia)": (134.0, -25.0),
+    "Tasmania": (146.5, -42.0),
+    "Borneo (Sunda)": (114.0, 1.0),
+    "Sulawesi": (121.0, -2.0),
+    "Flores": (121.0, -8.6),
+    "Timor": (125.5, -9.2),
+    "Halmahera": (128.0, 1.0),
+    "Luzon": (121.0, 16.5),
+    "Mindanao": (125.0, 7.5),
+    "Taiwan": (121.0, 23.7),
+    "Okinawa": (127.9, 26.5),
+    "Honshu": (138.0, 36.0),
+    "Hokkaido": (143.0, 43.5),
+    "New Ireland (Bismarck)": (152.0, -3.5),
+    "Bougainville (Solomons)": (155.3, -6.2),
+    "Andamans": (92.8, 12.0),
+    "Sri Lanka": (80.7, 7.8),
+    "Socotra": (53.9, 12.5),
+    "Madagascar": (46.9, -19.0),
+    "Canaries (Gran Canaria)": (-15.6, 27.95),
+    "Britain": (-2.0, 53.0),
+    "Ireland": (-8.0, 53.3),
+    "Cyprus": (33.0, 35.0),
+    "Crete": (24.9, 35.2),
+    "Sardinia": (9.0, 40.0),
+    "Iceland": (-19.0, 64.8),
+    "North America": (-100.0, 40.0),
+    "New Zealand": (172.0, -42.0),
+}
+REACH_LEVELS: tuple[int, ...] = (*range(-140, 1, 10), -50, -45, -35, -25, -15, -5)
+REACH_NEAR_M: float = 120_000.0
+"""A target is the nearest node with land within this distance (else no node)."""
+MIGRATION_SEA_H: float = 450_000.0 / (3.0 * 1.4) / 3600.0
+"""The longest crossing a year's migration spans: cut-off 3 lambda = 450 km of cost over
+``r_sea v_walk`` = 4.2 m/s (land part of the arc not counted): 29.8 h."""
+
+
+def _hops(
+    n: int, land_edges: np.ndarray, src: np.ndarray, dst: np.ndarray, start: int
+) -> np.ndarray:
+    """Fewest crossings from ``start`` (walking within a land component is free)."""
+    import scipy.sparse
+    from scipy.sparse.csgraph import dijkstra
+
+    e = land_edges
+    rows = np.r_[e[:, 0], e[:, 1], src]
+    cols = np.r_[e[:, 1], e[:, 0], dst]
+    w = np.r_[np.full(2 * len(e), 1e-9), np.ones(len(src))]
+    # parallel arcs (a crossing along a land edge): keep the cheapest, never the sum
+    order = np.lexsort((w, cols, rows))
+    rows, cols, w = rows[order], cols[order], w[order]
+    first = np.r_[True, (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])]
+    g = scipy.sparse.csr_matrix((w[first], (rows[first], cols[first])), shape=(n, n))
+    d = dijkstra(g, directed=True, indices=start)
+    out: np.ndarray = np.where(np.isfinite(d), np.floor(d + 0.5), -1).astype(np.int64)
+    return out
+
+
+def reach_settings(cap: str) -> list[tuple[str, float, float, float | None, bool]]:
+    """(name, ell, speed, cap hours, determined only)."""
+    if cap == "gap":
+        return [("G_max 100 km", 200e3, 1.0, None, False), ("G_max det.", 200e3, 1.0, None, True)]
+    m = MIGRATION_SEA_H
+    return [
+        ("T48 main", 200e3, 1.0, 48.0, False),
+        ("T48 det.", 200e3, 1.0, 48.0, True),
+        ("T24", 200e3, 1.0, 24.0, False),
+        ("T96", 200e3, 1.0, 96.0, False),
+        ("T48 v0.5", 200e3, 0.5, 48.0, False),
+        ("T48 v1.5", 200e3, 1.5, 48.0, False),
+        ("T48 ell50", 50e3, 1.0, 48.0, False),
+        ("T48 ell500", 500e3, 1.0, 48.0, False),
+        (f"T{m:.1f} (1-yr migration)", 200e3, 1.0, m, False),
+    ]
+
+
+def cmd_reach(paths: DataPaths, levels: list[int] | None, cap: str = "gap") -> None:
+    """Fewest crossings from East Africa to island groups per sea level (observations;
+    walking within a land component is free, as the routing's land arcs)."""
+    from eranshahr.sealevel.crossings import FLAG_BITS, CrossingTable
+    from eranshahr.sealevel.tables import SeaLevelTable
+
+    _spec, (mesh, _mpath, tpath), _index = arcs_spec(paths, None, cap)
+    cpath, _f, _s = products_path(paths, None, cap)
+    ct = CrossingTable.load(cpath)
+    table = SeaLevelTable.load(tpath)
+    nodes = np.asarray(mesh.nodes)
+    edges = np.asarray(mesh.edges, dtype=np.int64)
+    lv_list = sorted(set(levels or REACH_LEVELS))
+    radius = float(mesh.radius)
+
+    def nearest(lf: np.ndarray, lon: float, lat: float) -> int:
+        lo, la = np.radians(lon), np.radians(lat)
+        u = np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+        d = np.arccos(np.clip(nodes @ u, -1.0, 1.0)) * radius
+        d[lf <= 0] = np.inf
+        k = int(np.argmin(d))
+        return k if d[k] <= REACH_NEAR_M else -1
+
+    out: dict[str, Any] = {"levels": lv_list, "settings": {}, "nodes": {}}
+    settings = reach_settings(cap)
+    for name, *_r in settings:
+        out["settings"][name] = {t: {} for t in REACH_TARGETS}
+    for lv in lv_list:
+        lf = table.land_fraction(lv)
+        comp = table.component[table.index(lv)]
+        land = lf > 0
+        ok = land[edges[:, 0]] & land[edges[:, 1]] & (comp[edges[:, 0]] == comp[edges[:, 1]])
+        start = nearest(lf, *REACH_SOURCE)
+        tnodes = {t: nearest(lf, *xy) for t, xy in REACH_TARGETS.items()}
+        out["nodes"][lv] = {"start": start, **tnodes}
+        for name, ell, sp, hours, det in settings:
+            a = ct.at(lv, ell, sp, None if hours is None else hours * 3600.0)
+            sel = np.ones(len(a["src"]), bool)
+            if det:
+                sel = (a["flags"] & FLAG_BITS["undetermined"]) == 0
+            h = _hops(len(lf), edges[ok], a["src"][sel], a["dst"][sel], start)
+            for t, k in tnodes.items():
+                out["settings"][name][t][lv] = None if k < 0 else int(h[k])
+    _write(paths, f"reach-{cap}.json", out, "time")
+    for name, *_r in settings:
+        print(f"== {name}")
+        print("target".ljust(26) + "".join(f"{lv:>5d}" for lv in lv_list))
+        for t in REACH_TARGETS:
+            row = out["settings"][name][t]
+            cells = [
+                "   na" if row[lv] is None else (f"{row[lv]:5d}" if row[lv] >= 0 else "    -")
+                for lv in lv_list
+            ]
+            print(t[:25].ljust(26) + "".join(cells))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("command", choices=["arcs", "summary", "trial"])
+    ap.add_argument("command", choices=["arcs", "summary", "trial", "reach", "verify_gap"])
     ap.add_argument("--levels", type=int, nargs="*", default=None)
     ap.add_argument("--cap", choices=CAPS, default="gap", help="arcs and summary: §1 or §9")
     ap.add_argument("--t0", type=float, default=-21_000.0)
