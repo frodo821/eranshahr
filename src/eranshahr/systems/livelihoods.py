@@ -231,11 +231,24 @@ class LandContext:
         return out
 
     @cached_property
+    def water_base(self) -> NDArray[np.float64]:
+        """The land whose watered share is the cropland's watered share: the cropland
+        itself (the rule of G4), or with P7's cropland ``water="arable"`` the arable share
+        (``extra["water_base"]``: the fields are spread over the arable land, so a share
+        of them as large as the arable land's lies by the streams)."""
+        base = self.extra.get("water_base")
+        if base is None:
+            return self.c
+        out: NDArray[np.float64] = np.maximum(np.asarray(base, dtype=np.float64), self.c)
+        return out
+
+    @cached_property
     def iota(self) -> NDArray[np.float64]:
         c = self.c
+        base = self.water_base
         irr = self.samples[IRRIGATED_FRACTION.name]
         out: NDArray[np.float64] = np.where(
-            c > 0, np.clip(irr.values / np.maximum(c, 1e-300), 0.0, 1.0), 0.0
+            c > 0, np.clip(irr.values / np.maximum(base, 1e-300), 0.0, 1.0), 0.0
         )
         return out
 
@@ -352,7 +365,7 @@ class LandContext:
 
         p = self.params
         rec, levels, _ = self.terrain
-        prc, tmp, mass, lf, c = self.prc, self.tmp, self.mass, self.lf, self.c
+        prc, tmp, mass, lf, c = self.prc, self.tmp, self.mass, self.lf, self.water_base
         c_rain, c_snow = p.runoff_coefficient
         snow = 1.0 - ramp(tmp, *p.snow_temp)
         runoff = (
@@ -401,7 +414,7 @@ class LandContext:
 
         p = self.params
         rec, levels, _ = self.terrain
-        prc, mass, lf, c = self.prc, self.mass, self.lf, self.c
+        prc, mass, lf, c = self.prc, self.mass, self.lf, self.water_base
         recharge = (
             param(p.recharge_coefficient)
             * np.maximum(0.0, prc - param(p.recharge_threshold))
@@ -409,7 +422,7 @@ class LandContext:
             * mass
             * lf
         )
-        ok = (self.qanat_suitable() > 0) & (c > 0) & (self.psi > self.f_w) & ~self.salt
+        ok = (self.qanat_suitable() > 0) & (self.c > 0) & (self.psi > self.f_w) & ~self.salt
         eff = np.where(ok, param(p.extraction_efficiency) * (1.0 - self.dry_season), 0.0)
         if self.global_rules:
             eff = eff * self.qanat_suitable()

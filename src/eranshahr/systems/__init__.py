@@ -23,6 +23,7 @@ The equations and defaults are in each module's docstring and ``docs/p4-engine.m
 from eranshahr.systems.agriculture import CropKnowledge, CropKnowledgeParams
 from eranshahr.systems.border_model import ONSET_TERMS, BorderModel, BorderModelParams
 from eranshahr.systems.borders import BorderParams, BorderSystem, HistoricalBorders
+from eranshahr.systems.cropland import CroplandParams
 from eranshahr.systems.demography import DemographyParams, DemographySystem, MortalityShock
 from eranshahr.systems.groups import GroupsParams, GroupsSystem
 from eranshahr.systems.movement import (
@@ -45,6 +46,7 @@ __all__ = [
     "BorderSystem",
     "CropKnowledge",
     "CropKnowledgeParams",
+    "CroplandParams",
     "DemographyParams",
     "DemographySystem",
     "Diffusion",
