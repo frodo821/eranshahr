@@ -401,43 +401,11 @@ def cmd_straits(paths: DataPaths) -> None:
 # ---------------------------------------------------------------------- the trial window
 
 
-def load_inputs_walk(paths: DataPaths, *, walk: bool = True) -> Any:
-    """The P7-3 inputs with the voyage-time crossing arcs of ``p7-cross`` (``cap="time"``:
-    ``G_pre`` 650 km, ``land_max`` 150 km, ``T_max`` 48 h) and, with ``walk``, the 15"
-    walk table on the coast."""
-    import p7_land
-    import s0_sealevel as s0
-    from eranshahr.sealevel.tables import SeaLevelTable
-    from scenarios.p7 import p7_inputs
-
-    _m, mpath = s0.p7_mesh(paths)
-    tpath, _ = s0.table_path(paths, mpath, 5)
-    ct, fish = p7_land.load_products(paths, None, "time")
-    cpath, fpath, _spec = p7_land.products_path(paths, None, "time")
-    inputs = p7_inputs(
-        paths,
-        mesh_path_stem=mpath.stem,
-        table=SeaLevelTable.load(tpath),
-        curve=s0.curve(paths),
-        crossings=ct,
-        fishing=(np.asarray(fish["levels"]), np.asarray(fish["area"])),
-    )
-    keys = dict(inputs.keys)
-    keys.update(table=tpath.name, crossings=cpath.name, fishing=fpath.name)
-    coast = inputs.coast
-    if walk:
-        wpath, _spec2, _m2, _t2 = walk_path(paths)
-        coast = dataclasses.replace(coast, walk=load_walk(paths))
-        keys["walk"] = wpath.name
-    return dataclasses.replace(inputs, coast=coast, keys=keys)
-
-
 def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
     import p7_forage
 
     p7_forage.OUT_DIR = OUT_DIR
-    walk = not args.no_walk
-    p7_forage.load_inputs = lambda paths: load_inputs_walk(paths, walk=walk)
+    args.arcs = "time"
     p7_forage.cmd_run(paths, args)
 
 
@@ -447,8 +415,7 @@ def cmd_z2(paths: DataPaths, out: str, *, walk: bool) -> None:
     import p7_forage
 
     p7_forage.OUT_DIR = OUT_DIR
-    p7_forage.load_inputs = lambda paths: load_inputs_walk(paths, walk=walk)
-    p7_forage.cmd_z2(paths, out)
+    p7_forage.cmd_z2(paths, out, arcs="time", walk=walk)
 
 
 def main() -> None:
