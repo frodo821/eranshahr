@@ -262,7 +262,7 @@ def cmd_metrics(args: argparse.Namespace) -> None:
     omega = None if args.omega_from is None else root / args.omega_from
     res: dict[str, Any] = {}
     for r in args.runs:
-        run = root / Path(r).name
+        run = root / r  # a name under runs/, or a full path (the Modal out/runs/<name>)
         times = tuple(args.times)
         own = f"intensity_land@{times[-1]:.1f}" in np.load(run / "run" / "snapshots.npz")
         try:
