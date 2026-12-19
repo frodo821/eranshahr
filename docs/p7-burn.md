@@ -160,6 +160,14 @@ watchdog、記憶の圧迫がもっとも疑わしい；3 本と別の段の 2 �
 順：`base`・`fallow` → `both`・`burn` → `both-e01`・`both-e10` → `both-h`・`fallow-const`。ログは `data/cache/runs/p7burn-r2-logs/`
 （commit しない）。§2–§6 の値・指標・予想は変えない。
 
+**ずれ（2026-12-20）：Modal で回す**（所有者の承認、`docs/p7-modal.md` §6.1、ブランチ `p7-modal` 7e350c2 の実行器）。登録した
+8 本を Modal（staging、1 コア、6 GiB、12 時間、プリエンプト可、シード 0、−7,200 → 0）で回す。名は `p7burn-modal-<variant>`、
+出力は `data/cache/runs/p7burn-modal-<variant>/out/runs/p7burn-modal-<variant>/`。**イメージの commit はこの文を足した
+`p7-burn` の HEAD**（46155d2 の後は文書だけの変更：コードと値は同じ）。**比べは全て Modal の中で行う**（手元の macOS と Modal の
+x86_64 では P7 の窓が 1e-6 程度ずれる、`docs/p7-modal.md` §4）。`base` の `Ω` は Modal の `fallow` の写しから取る。
+手元の `p7burn-r2-base` と `p7burn-r2-fallow` は最後まで回し（残りの 6 本は手元では始めない）、**backend の揺れの参照**（同じ
+変種の手元対 Modal）としてだけ報告する。比べには混ぜない。値・指標・予想は変えない。
+
 ## 5. 指標（`scripts/p7_burn.py metrics`）
 
 - B1：`p7_win.py` の指標（W1–W9）と、`p7_win_extra.py` の地域 × 作物 × 時の表（−4,200・−2,200・−700 年、0 年は `series.json`）。
