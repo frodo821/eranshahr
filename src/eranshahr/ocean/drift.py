@@ -68,6 +68,7 @@ __all__ = [
     "GridField",
     "MaskGrid",
     "OUStep",
+    "ParticleField",
     "TiledFaceField",
     "VectorField",
     "WaterMask",
@@ -82,6 +83,10 @@ __all__ = [
 type FloatArray = NDArray[np.float64]
 type VectorField = Callable[[FloatArray, FloatArray, float], tuple[FloatArray, FloatArray]]
 """``(lon, lat, t_s) -> (u_east, v_north)`` in m/s (zero where there is no value)."""
+type ParticleField = Callable[
+    [FloatArray, FloatArray, float, NDArray[np.int64]], tuple[FloatArray, FloatArray]
+]
+"""A velocity read with the particles' indices (``drift(..., turbulence=...)``)."""
 type WaterMask = Callable[[FloatArray, FloatArray], NDArray[np.bool_]]
 """``(lon, lat) -> water`` (``False``: land, where a particle lands)."""
 
@@ -117,6 +122,12 @@ class DriftParams:
     paddle_period_s: float = DAY
     """The paddling cycle: paddle the first ``D`` of it, rest the rest."""
     radius_m: float = R_Q
+    midpoint: bool = False
+    """Explicit midpoint steps of the velocity (current, turbulence, wind, paddling):
+    the velocity at the start moves to the step's midpoint (time ``t + dt/2``), the
+    velocity there makes the step (``docs/p7-seafaring.md`` §15.2: Euler steps gather
+    particles at the edges of eddies). The paddling share is the step's; the random
+    parts (``K``) are added as before. False: Euler (unchanged)."""
 
     def __post_init__(self) -> None:
         if not (self.dt_s > 0 and self.t_store_s > 0):
@@ -471,6 +482,7 @@ def drift(
     *,
     group: ArrayLike | None = None,
     wind: VectorField | None = None,
+    turbulence: ParticleField | None = None,
 ) -> DriftResult:
     """Drift the particles starting at (``lon0``, ``lat0``) (module docstring).
 
@@ -478,7 +490,9 @@ def drift(
     ``paddle_speed`` > 0). ``rngs`` and ``group``: the particles form tasks ``group[k]``
     (0 .. len(rngs) - 1, each task's particles in order); task ``g`` draws all its noise
     from ``rngs[g]`` (needed when ``diffusivity`` > 0). ``wind``: needed when
-    ``windage`` > 0."""
+    ``windage`` > 0. ``turbulence(lon, lat, t, k)``: a velocity added to the current,
+    read with the particles' indices ``k`` (e.g. each particle its own realization of a
+    noise; ``docs/p7-seafaring.md`` §17). None: nothing added (unchanged)."""
     p = params
     lon = np.array(lon0, dtype=np.float64).reshape(-1)
     lat = np.array(lat0, dtype=np.float64).reshape(-1)
@@ -536,17 +550,31 @@ def drift(
         t = k * p.dt_s
         dt = min(p.dt_s, p.t_store_s - t)
         x, y = lon[active], lat[active]
-        u, v = current(x, y, t)
-        if p.windage > 0 and wind is not None:
-            wu, wv = wind(x, y, t)
-            u = u + p.windage * wu
-            v = v + p.windage * wv
-        if paddling:
-            chi = paddle_share_of_step(t, dt, p.paddle_share, p.paddle_period_s)
-            if chi > 0:
-                he, hn = bearing(x, y, tlon[active], tlat[active])
-                u = u + chi * p.paddle_speed * he
-                v = v + chi * p.paddle_speed * hn
+        chi = paddle_share_of_step(t, dt, p.paddle_share, p.paddle_period_s) if paddling else 0.0
+
+        def velocity(
+            xx: FloatArray, yy: FloatArray, tt: float, act: NDArray[np.int64] = active,
+            c: float = chi,
+        ) -> tuple[FloatArray, FloatArray]:  # fmt: skip
+            u, v = current(xx, yy, tt)
+            if turbulence is not None:
+                tu, tv = turbulence(xx, yy, tt, act)
+                u = u + tu
+                v = v + tv
+            if p.windage > 0 and wind is not None:
+                wu, wv = wind(xx, yy, tt)
+                u = u + p.windage * wu
+                v = v + p.windage * wv
+            if c > 0:
+                he, hn = bearing(xx, yy, tlon[act], tlat[act])
+                u = u + c * p.paddle_speed * he
+                v = v + c * p.paddle_speed * hn
+            return u, v
+
+        u, v = velocity(x, y, t)
+        if p.midpoint:
+            hx, hy = destination(x, y, 0.5 * u * dt, 0.5 * v * dt, p.radius_m)
+            u, v = velocity(hx, hy, t + 0.5 * dt)
         de = u * dt
         dn = v * dt
         if noise is not None and u_turb is not None:

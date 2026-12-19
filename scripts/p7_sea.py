@@ -379,7 +379,9 @@ def table_spec(inp: dict[str, Any], level: int, prm: Any, fields: dict[str, str]
         "ell_m": ELL,
         # T_L enters the key only when used, so the random-walk tables keep their keys
         "drift": {
-            k: float(v) for k, v in vars(prm).items() if not (k == "lagrangian_time_s" and v == 0)
+            k: float(v)
+            for k, v in vars(prm).items()
+            if not (k in ("lagrangian_time_s", "midpoint") and not v)
         },
         "n_particles": N_PARTICLES,
         "wind": None,
@@ -449,6 +451,117 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     stats.update(summarise(table, inp["components"]))
     name = f"table-{level}-vp{args.vp:g}-K{args.K:g}" + ("-sample" if args.limit else "") + ".json"
     _report(paths, name, stats)
+
+
+# the stage 1 trial (docs/p7-seafaring.md §17): the §10.2 grid, the §15 main noise
+STAGE1_ALPHA = (0.0, 0.02, 0.04)
+STAGE1_VP = (0.0, 0.25, 0.5)
+STAGE1_SHARE = 0.1
+STAGE1_BATCH = 1000
+STAGE1_ORDER_DEG = 5.0
+STAGE1_REPORTS = "runs/p7-drift-stage1"
+
+
+def stage1_settings() -> list[tuple[Any, tuple[str, ...]]]:
+    """The nine drift settings of stage 1: midpoint steps, no ``K`` (the noise replaces
+    it), keyed by ``v_p``, ``alpha`` and ``curl``."""
+    from eranshahr.ocean.drift import DriftParams
+
+    return [
+        (
+            DriftParams(paddle_speed=vp, windage=al, midpoint=True),
+            (f"vp={vp:g}", f"alpha={al:g}", "curl"),
+        )
+        for al in STAGE1_ALPHA
+        for vp in STAGE1_VP
+    ]
+
+
+def stage1_pairs(n: int) -> np.ndarray:
+    """10 % of the pairs, drawn as ``table --limit`` does (seed 0, sorted)."""
+    rng = np.random.default_rng(0)
+    return np.sort(rng.choice(n, size=round(STAGE1_SHARE * n), replace=False))
+
+
+def cmd_stage1(paths: DataPaths, months: list[int], tag: str, verbose: bool) -> None:
+    """Stage 1 (§17): level 0, the nine settings, 10 % of the pairs, the months given;
+    one table per setting (``part-<tag>-<i>.npz``) in :data:`STAGE1_REPORTS`."""
+    from eranshahr.core.rng import RngStreams
+    from eranshahr.ocean.curlnoise import BandedCurlNoise, TiledCoastRamp
+    from eranshahr.sealevel.drift_arcs import build_drift_tables
+    from eranshahr.space.sphere import R_Q
+
+    sig, ell_m, t_days = CURL_SETTINGS[0]
+    level = 0
+    t0 = time.perf_counter()
+    out_dir = paths.cache_dir(STAGE1_REPORTS)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    inp = table_inputs(paths, level)
+    keep = stage1_pairs(len(inp["src"]))
+    src, dst = inp["src"][keep], inp["dst"][keep]
+    water = load_mask(paths, level)
+    ramp = TiledCoastRamp(water.water, water.d, ell_m, R_Q)
+    current, info = era_face_tiles(paths, level)
+    wind, wind_file = era5_wind(paths)
+    streams = RngStreams(0)
+
+    def noise(m: int, b: int) -> Any:
+        rng = streams.stream("drift-curl", str(level), str(m), str(b))
+        f = BandedCurlNoise.make(
+            sig, ell_m, t_days * DAY_S, ramp, rng, radius=R_Q, realizations=N_PARTICLES
+        )
+        return f.ensemble
+
+    settings = stage1_settings()
+    print(f"inputs {time.perf_counter() - t0:.1f} s: {len(src)} pairs", flush=True)
+    res = build_drift_tables(
+        level, src, dst, inp["lonlat"], inp["land"], water, current, settings,
+        n_particles=N_PARTICLES, months=tuple(months), wind=wind, noise=noise,
+        batch_tasks=STAGE1_BATCH, order_deg=STAGE1_ORDER_DEG,
+        progress=(lambda s: print(s, flush=True)) if verbose else None,
+    )  # fmt: skip
+    rep: dict[str, Any] = {
+        "level": level, "months": months, "pairs": len(src), "wind": wind_file,
+        "noise": {"sigma_u": sig, "L_m": ell_m, "T_days": t_days},
+        "era_level": info["era_level"], "tiles_built": len(info["tile_s"]),
+        "tile_s": float(np.sum(info["tile_s"])), "ramp_tiles_built": ramp.builds,
+        "rss_gb": _rss(), "total_s": time.perf_counter() - t0, "settings": [],
+    }  # fmt: skip
+    for i, ((_prm, key), (table, stats)) in enumerate(zip(settings, res, strict=True)):
+        table.save(out_dir / f"part-{tag}-{i}.npz")
+        rep["settings"].append({"key": list(key), **stats})
+    _report_to(paths, STAGE1_REPORTS, f"part-{tag}.json", rep)
+
+
+def cmd_stage1_merge(paths: DataPaths, tags: list[str]) -> None:
+    """Merge the parts of stage 1 and summarise each setting (§17.3)."""
+    from eranshahr.sealevel.drift_arcs import DriftTable
+
+    out_dir = paths.cache_dir(STAGE1_REPORTS)
+    inp = table_inputs(paths, 0)
+    keep = stage1_pairs(len(inp["src"]))
+    comp = inp["components"]
+    rows: list[dict[str, Any]] = []
+    for i, (_prm, key) in enumerate(stage1_settings()):
+        parts = [DriftTable.load(out_dir / f"part-{t}-{i}.npz") for t in tags]
+        a = parts[0]
+        if not all(np.array_equal(p.src, inp["src"][keep]) for p in parts):
+            raise ValueError("the parts are not of the stage 1 pairs")
+        cols = {
+            c: np.concatenate([getattr(p, c) for p in parts])
+            for c in ("pair", "month", "node", "n2", "n4", "n7", "hours4")
+        }
+        if np.unique(cols["month"]).size != sum(np.unique(p.month).size for p in parts):
+            raise ValueError("a month is in more than one part")
+        order = np.lexsort((cols["node"], cols["month"], cols["pair"]))
+        c = {k: v[order] for k, v in cols.items()}
+        table = DriftTable(
+            a.level, a.src, a.dst, c["pair"], c["month"], c["node"], c["n2"], c["n4"],
+            c["n7"], c["hours4"], a.n_particles, {},
+        )  # fmt: skip
+        table.save(out_dir / f"table-{i}.npz")
+        rows.append({"key": list(key), **summarise(table, comp)})
+    _report_to(paths, STAGE1_REPORTS, "summary.json", {"settings": rows})
 
 
 def summarise(table: Any, comp: np.ndarray) -> dict[str, Any]:
@@ -814,6 +927,12 @@ def main() -> None:
     t.add_argument("--months", type=int, nargs="*")
     t.add_argument("--limit", type=int, default=None, help="a random sample of pairs (timing)")
     t.add_argument("--verbose", action="store_true")
+    s1 = sub.add_parser("stage1", help="stage 1 of the drift tables (§17)")
+    s1.add_argument("--months", type=int, nargs="+", required=True)
+    s1.add_argument("--tag", required=True)
+    s1.add_argument("--verbose", action="store_true")
+    s1m = sub.add_parser("stage1-merge")
+    s1m.add_argument("--tags", nargs="+", required=True)
     d = sub.add_parser("drifter")
     d.add_argument("--K", type=float, nargs="+", default=[0.0, 2000.0, 5000.0, 15000.0])
     d.add_argument(
@@ -834,6 +953,10 @@ def main() -> None:
         cmd_masks(paths, args.levels)
     elif args.cmd == "table":
         cmd_table(paths, args)
+    elif args.cmd == "stage1":
+        cmd_stage1(paths, args.months, args.tag, args.verbose)
+    elif args.cmd == "stage1-merge":
+        cmd_stage1_merge(paths, args.tags)
     elif args.cmd == "drifter":
         cmd_drifter(
             paths, args.K, args.TL, args.crossing, args.reports, args.name, args.field, args.curl
