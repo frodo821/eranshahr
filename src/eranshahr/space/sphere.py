@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 __all__ = [
+    "LATITUDE_VERSION",
     "R_Q",
     "WGS84_A",
     "WGS84_F",
@@ -39,6 +40,14 @@ __all__ = [
 
 type SpherePoints = NDArray[np.float64]
 """Points on the unit sphere, shape ``(n, 3)``."""
+
+LATITUDE_VERSION: Final = 2
+"""Version of the authalic/geodetic latitude conversion (:func:`authalic_latitude`,
+:func:`geodetic_latitude`, hence :func:`lonlat_to_unit` and :func:`unit_to_lonlat`).
+1: Snyder's series and a Newton step on ``q`` (to 894651c); 2: the colatitude form
+poleward of 45 degrees (``docs/p7-fix.md`` §1.2; bit-identical at or below 45 degrees).
+The cache keys of the global fields whose content depends on it record it
+(``docs/p7-fix.md`` §9)."""
 
 WGS84_A: Final = 6_378_137.0
 """WGS 84 semi-major axis (m)."""

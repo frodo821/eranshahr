@@ -241,3 +241,20 @@ def test_nearest_fill() -> None:
     assert out.tolist() == [1.0, 2.0, 3.0, 1.0]
     with pytest.raises(ValueError, match="no finite"):
         nearest_fill(nodes, np.full(4, np.nan))
+
+
+def test_cache_key_records_the_latitude_conversion(
+    paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docs/p7-fix.md`` §9: the fields depend on the latitude conversion, so a new
+    version of it gives new keys (the old entries stay, unused)."""
+    import eranshahr.data.palaeoclimate as pc_mod
+    from eranshahr.space.sphere import LATITUDE_VERSION
+
+    assert LATITUDE_VERSION == 2
+    mesh = icosphere(3)
+    a = build_palaeoclimate(mesh, "ico3", paths, layers=("temperature",), miami=False)
+    monkeypatch.setattr(pc_mod, "LATITUDE_VERSION", LATITUDE_VERSION + 1)
+    b = build_palaeoclimate(mesh, "ico3", paths, layers=("temperature",), miami=False)
+    assert a.keys["temperature"] != b.keys["temperature"]
+    assert paths.cache_dir("fields", f"palaeo-temperature-{a.keys['temperature']}.npz").is_file()
