@@ -129,6 +129,8 @@ def infield_plant(
     stock: StockParams,
     infield: InfieldParams,
     dt: float = 1.0,
+    width: bool = False,
+    fertility: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
     ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
@@ -137,7 +139,10 @@ def infield_plant(
     crops' food on all of ``Ω`` (the proportional weights), ``thresholds`` ``g_i``,
     ``steep`` the node's upkeep factor ``u``. With ``k² = upsilon / (κ δ_c²)`` (``A*² / n``
     of :func:`stock_step`) and ``J(s_e) = ∫₀^{s_e} δ̂⁻² ds``, the budget gives the target
-    ``A₀*² = k² m / J(s_e)``."""
+    ``A₀*² = k² m / J(s_e)``. ``width``: the per-crop width ``h_i`` (:func:`~eranshahr.
+    systems.fallow.crop_sigma`); ``fertility`` ``θ`` ``(N,)`` (1/yr): ``A₀`` follows
+    :func:`~eranshahr.systems.fallow.intensity_step` and the target is ``A₀*`` with ``θ``
+    (``None``: :func:`stock_step`, as before)."""
     w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
     om = np.asarray(omega_km2, dtype=np.float64)
     pot = np.asarray(potential, dtype=np.float64)
@@ -152,9 +157,18 @@ def infield_plant(
     infield_share = np.zeros(n)
     prev = None if previous is None else np.asarray(previous, dtype=np.float64)
     act = np.flatnonzero((w_n > 0) & (om > 0) & (pot > 0).any(axis=0))
+    theta = None if fertility is None else np.clip(np.asarray(fertility, dtype=np.float64), 0, None)
+
+    def step(target: NDArray[np.float64]) -> NDArray[np.float64]:
+        if theta is None:
+            return stock_step(prev, target, eff, d_c, rev, dt)
+        from eranshahr.systems.fallow import intensity_step
+
+        return intensity_step(prev, target, eff, d_c, rev, theta, dt)
+
     if not len(act):
         target = np.zeros(n)
-        a_out = stock_step(prev, target, eff, d_c, rev, dt)
+        a_out = step(target)
         return planted, a_out, infield_share
     settlements = w_n[act] / m
     territory = np.minimum(np.pi * infield.territory_km**2, om[act] / settlements)
@@ -175,7 +189,12 @@ def infield_plant(
         a_loc = a_centre[None, :] / dhat**2
         inside = np.arange(gg)[:, None] <= e[None, :]
         a_loc = np.where(inside, a_loc, 0.0)
-        sig = np.clip(a_loc[None, :, :] - g[:, :, None], 0.0, 1.0)  # (K, G, n_act)
+        if width:
+            from eranshahr.systems.fallow import crop_sigma
+
+            sig = crop_sigma(a_loc[None, :, :], g[:, :, None], True)
+        else:
+            sig = np.clip(a_loc[None, :, :] - g[:, :, None], 0.0, 1.0)  # (K, G, n_act)
         pk = p_a[:, None, :] * sig
         tot = pk.sum(axis=0)
         w = np.where(tot > 0, pk / np.where(tot > 0, tot, 1.0), 0.0)
@@ -184,8 +203,13 @@ def infield_plant(
 
     best = np.full(len(act), -1.0)
     best_e = np.zeros(len(act), dtype=np.int64)
+    th_act = None if theta is None else theta[act]
     for e in range(gg):
-        a_c = np.sqrt(k2 * m / big_j[e])
+        if th_act is None:
+            a_c = np.sqrt(k2 * m / big_j[e])
+        else:  # A₀* of Ȧ = a/A + θ - bA, a/b = k² m/J
+            b = rev * d_c
+            a_c = (th_act + np.sqrt(th_act**2 + 4.0 * b * b * k2 * m / big_j[e])) / (2.0 * b)
         _, share = rings(a_c, np.full(len(act), e))
         food = (p_a[:, None, :] * share * ds[None, :, :]).sum(axis=(0, 1))
         better = food > best
@@ -193,7 +217,7 @@ def infield_plant(
         best_e = np.where(better, e, best_e)
     density = np.zeros(n)  # the labour per km² of the chosen disc, ``m / J``: A₀*² = k² m/J
     density[act] = m / big_j[best_e, np.arange(len(act))]
-    a_out = stock_step(prev, density, eff, d_c, rev, dt)
+    a_out = step(density)
     a_loc, share = rings(a_out[act], best_e)
     area = (share * ds[None, :, :]).sum(axis=1) * settlements[None, :]
     planted[:, act] = area / om[act][None, :]
@@ -238,6 +262,18 @@ class IntensityParams:
     workers: str = "crops"
     """``∂N``: ``"crops"`` (the crop labour, §2f) or ``"farm"`` (all the farm workers,
     the owner's decision 2026-12-19, §2k), per km² of ``Ω``."""
+
+    fallow: Any = None
+    """The fallow of the crop systems (:class:`~eranshahr.systems.fallow.FallowParams`,
+    ``docs/p7-burn.md``): the planted share is the system land ``c_i`` and the food comes
+    from its cropped part ``P_i``; ``None``: all of it is cropped."""
+    burn: Any = None
+    """Burning (:class:`~eranshahr.systems.fallow.BurnParams`, ``docs/p7-burn.md``): the
+    vegetation of the unused land and the fertility ``θ`` its burning adds to ``Ȧ`` (the
+    previous year's burning); ``None``: no ``θ``."""
+    width: bool = False
+    """``h_i = |1 - g_i|`` (``docs/p7-notation.md``): crop ``i`` covers its share at
+    ``σ((A - g_i)/h_i)`` (a step at ``g_i = 1``); ``False``: ``σ(A - g_i)``."""
 
     def __post_init__(self) -> None:
         if self.workers not in ("crops", "farm"):

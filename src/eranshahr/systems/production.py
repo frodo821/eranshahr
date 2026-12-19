@@ -1446,6 +1446,11 @@ class ProductionSystem(System):
                 self.outputs = (*self.outputs, INTENSITY)
                 if self.params.cropland.intensity.infield is not None:  # §2n
                     self.outputs = (*self.outputs, INFIELD)
+                ip = self.params.cropland.intensity
+                if getattr(ip, "fallow", None) is not None or getattr(ip, "burn", None) is not None:
+                    from eranshahr.systems.fallow import CROPPED, FALLOW, FERTILITY, VEGETATION
+
+                    self.outputs = (*self.outputs, CROPPED, FALLOW, VEGETATION, FERTILITY)
         if self.params.seasons is not None:  # docs/p7-cap.md §2k
             self.outputs = (*self.outputs, SUMMER_SHARES)
         self.step = 1.0
@@ -1454,6 +1459,7 @@ class ProductionSystem(System):
         self._land_memo: _LandMemo | None = None
         self._full_memo: _LandMemo | None = None  # the intensity's land on all arable
         self._gentle: NDArray[np.float64] = np.ones(0)  # the intensity over the land
+        self._fallow_out: dict[str, NDArray[np.float64]] | None = None  # docs/p7-burn.md
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
         self._neighbours: Any = None
@@ -2235,10 +2241,25 @@ class ProductionSystem(System):
             return self._infield_split(
                 ctx, lam, ref, gross, farm, workers, arable, arable_km2, prev, upkeep, g
             )
-        a_now = stock_step(
-            prev, density, float(param(sp.efficiency)), upkeep, float(param(sp.reversion)), ctx.dt
-        )
-        planted = np.clip(a_now[None, :] - g[:, None], 0.0, 1.0)
+        theta = self._fertility(ctx, n)
+        if theta is None:
+            a_now = stock_step(
+                prev, density, float(param(sp.efficiency)), upkeep, float(param(sp.reversion)),
+                ctx.dt,
+            )  # fmt: skip
+        else:  # docs/p7-burn.md: the burning's fertility θ in Ȧ
+            from eranshahr.systems.fallow import intensity_step
+
+            a_now = intensity_step(
+                prev, density, float(param(sp.efficiency)), upkeep, float(param(sp.reversion)),
+                theta, ctx.dt,
+            )  # fmt: skip
+        if ip.width:
+            from eranshahr.systems.fallow import crop_sigma
+
+            planted = crop_sigma(a_now[None, :], g[:, None], True)
+        else:
+            planted = np.clip(a_now[None, :] - g[:, None], 0.0, 1.0)
         if ip.over == "land" and not steep_upkeep:  # the steep share's threshold (§2i)
             gs = self._gentle
             steep = np.clip(a_now[None, :] - g[:, None] - ip.steep_shift, 0.0, 1.0)
@@ -2274,9 +2295,10 @@ class ProductionSystem(System):
             w = plant_shares(log_c, a)
         f = w * planted  # the share of the arable land each crop is planted on
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
-        lam[crops] *= f
-        ref[crops] *= f
-        gross[crops] *= f
+        cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
+        lam[crops] *= cropped
+        ref[crops] *= cropped
+        gross[crops] *= cropped
         crop_share = f.sum(axis=0) * arable
         return lam, ref, gross, crop_share, a_now
 
@@ -2327,8 +2349,9 @@ class ProductionSystem(System):
         big_l, big_r = lam[crops], ref[crops]
         pot = np.where((big_l > 0) & (big_r > 0), big_l, 0.0)
         f, a_now, inner = infield_plant(
-            workers, arable_km2, pot, g, steep, prev, stock, ip.infield, ctx.dt
-        )
+            workers, arable_km2, pot, g, steep, prev, stock, ip.infield, ctx.dt,
+            width=ip.width, fertility=self._fertility(ctx, n),
+        )  # fmt: skip
         known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
         seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
         seed = np.where(
@@ -2341,11 +2364,97 @@ class ProductionSystem(System):
         tot = f.sum(axis=0)
         f = np.where(tot[None, :] > 1.0, f / np.where(tot > 1.0, tot, 1.0)[None, :], f)
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
-        lam[crops] *= f
-        ref[crops] *= f
-        gross[crops] *= f
+        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
+        cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
+        lam[crops] *= cropped
+        ref[crops] *= cropped
+        gross[crops] *= cropped
         self._infield = inner * arable
         return lam, ref, gross, f.sum(axis=0) * arable, a_now
+
+    def _fertility(self, ctx: SystemContext, n: int) -> NDArray[np.float64] | None:
+        """``θ`` of the last year's burning (``docs/p7-burn.md``); ``None`` with burning
+        off (the intensity then follows ``stock_step`` exactly as before)."""
+        if self.params.cropland.intensity.burn is None:
+            return None
+        from eranshahr.systems.fallow import FERTILITY
+
+        if FERTILITY in ctx.state:
+            th = np.asarray(ctx.state[FERTILITY], dtype=np.float64)
+            if th.shape == (n,):
+                return th
+        return np.zeros(n)
+
+    def _fallow_burn(
+        self, ctx: SystemContext, system: NDArray[np.float64], names: list[str]
+    ) -> NDArray[np.float64]:
+        """The cropped land ``P_i`` ``(K_c, N)`` of the system land ``c_i`` = ``system``
+        (``docs/p7-burn.md``, :mod:`eranshahr.systems.fallow`) and the year's states in
+        ``self._fallow_out``. Both options off: ``system`` itself (nothing stored)."""
+        ip = self.params.cropland.intensity
+        fp, bp = ip.fallow, ip.burn
+        self._fallow_out = None
+        if fp is None and bp is None:
+            return system
+        from eranshahr.systems.fallow import (
+            CROPPED,
+            FALLOW,
+            FERTILITY,
+            VEGETATION,
+            fallow_step,
+            regrowth_rate,
+            vegetation_step,
+        )
+
+        kc, n = system.shape
+        dt = float(ctx.dt)
+        p0 = system.copy()
+        f0 = np.zeros_like(system)
+        if CROPPED in ctx.state and FALLOW in ctx.state:
+            pa = np.asarray(ctx.state[CROPPED], dtype=np.float64)
+            fa = np.asarray(ctx.state[FALLOW], dtype=np.float64)
+            if pa.shape == (n, kc) and fa.shape == (n, kc):
+                p0, f0 = pa.T.copy(), fa.T.copy()
+        prc = np.asarray(ctx.values(PRECIPITATION.name), dtype=np.float64)
+        tmp = np.asarray(ctx.values(TEMPERATURE.name), dtype=np.float64)
+        tau_p = np.ones((kc, n))
+        tau_f = np.zeros((kc, n))
+        if fp is not None:
+            rho_f = regrowth_rate(fp.regrowth, prc, tmp)
+            for i, nm in enumerate(names):
+                tp = fp.cropping_years.get(nm)
+                if tp is None:
+                    continue
+                tau_p[i] = tp
+                if fp.fallow_years is not None:
+                    tau_f[i] = float(fp.fallow_years.get(nm, 0.0))
+                else:
+                    tau_f[i] = float(fp.chi.get(nm, 0.0)) / rho_f
+        cropped, fallow, back = fallow_step(p0, f0, system, tau_p, tau_f, dt)
+        out: dict[str, NDArray[np.float64]] = {
+            CROPPED: np.ascontiguousarray(cropped.T),
+            FALLOW: np.ascontiguousarray(fallow.T),
+        }
+        if bp is not None:
+            rho_b = regrowth_rate(bp.regrowth, prc, tmp)
+            burned = np.array([nm in bp.burned for nm in names], dtype=bool)
+            opened = np.clip(system - (p0 + f0), 0.0, None)  # (ċ)₊ dt
+            fire = ((opened + back) * burned[:, None]).sum(axis=0) / dt
+            unused = np.clip(1.0 - cropped.sum(axis=0), 0.0, 1.0)
+            lam = np.where(unused > 0, fire / np.where(unused > 0, unused, 1.0), 0.0)
+            x0 = unused.copy()  # mature vegetation where none is recorded
+            if VEGETATION in ctx.state:
+                xs = np.asarray(ctx.state[VEGETATION], dtype=np.float64)
+                if xs.shape == (n,):
+                    x0 = xs
+            x_cap = np.minimum(np.clip(x0, 0.0, None), unused)
+            out[VEGETATION] = vegetation_step(x_cap, unused, rho_b, lam, dt)
+            out[FERTILITY] = float(bp.conversion) * lam * x_cap  # θ = ε Γ, Γ = λ V
+        else:
+            out[VEGETATION] = np.zeros(n)
+            out[FERTILITY] = np.zeros(n)
+        self._fallow_out = out
+        return cropped
 
     def _seasonal(
         self,
@@ -2778,6 +2887,10 @@ class ProductionSystem(System):
                 from eranshahr.systems.cropland import INFIELD
 
                 out[INFIELD] = Update(self._infield, land_prov)
+            fb = getattr(self, "_fallow_out", None)
+            if fb is not None:  # docs/p7-burn.md
+                for key, val in fb.items():
+                    out[key] = Update(val, land_prov)
         if p.seasons is not None:
             summer = np.zeros((n, len(self.table)))
             if season is not None:

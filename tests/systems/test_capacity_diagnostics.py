@@ -390,3 +390,58 @@ def test_infield_in_a_run() -> None:
     bad = IntensityParams(workers="farm", infield=InfieldParams())
     with pytest.raises(ValueError, match="proportional"):
         run(years=1.0, density=50e-6, labour_shares=None, cropland=CroplandParams(intensity=bad))
+
+
+def test_fallow_and_burn_in_a_run() -> None:
+    """docs/p7-burn.md: with the fallow the food comes from the cropped part ``P`` of the
+    system land, ``P + F = c``; burning stores the vegetation and its fertility."""
+    from eranshahr.systems.common import FOOD
+    from eranshahr.systems.cropland import InfieldParams, IntensityParams
+    from eranshahr.systems.fallow import (
+        CROPPED,
+        FALLOW,
+        FERTILITY,
+        VEGETATION,
+        BurnParams,
+        FallowParams,
+        RegrowthParams,
+    )
+
+    rho = RegrowthParams(rate=0.0666, dry=1.0, cold=1.0)
+    kw = {"thresholds": {"paddy": 0.0}, "planting": "proportional", "workers": "farm",
+          "infield": InfieldParams()}  # fmt: skip
+    plain = run(years=10.0, density=50e-6, labour_shares=None,
+                cropland=CroplandParams(intensity=IntensityParams(**kw)))  # fmt: skip
+    crops = [lv.name for lv in WORLD_LIVELIHOODS if lv.labour_days is not None]
+    fp = FallowParams(cropping_years=dict.fromkeys(crops, 2.0), chi=dict.fromkeys(crops, 1.79),
+                      regrowth=rho)  # fmt: skip
+    bp = BurnParams(conversion=1.0, burned=tuple(crops), regrowth=rho)
+    ip = IntensityParams(**kw, fallow=fp, burn=bp, width=True)
+    sim = run(years=10.0, density=50e-6, labour_shares=None, cropland=CroplandParams(intensity=ip))
+    p = np.asarray(sim.state[CROPPED].value)
+    f = np.asarray(sim.state[FALLOW].value)
+    assert (p >= 0).all()
+    assert (f >= 0).all()
+    assert f.sum() > 0
+    x = np.asarray(sim.state[VEGETATION].value)
+    assert (x >= 0).all()
+    assert (x <= 1.0 - p.sum(axis=1) + 1e-12).all()
+    assert (np.asarray(sim.state[FERTILITY].value) >= 0).all()
+    assert np.asarray(sim.state[FOOD].value).sum() < np.asarray(plain.state[FOOD].value).sum()
+
+
+def test_infield_zero_fertility_follows_the_old_step() -> None:
+    from eranshahr.systems.cropland import InfieldParams, infield_plant
+
+    ip = InfieldParams()
+    args = (np.array([300.0]), np.array([1e4]), np.array([[1.0]]), np.array([0.33]), np.ones(1))
+    f0, a0, _ = infield_plant(*args, np.array([0.5]), _stock(), ip)
+    f1, a1, _ = infield_plant(*args, np.array([0.5]), _stock(), ip, fertility=np.zeros(1))
+    assert a1[0] == pytest.approx(a0[0], rel=1e-10)
+    assert f1[0, 0] == pytest.approx(f0[0, 0], rel=1e-8)
+    # settled: the fertility enlarges the planted area
+    a_no = a_th = None
+    for _ in range(400):
+        f_no, a_no, _ = infield_plant(*args, a_no, _stock(), ip)
+        f_th, a_th, _ = infield_plant(*args, a_th, _stock(), ip, fertility=np.full(1, 0.01))
+    assert f_th[0, 0] > f_no[0, 0]

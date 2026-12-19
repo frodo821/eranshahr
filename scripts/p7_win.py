@@ -99,6 +99,7 @@ def cmd_window(args: argparse.Namespace) -> None:
         snap_vars = (*snap_vars, "infield_cropland")
     if changes.get("seasons") is not None:
         snap_vars = (*snap_vars, SUMMER_SHARES)
+    snap_vars = (*snap_vars, *changes.get("extra_snapshots", ()))  # p7_burn.py
     sim = simulate(inputs, sc, seed=args.seed, t0=args.t0, t1=args.t1, snapshot_times=snaps,
                    snapshot_variables=snap_vars)  # fmt: skip
     build_s = time.perf_counter() - a
