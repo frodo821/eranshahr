@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import resource
 import sys
 import time
@@ -158,6 +159,23 @@ def era_currents(paths: DataPaths, level: float) -> Any:
 
     return current, lv, dict(sorted(index.keys.items()))
 
+
+CURL_SETTINGS: tuple[tuple[float, float, float], ...] = (
+    (math.sqrt(5000.0 / (2.5 * 86400.0)), math.sqrt(18.0 * 62.0) * 1e3, 2.5),
+    (0.0, math.sqrt(18.0 * 62.0) * 1e3, 2.5),
+    (math.sqrt(2000.0 / (2.5 * 86400.0)), math.sqrt(18.0 * 62.0) * 1e3, 2.5),
+    (math.sqrt(15000.0 / (2.5 * 86400.0)), math.sqrt(18.0 * 62.0) * 1e3, 2.5),
+    (math.sqrt(5000.0 / (2.5 * 86400.0)), 18_000.0, 2.5),
+    (math.sqrt(5000.0 / (2.5 * 86400.0)), 62_000.0, 2.5),
+    (math.sqrt(5000.0 / (2.5 * 86400.0)), math.sqrt(18.0 * 62.0) * 1e3, 1.7),
+    (math.sqrt(5000.0 / (2.5 * 86400.0)), math.sqrt(18.0 * 62.0) * 1e3, 3.7),
+)
+"""Curl noise (§15): ``(sigma_u m/s, L m, T days)``. The first is the main; the second
+(no noise, midpoint steps) a diagnostic; the rest are band ends (sensitivity only)."""
+CURL_REALIZATIONS = 10
+"""Noise realizations per month (50 particles each)."""
+CURL_LAT0 = 27.5
+"""Reference latitude of the noise (the centre of :data:`FACE_BOX`)."""
 
 FACE_BOX = (118.0, 19.0, 136.0, 36.0)
 """The window of the face flow for the drifter comparison (W, S, E, N; whole 15' cells):
@@ -434,6 +452,7 @@ def cmd_drifter(
     reports: str = REPORTS,
     name: str = "drifter.json",
     field_kind: str = "cells",
+    curl: bool = False,
 ) -> None:
     """The comparison with Kaifu et al. 2020 (docs/p7-seafaring.md §10.3; random flight
     and the crossing definitions §12). ``tls_days`` None: the random walk with each ``K``
@@ -441,8 +460,11 @@ def cmd_drifter(
     ``crossing``: one of :data:`eranshahr.ocean.drifter_check.CROSSING_DEFINITIONS`.
     ``field_kind``: ``"cells"`` (the 15' cell values, bilinear: the first comparisons) or
     ``"faces"`` (the particles read the fine face flow, §14; the 15' cell field still
-    gives the ``edge``/``core`` rows and the speed diagnostic)."""
+    gives the ``edge``/``core`` rows and the speed diagnostic). ``curl``: the curl-noise
+    turbulence of §15 with each of :data:`CURL_SETTINGS` (``ks``/``tls_days`` unused),
+    explicit midpoint steps of the total velocity."""
     from eranshahr.core.rng import RngStreams
+    from eranshahr.ocean.curlnoise import CurlNoise, coast_ramp
     from eranshahr.ocean.drift import OUStep, destination
     from eranshahr.ocean.drifter_check import (
         CROSSING_DEFINITIONS,
@@ -486,13 +508,36 @@ def cmd_drifter(
     steps = int(DRIFTER_DAYS * 24)
     dt = 3600.0
     tl_list: list[float | None] = [None] if tls_days is None else list(tls_days)
-    settings = [(k, tl) for k in ks for tl in tl_list]
+    settings: list[tuple[float, float | None, tuple[float, float, float] | None]] = (
+        [(k, tl, None) for k in ks for tl in tl_list]
+        if not curl
+        else [(0.0, None, cv) for cv in CURL_SETTINGS]
+    )
+    ramps: dict[float, Any] = {}
+    curl_info: dict[str, Any] = {}
+    if curl:
+        fw, fs, fe, fn = FACE_BOX
+        rc0, rc1 = round((fw - mask.west) / mask.d), round((fe - mask.west) / mask.d)
+        rr0, rr1 = round((fs - mask.south) / mask.d), round((fn - mask.south) / mask.d)
+        sub = mask.water[rr0:rr1, rc0:rc1]
+        for _sig, ell_m, _t in CURL_SETTINGS:
+            if ell_m not in ramps:
+                ta = time.perf_counter()
+                ramps[ell_m] = coast_ramp(sub, fw, fs, mask.d, ell_m, R_Q)
+                curl_info.setdefault("ramp_s", {})[f"{ell_m:g}"] = time.perf_counter() - ta
+        per = DRIFTER_PER_MONTH // CURL_REALIZATIONS
+        real = np.arange(DRIFTER_PER_MONTH) // per
     core_speed: dict[int, float] = {}
-    for k_diff, tl_days in settings:
-        label = f"{k_diff:g}" if tl_days is None else f"K={k_diff:g},TL={tl_days:g}d"
+    for k_diff, tl_days, cv in settings:
+        if cv is not None:
+            label = f"sigma={cv[0]:.4g},L={cv[1] / 1e3:.4g}km,T={cv[2]:g}d"
+        elif tl_days is None:
+            label = f"{k_diff:g}"
+        else:
+            label = f"K={k_diff:g},TL={tl_days:g}d"
         tallies = {"carried": 0, "crossed": 0, "approach_cs": 0, "approach_n": 0, "n": 0,
                    "landed": 0}  # fmt: skip
-        if tl_days is not None:
+        if tl_days is not None or cv is not None:
             tallies.update(landed_6h=0, landed_1d=0)
         for m in range(1, 13):
             cur = current(m)
@@ -502,11 +547,11 @@ def cmd_drifter(
                 # diagnostic: release cells off the face flow's water, and in > 0.5 m/s
                 _u, _v, st = flow.flow.velocity(rel_lon, rel_lat)
                 fu, fv = flow(rel_lon, rel_lat, 0.0)
-                cu, cv = cur(rel_lon, rel_lat, 0.0)
+                cu, cvv = cur(rel_lon, rel_lat, 0.0)
                 face_info["release"][m] = {
                     "not_water": float(np.mean(st != 1)),
                     "fast_faces": float(np.mean(np.hypot(fu, fv) > KUROSHIO_SPEED)),
-                    "fast_cells": float(np.mean(np.hypot(cu, cv) > KUROSHIO_SPEED)),
+                    "fast_cells": float(np.mean(np.hypot(cu, cvv) > KUROSHIO_SPEED)),
                 }
             if m not in core_speed:
                 # diagnostic: the month's fastest cell off east Taiwan (22-25°N, 121-123°E)
@@ -515,14 +560,42 @@ def cmd_drifter(
                 ca, cb = int((121 + 180) / 0.25), int((123 + 180) / 0.25)
                 core_speed[m] = float(sp[ra:rb, ca:cb].max())
             flight = tl_days is not None and k_diff > 0
-            if tl_days is None:
+            if cv is not None:
+                # the release points of the §12.8/§14 main setting, then the noise
+                # realizations: the same for every curl setting
+                rng = streams.stream("drifter-flight", "K=5000", "TL=2.5", str(m))
+            elif tl_days is None:
                 rng = streams.stream("drifter", f"K={k_diff:g}", str(m))
             else:
                 rng = streams.stream("drifter-flight", f"K={k_diff:g}", f"TL={tl_days:g}", str(m))
             pick = rng.integers(len(rel_lon), size=DRIFTER_PER_MONTH)
             lon = rel_lon[pick].copy()
             lat = rel_lat[pick].copy()
-            if tl_days is None:
+            if cv is not None:
+                fields_n = [
+                    CurlNoise.make(
+                        cv[0],
+                        cv[1],
+                        cv[2] * DAY_S,
+                        ramps[cv[1]],
+                        rng,
+                        lat0=CURL_LAT0,
+                        lon0=127.0,
+                        radius=R_Q,
+                    )
+                    for _ in range(CURL_REALIZATIONS)
+                ]
+
+                def turb(
+                    lo: Any, la: Any, t: float, ids: Any, fn: list[Any] = fields_n
+                ) -> tuple[Any, Any]:
+                    ue = np.zeros(len(ids))
+                    un = np.zeros(len(ids))
+                    for j in np.unique(real[ids]):
+                        sel = real[ids] == j
+                        ue[sel], un[sel] = fn[j](lo[sel], la[sel], t)
+                    return ue, un
+            elif tl_days is None:
                 noise = rng.standard_normal((steps, DRIFTER_PER_MONTH, 2))
                 sig = np.sqrt(2 * k_diff * dt)
             else:
@@ -559,7 +632,17 @@ def cmd_drifter(
                 idx = np.flatnonzero(alive)
                 if not len(idx):
                     break
-                if tl_days is None:
+                if cv is not None:
+                    # explicit midpoint step of the mean flow plus the noise
+                    tn = st * dt
+                    ue, un = turb(lon[idx], lat[idx], tn, idx)
+                    u1, v1 = uu[idx] + ue, vv[idx] + un
+                    hx, hy = destination(lon[idx], lat[idx], 0.5 * u1 * dt, 0.5 * v1 * dt, R_Q)
+                    um, vm = flow(hx, hy, 0.0)
+                    ue, un = turb(hx, hy, tn + 0.5 * dt, idx)
+                    de = (um + ue) * dt
+                    dn = (vm + un) * dt
+                elif tl_days is None:
                     de = uu[idx] * dt + sig * noise[st, idx, 0]
                     dn = vv[idx] * dt + sig * noise[st, idx, 1]
                 elif flight:
@@ -588,7 +671,7 @@ def cmd_drifter(
             tallies["approach_cs"] += int((app_cs & carried).sum())
             tallies["approach_n"] += int((app_n & carried).sum())
             tallies["landed"] += int(landed.sum())
-            if tl_days is not None:
+            if tl_days is not None or cv is not None:
                 tallies["landed_6h"] += int((t_land <= 6 * 3600.0).sum())
                 tallies["landed_1d"] += int((t_land <= DAY_S).sum())
         c = max(tallies["carried"], 1)
@@ -602,6 +685,13 @@ def cmd_drifter(
         }
         if tl_days is not None:
             results[label]["sigma_u_m_s"] = float(np.sqrt(k_diff / (tl_days * DAY_S)))
+        if cv is not None:
+            results[label]["curl"] = {
+                "sigma_u_m_s": cv[0],
+                "L_m": cv[1],
+                "T_days": cv[2],
+                "K_equiv_m2_s": cv[0] ** 2 * cv[2] * DAY_S,
+            }
         print(f"{label}: {json.dumps(results[label])}", flush=True)
     out = {
         "observed": KAIFU,
@@ -624,6 +714,20 @@ def cmd_drifter(
         out["field_max_speed_east_taiwan"] = core_speed
     elif crossing != "edge":
         out["crossing"] = crossing
+    if curl:
+        out["model"] = "curl noise (improved Perlin, coast ramp; docs/p7-seafaring.md §15)"
+        out["crossing"] = crossing
+        out["core_offset_m"] = CORE_OFFSET_M if crossing == "core" else None
+        main = CURL_SETTINGS[0]
+        out["main"] = {"sigma_u_m_s": main[0], "L_m": main[1], "T_days": main[2]}
+        out["curl"] = {
+            **curl_info,
+            "realizations_per_month": CURL_REALIZATIONS,
+            "lat0": CURL_LAT0,
+            "ramp_width": "L",
+            "steps": "explicit midpoint, 1 h",
+        }
+        out["field_max_speed_east_taiwan"] = core_speed
     if face_info is not None:
         out["field"] = "faces (fine Raviart-Thomas face flow, docs/p7-seafaring.md §14)"
         out["face_flow"] = face_info
@@ -657,6 +761,7 @@ def main() -> None:
     d.add_argument("--reports", default=REPORTS, help="report directory under data/cache")
     d.add_argument("--name", default="drifter.json")
     d.add_argument("--field", default="cells", help="cells (15' values) or faces (§14)")
+    d.add_argument("--curl", action="store_true", help="curl-noise turbulence (§15)")
     args = ap.parse_args()
     paths = DataPaths.default()
     if args.cmd == "masks":
@@ -664,7 +769,9 @@ def main() -> None:
     elif args.cmd == "table":
         cmd_table(paths, args)
     elif args.cmd == "drifter":
-        cmd_drifter(paths, args.K, args.TL, args.crossing, args.reports, args.name, args.field)
+        cmd_drifter(
+            paths, args.K, args.TL, args.crossing, args.reports, args.name, args.field, args.curl
+        )
 
 
 if __name__ == "__main__":

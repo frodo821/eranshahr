@@ -1037,6 +1037,10 @@ DOI は全て Crossref で著者・年・題・誌を確かめた（2026-12-19�
 - Berloff, P. S., & McWilliams, J. C. (2002). Material transport in oceanic gyres. Part II: Hierarchy of stochastic models.
   *Journal of Physical Oceanography*, 32(3), 797–830. https://doi.org/10.1175/1520-0485(2002)032<0797:MTIOGP>2.0.CO;2 —
   書誌のみ。 — 引用箇所: `docs/p7-seafaring.md` §12.2.
+- Bridson, R., Hourihan, J., & Nordenstam, M. (2007). Curl-noise for procedural fluid flow. *ACM Transactions on Graphics*,
+  26(3), 46. https://doi.org/10.1145/1276377.1276435 （Crossref の著者名は "Houriham"、論文の表記は Hourihan。同じ論文の
+  SIGGRAPH 2007 papers 版は 10.1145/1275808.1276435）— 全文（著者の公開 PDF）、§2.1 式 2、§2.2、§2.4 式 3・4。 — 引用箇所:
+  `docs/p7-seafaring.md` §15; `src/eranshahr/ocean/curlnoise.py`.
 - Gillespie, D. T. (1996). Exact numerical simulation of the Ornstein-Uhlenbeck process and its integral. *Physical Review E*,
   54(2), 2084–2091. https://doi.org/10.1103/PhysRevE.54.2084 — 全文（Zenodo 1233795）、Eq. 3.5。 — 引用箇所:
   `docs/p7-seafaring.md` §12.3; `src/eranshahr/ocean/drift.py`（`OUStep`）.
@@ -1047,7 +1051,10 @@ DOI は全て Crossref で著者・年・題・誌を確かめた（2026-12-19�
   https://doi.org/10.1016/j.pocean.2008.02.002 — 書誌のみ。 — 引用箇所: `docs/p7-seafaring.md` §12.2.
 - Oh, I. S., Zhurbas, V., & Park, W. (2000). Estimating horizontal diffusivity in the East Sea (Sea of Japan) and the
   northwest Pacific from satellite-tracked drifter data. *Journal of Geophysical Research: Oceans*, 105(C3), 6483–6492.
-  https://doi.org/10.1029/2000JC900002 — 要旨（全文は読めない）。 — 引用箇所: `docs/p7-seafaring.md` §10.2・§12.2・§12.5.
+  https://doi.org/10.1029/2000JC900002 — 要旨（全文は読めない）。 — 引用箇所: `docs/p7-seafaring.md` §10.2・§12.2・§12.5・§15.
+- Perlin, K. (2002). Improving noise. *ACM Transactions on Graphics*, 21(3), 681–682. https://doi.org/10.1145/566654.566636
+  （SIGGRAPH 2002 の号）— 全文（著者の公開 PDF、2 頁）、§2・§3。 — 引用箇所: `docs/p7-seafaring.md` §15;
+  `src/eranshahr/ocean/curlnoise.py`.
 - Taylor, G. I. (1922). Diffusion by continuous movements. *Proceedings of the London Mathematical Society*, s2-20(1),
   196–212. https://doi.org/10.1112/plms/s2-20.1.196 （Crossref の発行年は 1922、通称 Taylor 1921）— 書誌のみ。 — 引用箇所:
   `docs/p7-seafaring.md` §12.2・§12.3; `src/eranshahr/ocean/drift.py`.
