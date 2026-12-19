@@ -10,7 +10,14 @@ import pytest
 from eranshahr import plugins
 from eranshahr.data import DataPaths
 from eranshahr_modal import jobs
-from eranshahr_modal.backend import PRICE_CPU_CORE_S, PRICE_MEM_GIB_S, cost_usd
+from eranshahr_modal.backend import (
+    ENVIRONMENT_ENV,
+    PRICE_CPU_CORE_S,
+    PRICE_MEM_GIB_S,
+    ModalExecutor,
+    cost_usd,
+    default_environment,
+)
 from eranshahr_modal.compare import compare_runs, drift_criteria
 from eranshahr_modal.volume import plan_upload
 
@@ -37,6 +44,15 @@ def test_drift_stage1_is_the_script_unless_smoke() -> None:
     assert full.outputs == ("runs/p7-drift-stage1-r2",)
     smoke = jobs.drift_stage1((7,), share=0.001)
     assert smoke.overrides == (("p7_sea.STAGE1_SHARE", 0.001),)
+
+
+def test_environment_defaults_to_staging(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENVIRONMENT_ENV, raising=False)
+    assert default_environment() == "staging"
+    assert ModalExecutor().environment == "staging"
+    monkeypatch.setenv(ENVIRONMENT_ENV, "elsewhere")
+    assert ModalExecutor().environment == "elsewhere"
+    assert ModalExecutor(environment="other").environment == "other"
 
 
 def test_cost_formula() -> None:

@@ -26,6 +26,18 @@ IMAGE_BUILDER = "2025.06"
 """Modal's image builder version (pinned: it fixes the base image's packages)."""
 os.environ.setdefault("MODAL_IMAGE_BUILDER_VERSION", IMAGE_BUILDER)
 
+ENVIRONMENT_ENV = "ERANSHAHR_MODAL_ENVIRONMENT"
+DEFAULT_ENVIRONMENT = "staging"
+"""The Modal environment of every app and Volume (the owner's decision 2026-12-20:
+``staging`` of the ``live`` workspace). Override with ``$ERANSHAHR_MODAL_ENVIRONMENT`` or
+``ModalExecutor(environment=...)``."""
+
+
+def default_environment() -> str:
+    """The Modal environment to use (:data:`DEFAULT_ENVIRONMENT` unless overridden)."""
+    return os.environ.get(ENVIRONMENT_ENV) or DEFAULT_ENVIRONMENT
+
+
 APP_NAME = "eranshahr-jobs"
 INPUTS_VOLUME = "eranshahr-inputs"
 RESULTS_VOLUME = "eranshahr-results"
@@ -36,8 +48,10 @@ UV_VERSION = "0.6.0"
 RUNNER = "/opt/eranshahr-runner/runner.py"
 CPU = 1.0
 """Physical cores requested (Modal bills the request or the use, whichever is larger)."""
-MEMORY_MIB = 4096
-TIMEOUT_S = 6 * 3600
+MEMORY_MIB = 6144
+"""Memory requested (a P7 window of 300 years peaked at 4.6 GB RSS on Modal)."""
+TIMEOUT_S = 12 * 3600
+"""A full P7 window (-7200 to 0) is estimated at ~4 h on Modal; Modal allows up to 24 h."""
 PRICE_CPU_CORE_S = 0.0000131
 """US$ per physical core per second (modal.com/pricing, read 2026-12-20)."""
 PRICE_MEM_GIB_S = 0.00000222
@@ -156,6 +170,7 @@ class ModalExecutor:
         memory_mib: int = MEMORY_MIB,
         timeout_s: int = TIMEOUT_S,
         inputs: bool = True,
+        environment: str | None = None,
     ) -> None:
         import eranshahr.executors as ex
 
@@ -164,6 +179,8 @@ class ModalExecutor:
         self.cpu = cpu
         self.memory_mib = memory_mib
         self.timeout_s = timeout_s
+        self.environment = environment or default_environment()
+        """The Modal environment of the apps and Volumes."""
         self.inputs = inputs
         """Mount the inputs Volume (False: a job that reads no data, nothing uploaded)."""
         self._image: Any = None
@@ -191,10 +208,14 @@ class ModalExecutor:
         import modal
 
         app = modal.App(APP_NAME)
-        results = modal.Volume.from_name(RESULTS_VOLUME, create_if_missing=True)
+        results = modal.Volume.from_name(
+            RESULTS_VOLUME, environment_name=self.environment, create_if_missing=True
+        )
         volumes: dict[str, Any] = {"/results": results}
         if self.inputs:
-            volumes["/inputs"] = modal.Volume.from_name(INPUTS_VOLUME).read_only()
+            volumes["/inputs"] = modal.Volume.from_name(
+                INPUTS_VOLUME, environment_name=self.environment
+            ).read_only()
         image = self.image(tree)
         self._image = image
         fn = app.function(
@@ -225,7 +246,7 @@ class ModalExecutor:
         self._image = self.image(tree)
         fn = app.function(image=self._image, cpu=0.25, memory=512, timeout=600,
                           serialized=True, name="probe")(_make_probe(RUNNER))  # fmt: skip
-        with modal.enable_output(), app.run():
+        with modal.enable_output(), app.run(environment_name=self.environment):
             out: dict[str, Any] = fn.remote()
             out["image_id"] = self._image_id()
         out["source"] = src
@@ -251,6 +272,7 @@ class ModalExecutor:
                 "runner_sha256": _sha(self.runner_file),
             },
             "request": {"cpu": self.cpu, "memory_mib": self.memory_mib},
+            "environment": self.environment,
             "volumes": {
                 "inputs": INPUTS_VOLUME if self.inputs else None,
                 "results": RESULTS_VOLUME,
@@ -269,7 +291,7 @@ class ModalExecutor:
         meta: dict[str, Any] = st["meta"]
         app, fn, results = self._function(st["tree"])
         t0 = time.time()
-        with modal.enable_output(), app.run():
+        with modal.enable_output(), app.run(environment_name=self.environment):
             rec = fn.remote(job.to_json(), meta["job_id"], results)
             meta["image"]["id"] = self._image_id()
         meta["client_wall_s"] = time.time() - t0
@@ -283,7 +305,7 @@ class ModalExecutor:
         st = self._start(job, source, run_dir)
         meta: dict[str, Any] = st["meta"]
         app, fn, results = self._function(st["tree"])
-        with modal.enable_output(), app.run(detach=True):
+        with modal.enable_output(), app.run(detach=True, environment_name=self.environment):
             call = fn.spawn(job.to_json(), meta["job_id"], results)
             meta["image"]["id"] = self._image_id()
         meta["call_id"] = call.object_id
@@ -302,13 +324,16 @@ class ModalExecutor:
             rec = call.get(timeout=timeout)
         except TimeoutError:
             return None
-        results = modal.Volume.from_name(RESULTS_VOLUME)
+        results = modal.Volume.from_name(
+            RESULTS_VOLUME, environment_name=meta.get("environment", self.environment)
+        )
         return self._finish(meta, rec, results, run_dir)
 
     def _finish(
         self, meta: dict[str, Any], rec: dict[str, Any], results: Any, run_dir: Path
     ) -> dict[str, Any]:
         job_id = meta["job_id"]
+        (run_dir / "remote.json").write_text(json.dumps(rec, indent=1) + "\n")
         for rel, d in rec["files"].items():
             target = run_dir / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -324,7 +349,8 @@ class ModalExecutor:
             max_rss_gb=rec["max_rss_gb"], container_s=rec["container_s"],
             machine=rec["machine"],
             files={k: v for k, v in rec["files"].items() if k.startswith("out/")},
-            cost_usd_floor=cost_usd(rec["container_s"], self.cpu, self.memory_mib),
+            cost_usd_floor=cost_usd(rec["container_s"], meta["request"]["cpu"],
+                                    meta["request"]["memory_mib"]),
         )  # fmt: skip
         meta["files"] = {k[len("out/") :]: v for k, v in meta["files"].items()}
         (run_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")

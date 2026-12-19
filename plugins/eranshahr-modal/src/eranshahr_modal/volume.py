@@ -120,16 +120,18 @@ def print_plan(plan: dict[str, Any]) -> None:
     print(f"total {plan['total_bytes'] / 2**30:.2f} GiB in {len(plan['files'])} files")
 
 
-def upload(plan: dict[str, Any]) -> None:
-    """Upload the planned files to the inputs Volume (skipping those already there with
-    the same size)."""
+def upload(plan: dict[str, Any], environment: str | None = None) -> None:
+    """Upload the planned files to the inputs Volume of the Modal ``environment``
+    (default :func:`~eranshahr_modal.backend.default_environment`), skipping those already there
+    with the same size."""
     import modal
 
-    from eranshahr_modal.backend import INPUTS_VOLUME
+    from eranshahr_modal.backend import INPUTS_VOLUME, default_environment
 
     if not plan["ok"]:
         raise ValueError("the plan has problems; not uploading")
-    vol = modal.Volume.from_name(INPUTS_VOLUME, create_if_missing=True)
+    env = environment or default_environment()
+    vol = modal.Volume.from_name(INPUTS_VOLUME, environment_name=env, create_if_missing=True)
     have: dict[str, int] = {}
     try:
         for e in vol.listdir("/", recursive=True):
@@ -140,4 +142,30 @@ def upload(plan: dict[str, Any]) -> None:
     with vol.batch_upload(force=True) as batch:
         for f in todo:
             batch.put_file(f["real"], "/" + f["volume_path"])
-    print(f"uploaded {len(todo)} files ({sum(f['bytes'] for f in todo) / 2**30:.2f} GiB)")
+    gib = sum(f["bytes"] for f in todo) / 2**30
+    print(f"environment {env}: uploaded {len(todo)} files ({gib:.2f} GiB)")
+
+
+def verify(plan: dict[str, Any], environment: str | None = None) -> dict[str, Any]:
+    """Every planned file on the inputs Volume of ``environment`` with its size."""
+    import modal
+
+    from eranshahr_modal.backend import INPUTS_VOLUME, default_environment
+
+    env = environment or default_environment()
+    vol = modal.Volume.from_name(INPUTS_VOLUME, environment_name=env)
+    have = {
+        e.path.lstrip("/"): int(e.size)
+        for e in vol.listdir("/", recursive=True)
+        if str(e.type).endswith("FILE") or getattr(e.type, "name", "") == "FILE"
+    }
+    missing = [f["volume_path"] for f in plan["files"] if f["volume_path"] not in have]
+    wrong = [
+        f["volume_path"]
+        for f in plan["files"]
+        if f["volume_path"] in have and have[f["volume_path"]] != f["bytes"]
+    ]
+    return {"environment": env, "planned": len(plan["files"]),
+            "planned_bytes": plan["total_bytes"], "on_volume": len(have),
+            "on_volume_bytes": sum(have.values()), "missing": missing, "wrong_size": wrong,
+            "ok": not missing and not wrong}  # fmt: skip

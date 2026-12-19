@@ -171,11 +171,29 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
 - 上げていない：Reba（`cache/reba2016`・`raw/reba2016`）、HydroRIVERS、`cache/hyde35`・`cache/hyde35_global`、他の全て。
 - 結果の Volume `eranshahr-results` には仕事の出力だけ（smoke・P7 の 300 年・漂流の失敗のログ）。
 
-### 3.5 Modal の作業場（要所有者確認）
+### 3.5 Modal の作業場
 
 - 観測事実：プロファイル `live` の作業場には、所有者（owner）の他に 2 人の member がいる（`modal workspace members list`。
   名前と連絡先はここに書かない）。Modal の Volume は作業場の member から読める。公開の URL・共有は作っていない。
 - `~/.modal.toml` の権限が他の利用者に読める、と Modal の SDK が警告する（中身は読んでいない、変えていない）。
+
+### 3.6 環境 `staging` への移動（所有者の決定 2026-12-20）
+
+- 所有者の決定：作業場 `live` の環境（environment）`staging` を使う。プラグインは環境を設定で受ける：
+  `ModalExecutor(environment=...)`、CLI の `--environment`、環境変数 `ERANSHAHR_MODAL_ENVIRONMENT`、既定は `staging`
+  （`backend.DEFAULT_ENVIRONMENT`）。アプリ（`app.run(environment_name=...)`）と 2 つの Volume（`environment_name=...`）が
+  その環境に作られる。`meta.json`・`pending.json` に `environment` を記録し、`collect` はそれを使う。
+- 上げ直し：§3.4 と同じ計画（`p7modal-local-win300-noreba2` と `p7modal-local-drift10` の `reads.json`）を `staging` の
+  `eranshahr-inputs` に上げた。**899 ファイル、3,529,096,832 バイト（3.29 GiB）**。確かめ（`plan-upload ... --verify`、
+  Volume の再帰の一覧と計画の突き合わせ）：Volume に 899 ファイル・同じバイト数、欠け 0、大きさ違い 0
+  （ログ：`build/logs/upload-staging.txt`）。
+- `main` 環境で消したもの（どちらもこの段が 2026-12-20 に作った物、`modal volume delete --env main`）：
+  - Volume `eranshahr-inputs`（899 ファイル、3,529,096,832 バイト、`staging` の写しと同じ）。
+  - Volume `eranshahr-results`（78 ファイル、10,272,170 バイト：11 の仕事の出力とログ）。消す前に、67 ファイルが手元の
+    run の場所に同じ大きさであることを確かめ、残りの 11 個（各仕事の `remote.json`）を各 run の場所の `remote.json` に
+    落とした（以後 `_finish` が常に `remote.json` を残す）。記録：`build/logs/main-volumes-before-delete.txt`。
+- `main` に残るもの：`eranshahr-jobs` の止まった一時アプリ 13 件（実行の履歴、Modal では消せない、資源も費用もない）。
+  他のアプリ・Volume・環境（`payblis-relay` を含む）には触れていない。
 
 ## 4. 決定性の試験
 
@@ -287,7 +305,51 @@ run の場所：`meta.json`（backend、`source` の commit・ブランチ・wor
 SHA-256・Modal のイメージ ID）、機械、時間、RSS、出力のファイルの SHA-256、Modal では費用の下限）、`job.json`、`log.txt`、
 `reads.json`、`out/<出力>`。
 
+### 6.1 p7-burn の窓を Modal で回す（p7-burn の段への引き継ぎ）
+
+この worktree（`/Users/csakai/repos/eranshahr-modal`、プラグインがここにある）から回す。`data/cache` は主の checkout への
+symlink なので、run の場所は `/Users/csakai/repos/eranshahr/data/cache/runs/<名>` にできる。既定：環境 `staging`、1 物理コア、
+6,144 MiB、12 時間で打ち切り、プリエンプトあり、`--seed 0 --t0 -7200 --t1 0`。
+
+```sh
+cd /Users/csakai/repos/eranshahr-modal
+R=/Users/csakai/repos/eranshahr/data/cache/runs
+# 切り離して始める（数十秒で戻る；手元のプロセスは終わってよい）。C は commit（短くてよい）か、きれいな worktree の場所
+uv run --group modal python -m eranshahr_modal spawn --backend modal --source C \
+    --name p7burn-modal-<v> p7-window --variant <v> --out p7burn-modal-<v>
+# 終わったか（"still running" か、出力を落として meta.json を書く）。--wait 秒で待つ
+uv run --group modal python -m eranshahr_modal collect $R/p7burn-modal-<v> [--wait 3600]
+# 待つ形（同じ引数で run）
+uv run --group modal python -m eranshahr_modal run --backend modal --source C --name ... p7-window --variant <v> --out ...
+```
+
+Python から：
+
+```python
+from pathlib import Path
+from eranshahr_modal import ModalExecutor, jobs
+
+ex = ModalExecutor()  # environment="staging", memory_mib=6144, timeout_s=43200
+run_dir = Path("/Users/csakai/repos/eranshahr/data/cache/runs/p7burn-modal-both")
+job = jobs.p7_window("p7burn-modal-both", "both")  # seed=0, t0=-7200.0, t1=0.0
+ex.spawn(job, "C", run_dir)  # pending.json（call_id・環境・commit）
+ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta.json の中身
+```
+
+- 台本の出力は `<run の場所>/out/runs/<--out の名>/`（`p7_burn.py metrics` にはこの場所を渡す）。`meta.json` に backend・環境・
+  commit・イメージ・機械・時間・RSS・費用の下限・出力の SHA-256。`log.txt`・`reads.json`・`remote.json` も残る。
+- run の場所が既にあれば止まる（新しい名を使う）。8 本は同時に spawn してよい（イメージは commit ごとに 1 回作られる）。
+- 比べは一つの backend の中だけ（§7 の 1）。手元の `p7burn-r2-*` と Modal の結果を一つの比べに混ぜない。
+- 確かめ（2026-12-20、`staging`）：`spawn` → `collect`（`p7modal-staging-win300-spawn`、e62fe13、`both`、−7,200 → −6,900）は
+  `main` 環境での `p7modal-modal-win300-c`・`-d` と**ビット同一**（15 のデータのファイルの SHA-256 が同じ；違う 3 つの JSON は
+  時間の鍵だけ、`compare` は identical）。527 秒、RSS 4.6 GB、$0.012。
+- 入力が足りるか（2026-12-20、`staging`）：窓の終わり `p7modal-staging-late400`（`both-h`、−400 → 0、6,144 MiB）は通った
+  （708 秒、RSS 4.5 GB、$0.019）。読んだ入力は 276 項目で、−7,200 → −6,900 の窓と**全く同じ集合**（入力は始めに全て読む；
+  変種は模型の設定だけを変える）。よって 8 変種の −7,200 → 0 の窓に上げ足すものはない。
+
 ## 7. 所有者に決めてほしいこと（推奨を先に）
+
+**決定（2026-12-20）**：1・2・3・5 は推奨どおり（2 は p7-burn の段が §6.1 で回す）。4 は環境 `staging` に移した（§3.6）。
 
 1. **backend をまたいだ比べ**：P7 の窓は手元と Modal で世界の人口が 1.6e-6 違う（事前登録の 1e-9 を越えて落ちた。許容は変えない）。
    **推奨**：§5.5 の決定（「ビット同一は同じ CPU アーキテクチャの中だけ」）どおり、一つの比べ（例：p7-burn の 8 変種）は全てを

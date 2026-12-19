@@ -20,6 +20,7 @@ from eranshahr import plugins
 from eranshahr.data import DataPaths
 from eranshahr.executors import ScriptJob
 from eranshahr_modal import jobs
+from eranshahr_modal.backend import MEMORY_MIB, TIMEOUT_S
 
 
 def _job(args: argparse.Namespace) -> ScriptJob:
@@ -36,7 +37,8 @@ def _executor(args: argparse.Namespace) -> Any:
         from eranshahr_modal.backend import ModalExecutor
 
         return ModalExecutor(cpu=args.cpu, memory_mib=args.memory, timeout_s=args.timeout,
-                             inputs=not args.no_inputs)  # fmt: skip
+                             inputs=not args.no_inputs,
+                             environment=args.environment)  # fmt: skip
     if args.backend == "local":
         from eranshahr.executors import LocalExecutor
 
@@ -53,8 +55,8 @@ def main() -> None:
         r.add_argument("--source", required=True, help="a commit, branch or worktree path")
         r.add_argument("--name", required=True, help="the new run dir under data/cache/runs")
         r.add_argument("--cpu", type=float, default=1.0)
-        r.add_argument("--memory", type=int, default=4096, help="MiB")
-        r.add_argument("--timeout", type=int, default=6 * 3600, help="seconds")
+        r.add_argument("--memory", type=int, default=MEMORY_MIB, help="MiB")
+        r.add_argument("--timeout", type=int, default=TIMEOUT_S, help="seconds")
         r.add_argument("--no-inputs", action="store_true", help="a job that reads no data")
         r.add_argument("--exclude", action="append", default=[],
                        help="local: leave a data entry out (e.g. cache/reba2016)")  # fmt: skip
@@ -81,6 +83,7 @@ def main() -> None:
     p = sub.add_parser("plan-upload")
     p.add_argument("reads", nargs="+", help="reads.json of local runs of the jobs")
     p.add_argument("--upload", action="store_true", help="upload after the checks pass")
+    p.add_argument("--verify", action="store_true", help="check the Volume against the plan")
     p.add_argument("--skip", action="append", default=[],
                    help="leave out paths with this prefix (e.g. cache/hydrorivers)")  # fmt: skip
     p.add_argument("--limit-gb", type=float, default=50.0)
@@ -88,6 +91,10 @@ def main() -> None:
     cmp.add_argument("a")
     cmp.add_argument("b")
     cmp.add_argument("--out", default=None, help="write the differences as JSON")
+    for sp in sub.choices.values():
+        sp.add_argument(
+            "--environment", default=None,
+            help="Modal environment ($ERANSHAHR_MODAL_ENVIRONMENT, else staging)")  # fmt: skip
     args = ap.parse_args()
 
     runs = DataPaths.default().cache_dir("runs").absolute()
@@ -102,11 +109,13 @@ def main() -> None:
     elif args.cmd == "probe":
         from eranshahr_modal.backend import ModalExecutor
 
-        print(json.dumps(ModalExecutor().probe(args.source), indent=1))
+        print(json.dumps(ModalExecutor(environment=args.environment).probe(args.source), indent=1))
     elif args.cmd == "collect":
         from eranshahr_modal.backend import ModalExecutor
 
-        res = ModalExecutor().collect(Path(args.run_dir), timeout=args.wait)
+        res = ModalExecutor(environment=args.environment).collect(
+            Path(args.run_dir), timeout=args.wait
+        )
         print("still running" if res is None else json.dumps(res.get("wall_s")))
     elif args.cmd == "plan-upload":
         from eranshahr_modal.volume import plan_upload, print_plan, upload
@@ -118,7 +127,14 @@ def main() -> None:
         if plan["total_bytes"] > args.limit_gb * 2**30:
             sys.exit(f"not uploading: over {args.limit_gb} GB")
         if args.upload:
-            upload(plan)
+            upload(plan, args.environment)
+        if args.verify:
+            from eranshahr_modal.volume import verify
+
+            res = verify(plan, args.environment)
+            print(json.dumps({k: v[:20] if isinstance(v, list) else v for k, v in res.items()}))
+            if not res["ok"]:
+                sys.exit("the Volume does not match the plan")
     elif args.cmd == "compare":
         from eranshahr_modal.compare import compare_runs
 
