@@ -36,7 +36,8 @@ come from one keyed stream per year (``ctx.substream(year)``) in a fixed order (
 by node index, launches in order), so they do not depend on any other system's draws.
 
 **Outcome tables** (:class:`VoyageOutcomes`): :class:`ArcOutcomes` is the upper-bound
-version (c): the passable crossing arcs of the coast's table (``ell``, speed, time cap)
+version (c): the passable crossing arcs (:meth:`~eranshahr.sealevel.runtime.EraCoast.crossing_arcs`,
+the routing's own: the table's within the time cap and the walk table's strait arcs)
 between different components, each reaching its target with probability 1.
 :class:`~eranshahr.sealevel.drift_arcs.DriftOutcomes` reads the drift tables.
 """
@@ -134,7 +135,8 @@ class VoyageOutcomes(Protocol):
 
 class ArcOutcomes:
     """Version (c), the upper bound: the passable crossing arcs between different land
-    components reach their target with probability 1 (module docstring)."""
+    components reach their target with probability 1 (module docstring). ``choice``: the
+    scenario's (``arcs=False``: no candidates)."""
 
     def __init__(self, coast: EraCoast, choice: CrossingChoice | None = None) -> None:
         if coast.crossings is None:
@@ -145,15 +147,9 @@ class ArcOutcomes:
 
     def candidates(self, step: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
         if step not in self._cache:
-            c = self.choice
-            assert self.coast.crossings is not None
-            arcs = self.coast.crossings.at(step, c.ell_m, c.speed, c.time_max_s)
+            # the routing's own passable arcs (with the walk table's strait arcs)
+            arcs = self.coast.crossing_arcs(step, self.choice)
             src, dst = arcs["src"].astype(np.int64), arcs["dst"].astype(np.int64)
-            if c.undetermined == "closed":
-                from eranshahr.sealevel.crossings import FLAG_BITS
-
-                keep = (arcs["flags"] & FLAG_BITS["undetermined"]) == 0
-                src, dst = src[keep], dst[keep]
             comp = self.coast.components(step)
             inter = (comp[src] != comp[dst]) & (comp[src] >= 0) & (comp[dst] >= 0)
             src, dst = src[inter], dst[inter]

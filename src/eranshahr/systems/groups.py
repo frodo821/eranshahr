@@ -13,7 +13,11 @@ reads. Off by default (no scenario lists it).
 ``(i, j)`` (both ends land) with the weights ``w_ij = D ℓ*_ij / d_ij`` (``D = L²``
 isotropic, ``ℓ*`` the length of the dual Voronoi edge, :func:`dual_edge_lengths`, ``d``
 the edge's length). Sea nodes and sea edges are left out: the coast has zero flux, and
-every land component (continent, island) is its own block. The matrix is symmetric
+every land component (continent, island) is its own block. On an era coast (P7) the
+usable edges are the routing's walked edges (``edges`` hook,
+:func:`~eranshahr.sealevel.runtime.walked_edges`): no edge across a strait or between two
+land components, and the mass check is per coast component (``components`` hook;
+``docs/p7-integ.md`` #2). The matrix is symmetric
 positive definite; :class:`PhiOperator` factorises it once (sparse LU) and is rebuilt
 only when the land set changes (:meth:`GroupsSystem.invalidate`, or automatically when
 the sampled land mask differs). Each component keeps its persons: ``Σ A_i Φ_i = Σ P_i``.
@@ -301,10 +305,19 @@ class PhiOperator:
 
     ``land``: ``(N,)`` bool; ``area``: ``(N,)`` the land area of each node (m², positive
     on land); ``weights``: ``(E,)`` the edge weights ``w_ij`` (m², aligned with
-    ``mesh.edges``; only edges with both ends on land are used)."""
+    ``mesh.edges``; only edges with both ends on land are used); ``edges``: ``(E,)``
+    bool, the edges that may be used at all (``None``: every edge; with an era coast the
+    walked edges, :func:`~eranshahr.sealevel.runtime.walked_edges`: no strait, no edge
+    between two land components). The same edges join the groups and make them
+    neighbours (:func:`basins`)."""
 
     def __init__(
-        self, mesh: Mesh, land: NDArray[np.bool_], area: FloatArray, weights: FloatArray
+        self,
+        mesh: Mesh,
+        land: NDArray[np.bool_],
+        area: FloatArray,
+        weights: FloatArray,
+        edges: NDArray[np.bool_] | None = None,
     ) -> None:
         land = np.asarray(land, dtype=bool)
         if land.shape != (mesh.n_nodes,):
@@ -319,6 +332,14 @@ class PhiOperator:
         index[self.nodes] = np.arange(len(self.nodes))
         e = mesh.edges
         on = land[e[:, 0]] & land[e[:, 1]]
+        self.edges: NDArray[np.bool_] | None = None
+        if edges is not None:
+            ok = np.asarray(edges, dtype=bool)
+            if ok.shape != (len(e),):
+                raise ValueError("edges must have one value per mesh edge")
+            on &= ok
+            self.edges = ok.copy()
+            self.edges.setflags(write=False)
         self.edge_ids: IntArray = np.flatnonzero(on).astype(np.intp)
         """The land edges (indices into ``mesh.edges``)."""
         w = np.asarray(weights, dtype=np.float64)[self.edge_ids]
@@ -351,11 +372,22 @@ class PhiOperator:
         out[self.nodes] = self._lu.solve(rhs)
         return out
 
-    def mass_error(self, phi: FloatArray, population: FloatArray) -> float:
-        """``max over components |Σ A Φ - Σ P| / max(Σ P, 1)``."""
+    def mass_error(
+        self,
+        phi: FloatArray,
+        population: FloatArray,
+        components: NDArray[np.integer] | None = None,
+    ) -> float:
+        """``max over components |Σ A Φ - Σ P| / max(Σ P, 1)``: the operator's own
+        components, or ``components`` ``(N,)`` (e.g. the era coast's land components:
+        then a leak across them shows, which the operator's own cannot)."""
         if not len(self.nodes):
             return 0.0
-        c = self.components
+        if components is None:
+            c = self.components
+        else:
+            raw = np.asarray(components, dtype=np.int64)[self.nodes]
+            _u, c = np.unique(raw, return_inverse=True)
         k = int(c.max()) + 1
         lhs = np.bincount(c, weights=self.area * phi[self.nodes], minlength=k)
         rhs = np.bincount(c, weights=np.asarray(population)[self.nodes], minlength=k)
@@ -601,7 +633,14 @@ type Conductance = Callable[[SystemContext], FloatArray]
 
 class GroupsSystem(System):
     """Population groups and ``O`` (module docstring). ``conductance``: the edge weights
-    hook; ``land``: a hook giving the land mask ``(N,)`` (default: ``land_fraction > 0``)."""
+    hook; ``land``: a hook giving the land mask ``(N,)`` (default: ``land_fraction > 0``);
+    ``edges``: a hook giving the usable mesh edges ``(E,)`` (default: all; with an era
+    coast :func:`~eranshahr.sealevel.runtime.walked_edges`, the routing's own walked
+    edges); ``components``: a hook giving the land components ``(N,)`` the mass check
+    ``mass_error`` uses (default: the operator's own; with an era coast
+    :func:`~eranshahr.sealevel.runtime.land_components`). The operator is factorised
+    again whenever the land mask or the usable edges change (with an era coast: at a
+    sea-level step that changes them)."""
 
     tables = MappingProxyType(
         {
@@ -618,6 +657,8 @@ class GroupsSystem(System):
         name: str = "groups",
         conductance: Conductance | None = None,
         land: Callable[[SystemContext], NDArray[np.bool_]] | None = None,
+        edges: Callable[[SystemContext], NDArray[np.bool_]] | None = None,
+        components: Callable[[SystemContext], NDArray[np.integer]] | None = None,
     ) -> None:
         self.params = params or GroupsParams()
         self.name = name
@@ -628,6 +669,8 @@ class GroupsSystem(System):
         self.step = 1.0
         self.conductance = conductance
         self.land_hook = land
+        self.edges_hook = edges
+        self.components_hook = components
         self._op: PhiOperator | None = None
         self.builds: list[float] = []
         """Times the operator was factorised."""
@@ -652,15 +695,26 @@ class GroupsSystem(System):
 
     def _operator(self, ctx: SystemContext) -> tuple[PhiOperator, bool]:
         land, area = self._land(ctx)
+        edges = (
+            np.asarray(self.edges_hook(ctx), dtype=bool) if self.edges_hook is not None else None
+        )
         op = self._op
-        if op is not None and op.mesh is ctx.mesh and np.array_equal(op.land, land):
+        if (
+            op is not None
+            and op.mesh is ctx.mesh
+            and np.array_equal(op.land, land)
+            and (
+                (edges is None and op.edges is None)
+                or (edges is not None and op.edges is not None and np.array_equal(op.edges, edges))
+            )
+        ):
             return op, False
         weights = (
             self.conductance(ctx)
             if self.conductance is not None
             else isotropic_weights(ctx.mesh, float(param(self.params.length)))
         )
-        self._op = PhiOperator(ctx.mesh, land, area, weights)
+        self._op = PhiOperator(ctx.mesh, land, area, weights, edges)
         self.builds.append(ctx.t)
         return self._op, True
 
@@ -833,7 +887,11 @@ class GroupsSystem(System):
             in_groups=float(bs.population.sum()),
             uninhabited=float(pop[op.land & ~inhabited].sum()),
             off_land=float(pop[~op.land].sum()),
-            mass_error=op.mass_error(phi, pop),
+            mass_error=op.mass_error(
+                phi,
+                pop,
+                None if self.components_hook is None else self.components_hook(ctx),
+            ),
             operator_built=built,
             land_nodes=len(op.nodes),
             negative_weights=op.negative_weights,

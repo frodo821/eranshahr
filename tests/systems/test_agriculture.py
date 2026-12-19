@@ -42,7 +42,13 @@ from eranshahr.systems.agriculture import (
     node_uniforms,
     z4_violations,
 )
-from eranshahr.systems.common import KNOWN_CROPS, LABOUR_SHARES, POLITY_STATE, POPULATION
+from eranshahr.systems.common import (
+    KNOWN_CROPS,
+    LABOUR_SHARES,
+    LIVELIHOODS,
+    POLITY_STATE,
+    POPULATION,
+)
 from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS, WorldLandParams
 from eranshahr.systems.movement import (
     EXCHANGE_FLOWS,
@@ -161,11 +167,12 @@ def test_movement_systems_declare_flows_only_when_asked() -> None:
 
 
 class Movers(System):
-    """Writes fixed labour shares (all farm labour in ``rain``) and fixed flows."""
+    """Writes fixed labour (all farm labour in ``rain``, this year's and next year's)
+    and fixed flows."""
 
     def __init__(self, flows: Flows, n: int) -> None:
         self.name = "movers"
-        self.outputs = (LABOUR_SHARES, EXCHANGE_FLOWS, MIGRATION_FLOWS)
+        self.outputs = (LABOUR_SHARES, LIVELIHOODS, EXCHANGE_FLOWS, MIGRATION_FLOWS)
         self.before = ("crop_knowledge",)
         self.flows = flows
         s = np.zeros((n, len(NAMES)))
@@ -176,6 +183,7 @@ class Movers(System):
         none = np.zeros(0, np.intp)
         return {
             LABOUR_SHARES: self.shares,
+            LIVELIHOODS: _livelihoods(self.shares),
             EXCHANGE_FLOWS: ExchangeFlows(none, none, np.zeros(0), np.zeros(len(self.shares))),
             MIGRATION_FLOWS: self.flows,
         }
@@ -219,6 +227,71 @@ def test_spread_follows_the_flows_not_distance() -> None:
     # the horse rides with the herders, not with the farmers
     kc = _spread(f)
     assert not kc.known[far, kc.index("horse")]
+
+
+def _livelihoods(shares: np.ndarray, farm: float = 100.0) -> Any:
+    """A :class:`Livelihoods` whose labour is ``shares`` ``(N, L)`` of ``farm`` persons."""
+    from eranshahr.systems.production import Livelihoods
+
+    n, k = shares.shape
+    z = np.zeros((k, n))
+    zn = np.zeros(n)
+    return Livelihoods(tuple(NAMES), z, z, np.zeros(k), shares.T * farm, z, zn, zn, zn, zn,
+                       zn, zn)  # fmt: skip
+
+
+class Timing(System):
+    """This year's labour (``livelihoods``) in ``now``, the shares production leaves for
+    next year (``labour_shares``) in ``then``, and fixed flows (``docs/p7-integ.md`` #5)."""
+
+    def __init__(self, flows: Flows, n: int, now: str, then: str) -> None:
+        self.name = "movers"
+        self.outputs = (LABOUR_SHARES, LIVELIHOODS, EXCHANGE_FLOWS, MIGRATION_FLOWS)
+        self.before = ("crop_knowledge",)
+        self.flows = flows
+        self.now = np.zeros((n, len(NAMES)))
+        self.now[:, NAMES.index(now)] = 1.0
+        self.then = np.zeros((n, len(NAMES)))
+        self.then[:, NAMES.index(then)] = 1.0
+
+    def run(self, ctx: SystemContext) -> Mapping[str, Any]:
+        none = np.zeros(0, np.intp)
+        n = len(self.now)
+        return {
+            LABOUR_SHARES: self.then,
+            LIVELIHOODS: _livelihoods(self.now),
+            EXCHANGE_FLOWS: ExchangeFlows(none, none, np.zeros(0), np.zeros(n)),
+            MIGRATION_FLOWS: self.flows,
+        }
+
+
+def test_movers_carry_this_years_labour_not_next_years() -> None:
+    """The movers of year t carry what their nodes farmed in t (``Livelihoods.labour``),
+    not the shares production leaves for t + 1 (review finding #5); P7-Z4 checks the
+    same labour."""
+    mesh = strip(4, 1)
+    x = np.asarray(mesh.nodes)[:, 0]
+    src = int(np.flatnonzero(x == 0)[0])
+    far = int(np.flatnonzero(x == 4 * H)[0])
+    f = Flows(np.array([src]), np.array([far]), np.array([1000.0]))
+    c = centre(0.5 * H, year=-10.0)
+
+    def go(now: str, then: str) -> Any:
+        world = make_world(mesh)
+        systems = [Timing(f, mesh.n_nodes, now, then),
+                   CropKnowledge(CropKnowledgeParams(centres=(c,)))]  # fmt: skip
+        return run(world, systems, {}, years=3.0)
+
+    k = KNOWLEDGE_KEYS.index("winter_cereals")
+    # hunters this year, farmers next year: nothing carried this year
+    sim = go("hunter", "rain")
+    assert not sim.state[KNOWN_CROPS].value.known[far, k]
+    assert max(r["labour"] for r in sim.recorder.rows("crop_knowledge_z4")) == 0.0
+    # farmers this year, hunters next year: carried
+    sim = go("rain", "hunter")
+    assert sim.state[KNOWN_CROPS].value.known[far, k]
+    # this year's wheat labour where wheat is not known is what P7-Z4 reports
+    assert max(r["labour"] for r in sim.recorder.rows("crop_knowledge_z4")) == 1.0
 
 
 def test_p7_4_values() -> None:

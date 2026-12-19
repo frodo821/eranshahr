@@ -66,7 +66,9 @@ removed as before (P7-Z2).
 and that has no crossing arc at ``L`` in the crossing table (its 60" samples saw no
 water: a channel narrower than the 60" grid) gets one, with the still-water time
 ``gap / v`` and the ``undetermined`` flag (the 15' current field does not resolve it):
-the owner's decision 9 for arcs whose current is unknown.
+the owner's decision 9 for arcs whose current is unknown. "Has no crossing arc" is
+judged on the table's rows at ``L`` before the voyage-time cap: a pair the table holds
+but finds too slow or impassable gets no strait arc (``docs/p7-integ.md`` #1).
 """
 
 from __future__ import annotations

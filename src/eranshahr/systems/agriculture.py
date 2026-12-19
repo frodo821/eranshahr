@@ -21,12 +21,14 @@ persons migration sent; :class:`~eranshahr.systems.movement.ExchangeFlows` and
 :class:`~eranshahr.systems.movement.Flows`, written by those systems with
 ``record_flows``), ``I_jk`` came from nodes that know ``k`` and put at
 least ``s_min`` of their farm labour into it (the livelihoods whose ``crop`` is one of
-``carriers[k]``: the horse rides with the herders). Where ``k`` is not yet known and
-``I_jk >= I_min`` (default 0: any arrival) it becomes known with probability
-``1 - exp(-I_jk / I_0)``: one uniform
-per node and key, ``node_uniforms(b, j)`` with ``b`` one 64-bit draw from
-``ctx.substream("p7.crop", k, t)`` (a counter-based hash of the node index, so adding a node
-or a key shifts no other draw and no generator is made per node).
+``carriers[k]``: the horse rides with the herders). The labour is this year's, as
+production worked it (``Livelihoods.labour``, :func:`realised_shares`), not the shares
+production leaves in ``labour_shares`` for next year (``docs/p7-integ.md`` #5). Where
+``k`` is not yet known and ``I_jk >= I_min`` (default 0: any arrival) it becomes known
+with probability ``1 - exp(-I_jk / I_0)``: one uniform per node and key,
+``node_uniforms(b, j)`` with ``b`` one 64-bit draw from ``ctx.substream("p7.crop", k, t)``
+(a counter-based hash of the node index, so adding a node or a key shifts no other draw
+and no generator is made per node).
 Knowledge is never lost (【仮置】). The system runs after migration, so production uses the
 year's new knowledge from the next year: a crop is farmed only after its date (P7-Z4).
 
@@ -36,9 +38,9 @@ exchange's mobility, the famine and war migration, the crops' carrying capacitie
 Fort 2012's conversion rate (owner's decision of 2026-12-18); none is chosen from results
 (the farming front's speed is a criterion, P7-R4, not a target).
 
-**P7-Z4** (:func:`z4_violations`, a table column every year): the farm labour in a
-livelihood whose key is not known at the node, and the nodes knowing a key before its
-first centre's year, are both zero.
+**P7-Z4** (:func:`z4_violations`, a table column every year): this year's farm labour
+in a livelihood whose key is not known at the node, and the nodes knowing a key before
+its first centre's year, are both zero.
 """
 
 from __future__ import annotations
@@ -61,7 +63,7 @@ from eranshahr.data.domestication import (
 )
 from eranshahr.engine.output import TableSpec
 from eranshahr.engine.system import System, SystemContext, param
-from eranshahr.systems.common import KNOWN_CROPS, LABOUR_SHARES
+from eranshahr.systems.common import KNOWN_CROPS, LIVELIHOODS
 from eranshahr.systems.livelihoods import Livelihood
 from eranshahr.systems.movement import EXCHANGE_FLOWS, MIGRATION_FLOWS, ExchangeFlows, Flows
 
@@ -74,6 +76,7 @@ __all__ = [
     "KnownCrops",
     "carrier_shares",
     "node_uniforms",
+    "realised_shares",
     "spread_inflow",
     "z4_violations",
 ]
@@ -164,6 +167,21 @@ def carrier_shares(
     return out
 
 
+def realised_shares(live: Any, table: Sequence[Livelihood]) -> NDArray[np.float64]:
+    """``(N, L)`` in table order: the share of each node's farm labour that production
+    put into each livelihood this year (``Livelihoods.labour / Livelihoods.farm``; 0 where
+    nobody farms)."""
+    names = tuple(lv.name for lv in table)
+    if tuple(live.names) != names:
+        raise ValueError(f"livelihoods has {tuple(live.names)}, the table {names}")
+    labour = np.asarray(live.labour, dtype=np.float64)
+    farm = labour.sum(axis=0)
+    out: NDArray[np.float64] = np.where(
+        farm[:, None] > 0, labour.T / np.where(farm > 0, farm, 1.0)[:, None], 0.0
+    )
+    return out
+
+
 def spread_inflow(
     flows: Sequence[Flows], carrying: NDArray[np.bool_], n: int
 ) -> NDArray[np.float64]:
@@ -241,7 +259,7 @@ class CropKnowledge(System):
     ) -> None:
         self.params = params or CropKnowledgeParams()
         self.name = name
-        self.optional = (LABOUR_SHARES, EXCHANGE_FLOWS, MIGRATION_FLOWS)
+        self.optional = (LIVELIHOODS, EXCHANGE_FLOWS, MIGRATION_FLOWS)
         self.outputs = (KNOWN_CROPS,)
         self.after = after
         self.step = 1.0
@@ -299,9 +317,11 @@ class CropKnowledge(System):
         n = prev.known.shape[0]
         known = prev.known.copy()
         since = prev.since.copy()
+        # this year's labour (production ran before the movers), not ``labour_shares``,
+        # which already holds next year's
         shares = (
-            np.asarray(ctx.state[LABOUR_SHARES], dtype=np.float64)
-            if LABOUR_SHARES in ctx.state
+            realised_shares(ctx.state[LIVELIHOODS], self.table)
+            if LIVELIHOODS in ctx.state
             else None
         )
         z4 = z4_violations(prev, shares, self.table, p.centres, ctx.t)
