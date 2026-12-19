@@ -199,6 +199,7 @@ def burn_metrics(
                 "nodes": int(swid.sum()),
                 "density_median": float(np.median(dens[swid])),
                 "density_p90": float(cut),
+                "dense_density_median": float(np.median(dens[dense])),
                 "dense_persons_per_km2_system_land": float(
                     np.median(persons[dense].sum(axis=1) / np.maximum(sysl[dense], 1e-12))
                 ),
