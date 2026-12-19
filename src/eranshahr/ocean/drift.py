@@ -50,6 +50,7 @@ result depends only on its generator, not on how tasks are batched (tested).
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -67,6 +68,7 @@ __all__ = [
     "GridField",
     "MaskGrid",
     "OUStep",
+    "TiledFaceField",
     "VectorField",
     "WaterMask",
     "bearing",
@@ -373,6 +375,86 @@ class FaceFlowField:
         u, v, state = self.flow.velocity(lon, lat)
         wet = state == CellState.WATER
         return np.where(wet, u, 0.0), np.where(wet, v, 0.0)
+
+
+class TiledFaceField:
+    """The face flow of :class:`FaceFlowField` over many windows (tiles), built when a
+    point first falls in them (``docs/p7-seafaring.md`` §16). Tile ``(ty, tx)`` covers
+    ``[west + tx d, west + (tx + 1) d) x [south + ty d, ...)``; ``build(ty, tx)`` returns
+    its :class:`~eranshahr.ocean.voyage.FaceFlow` (``None``: no water, zero flow). Neighbouring
+    windows of one global solution share their edge faces (each window is built with a
+    halo), so the normal flow is continuous across tile edges. Points outside the built
+    flow's extent (e.g. a strip a window cannot cover at the grid's west/east edge) use
+    ``fallback`` (zero if ``None``). At most ``max_tiles`` tiles are kept (least recently
+    used dropped; ``builds`` counts every build)."""
+
+    def __init__(
+        self,
+        build: Callable[[int, int], FaceFlow | None],
+        tile_deg: float,
+        *,
+        west: float = -180.0,
+        south: float = -90.0,
+        fallback: VectorField | None = None,
+        max_tiles: int = 128,
+    ) -> None:
+        if not (tile_deg > 0 and max_tiles > 0):
+            raise ValueError("tiles need a positive size and cache")
+        self.build, self.d, self.west, self.south = build, tile_deg, west, south
+        self.fallback, self.max_tiles = fallback, max_tiles
+        self.cache: OrderedDict[tuple[int, int], FaceFlow | None] = OrderedDict()
+        self.builds = 0
+
+    def tile(self, ty: int, tx: int) -> FaceFlow | None:
+        key = (ty, tx)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key]
+        flow = self.build(ty, tx)
+        self.builds += 1
+        self.cache[key] = flow
+        if len(self.cache) > self.max_tiles:
+            self.cache.popitem(last=False)
+        return flow
+
+    def __call__(
+        self, lon: FloatArray, lat: FloatArray, t_s: float
+    ) -> tuple[FloatArray, FloatArray]:
+        x = np.asarray(lon, dtype=np.float64)
+        y = np.asarray(lat, dtype=np.float64)
+        u = np.zeros(x.shape)
+        v = np.zeros(x.shape)
+        tx = np.floor((x - self.west) / self.d).astype(np.int64)
+        ty = np.floor((y - self.south) / self.d).astype(np.int64)
+        out = np.zeros(x.shape, dtype=bool)
+        xf, yf, tyf, txf = x.ravel(), y.ravel(), ty.ravel(), tx.ravel()
+        uf, vf, of = u.ravel(), v.ravel(), out.ravel()
+        code = tyf * (1 << 32) + txf
+        order = np.argsort(code, kind="stable")
+        sc = code[order]
+        cuts = np.flatnonzero(np.diff(sc)) + 1
+        starts = np.concatenate([[0], cuts])
+        ends = np.concatenate([cuts, [sc.size]])
+        for a0, a1 in zip(starts.tolist(), ends.tolist(), strict=True):
+            sel = order[a0:a1]
+            flow = self.tile(int(tyf[sel[0]]), int(txf[sel[0]]))
+            if flow is None:  # no water in the tile: zero
+                continue
+            # FaceFlow.velocity's formula, with its own locate (outside: the fallback)
+            r, c, fs, ft = flow.locate(xf[sel], yf[sel])
+            inside = r >= 0
+            rr, cc = np.where(inside, r, 0), np.where(inside, c, 0)
+            wet = inside & (flow.state[rr, cc] == CellState.WATER)
+            fu = flow.ux[rr, cc] * (1 - fs) + flow.ux[rr, cc + 1] * fs
+            fv = flow.vy[rr, cc] * (1 - ft) + flow.vy[rr + 1, cc] * ft
+            uf[sel] = np.where(wet, fu, 0.0)
+            vf[sel] = np.where(wet, fv, 0.0)
+            of[sel] = ~inside
+        u, v, out = uf.reshape(x.shape), vf.reshape(x.shape), of.reshape(x.shape)
+        if self.fallback is not None and out.any():
+            fu, fv = self.fallback(x[out], y[out], t_s)
+            u[out], v[out] = fu, fv
+        return u, v
 
 
 # ---------------------------------------------------------------------- the integrator

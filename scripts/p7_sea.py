@@ -182,24 +182,18 @@ FACE_BOX = (118.0, 19.0, 136.0, 36.0)
 the Kuroshio box (§10.3) and the release and approach areas with a margin."""
 
 
-def era_face_flows(
-    paths: DataPaths, level: float, box: tuple[float, float, float, float] = FACE_BOX
-) -> tuple[Any, dict[str, Any]]:
-    """``month -> FaceFlowField``: the fine (15") Raviart-Thomas face flow of the cached
-    corrected global field (the era level nearest ``level``, ell 200 km) in the window
-    ``box``, as the voyages read it (:func:`~eranshahr.ocean.globalfield.window_flow`,
-    the inputs assembled as ``scripts/ocean7_straits.py`` does). Months are built when
-    first asked for and kept (about 0.3 GB each); ``info`` records the timings."""
+def _era_face_setup(paths: DataPaths, level: float) -> dict[str, Any]:
+    """The inputs of :func:`~eranshahr.ocean.globalfield.window_flow` for the cached
+    corrected global field of the era level nearest ``level`` (assembled as
+    ``scripts/ocean7_straits.py`` does)."""
     import ocean6_global as o6
     import ocean7_global as o7
     from eranshahr.data.cache import read_arrays
     from eranshahr.data.sources.glorys import GLORYS_SUBSETS, read_currents
-    from eranshahr.ocean.drift import FaceFlowField
-    from eranshahr.ocean.globalfield import global_cache_dir, window_flow
+    from eranshahr.ocean.globalfield import global_cache_dir
     from eranshahr.ocean.tiles import CoarseSystem, ReferenceSampler, TiledReference
     from eranshahr.sealevel.currents import era_level, index_products
 
-    t0 = time.perf_counter()
     factor = 60
     lv = float(era_level(level))
     index = index_products(global_cache_dir(paths))
@@ -215,31 +209,103 @@ def era_face_flows(
     )  # fmt: skip
     if not np.array_equal(system.comp_cell, system_a.comp_cell):
         raise ValueError("the cached system and the assembled one differ")
-    resolved = np.asarray(sysg["resolved"], dtype=bool)
-    sea_m = o6._Masks(o7.WORK, lv)
-    mod_m = o6._Masks(o7.WORK, 0.0)
+    del system_a, terms
+    return {
+        "factor": factor, "lv": lv, "index": index, "ref": ref, "sampler": sampler,
+        "tref": tref, "system": system, "resolved": np.asarray(sysg["resolved"], dtype=bool),
+        "sea_m": o6._Masks(o7.WORK, lv), "mod_m": o6._Masks(o7.WORK, 0.0),
+        "shape": o7.SHAPE, "geo": o7.GEO,
+    }  # fmt: skip
+
+
+def _era_month_inputs(st: dict[str, Any], month: int) -> dict[str, Any]:
+    from eranshahr.data.cache import read_arrays
+
+    k = st["ref"].index(month)
+    us, vs = st["ref"].u[k].ravel(), st["ref"].v[k].ravel()
+    cval = st["tref"].fill(us, vs)
+    phi = read_arrays(st["index"].solution[(st["lv"], int(month), ELL)])["phi"]
+    return {"us": us, "vs": vs, "cval": cval, "phi": np.nan_to_num(np.asarray(phi))}
+
+
+def _era_window(st: dict[str, Any], mi: dict[str, Any], block: tuple[int, int, int, int]) -> Any:
+    from eranshahr.ocean.globalfield import window_flow
+
+    return window_flow(
+        st["sea_m"], st["mod_m"], st["shape"], st["geo"], st["factor"], block, st["system"],
+        st["resolved"], mi["cval"], st["sampler"], mi["us"], mi["vs"], phi=mi["phi"], ell=ELL,
+    )  # fmt: skip
+
+
+def era_face_flows(
+    paths: DataPaths, level: float, box: tuple[float, float, float, float] = FACE_BOX
+) -> tuple[Any, dict[str, Any]]:
+    """``month -> FaceFlowField``: the fine (15") Raviart-Thomas face flow of the cached
+    corrected global field (the era level nearest ``level``, ell 200 km) in the window
+    ``box``, as the voyages read it (:func:`~eranshahr.ocean.globalfield.window_flow`).
+    Months are built when first asked for and kept (about 0.3 GB each); ``info`` records
+    the timings."""
+    from eranshahr.ocean.drift import FaceFlowField
+
+    t0 = time.perf_counter()
+    st = _era_face_setup(paths, level)
     w, s, e, n = box
     deg = 0.25
     block = (int((s + 90) / deg), int((n + 90) / deg), int((w + 180) / deg), int((e + 180) / deg))
-    info: dict[str, Any] = {"era_level": lv, "box": list(box), "block": list(block),
+    info: dict[str, Any] = {"era_level": st["lv"], "box": list(box), "block": list(block),
                             "setup_s": time.perf_counter() - t0, "month_s": {}}  # fmt: skip
-    del system_a, terms
     cache: dict[int, Any] = {}
 
     def field(month: int) -> Any:
         if month not in cache:
             t = time.perf_counter()
-            k = ref.index(month)
-            us, vs = ref.u[k].ravel(), ref.v[k].ravel()
-            cval = tref.fill(us, vs)
-            phi = read_arrays(index.solution[(lv, int(month), ELL)])["phi"]
-            wf = window_flow(
-                sea_m, mod_m, o7.SHAPE, o7.GEO, factor, block, system, resolved, cval,
-                sampler, us, vs, phi=np.nan_to_num(np.asarray(phi)), ell=ELL,
-            )  # fmt: skip
-            cache[month] = FaceFlowField(wf.flow)
+            cache[month] = FaceFlowField(_era_window(st, _era_month_inputs(st, month), block).flow)
             info["month_s"][month] = time.perf_counter() - t
         return cache[month]
+
+    return field, info
+
+
+def era_face_tiles(
+    paths: DataPaths, level: float, tile_deg: float = 5.0, max_tiles: int = 160
+) -> tuple[Any, dict[str, Any]]:
+    """``month -> TiledFaceField`` over the whole globe (§16): tiles of ``tile_deg``
+    built when a particle first enters them, the 15' cell field (:func:`era_currents`)
+    in the strip a window cannot cover (the first and last 15' columns at 180°). One
+    month's inputs are kept at a time."""
+    from eranshahr.ocean.drift import TiledFaceField
+
+    t0 = time.perf_counter()
+    st = _era_face_setup(paths, level)
+    cells, _lv, _f = era_currents(paths, level)
+    per = round(tile_deg / 0.25)
+    nyc, nxc = st["shape"][0] // st["factor"], st["shape"][1] // st["factor"]
+    info: dict[str, Any] = {"era_level": st["lv"], "tile_deg": tile_deg,
+                            "setup_s": time.perf_counter() - t0, "tile_s": []}  # fmt: skip
+    current: dict[int, Any] = {}
+
+    def field(month: int) -> Any:
+        if month in current:
+            return current[month]
+        mi = _era_month_inputs(st, month)
+
+        def build(ty: int, tx: int) -> Any:
+            r0, r1 = max(ty * per, 0), min((ty + 1) * per, nyc)
+            c0, c1 = max(tx * per, 1), min((tx + 1) * per, nxc - 1)
+            if r0 >= r1 or c0 >= c1:
+                return None
+            f = st["factor"]
+            if not st["sea_m"](r0 * f, r1 * f, c0 * f, c1 * f).any():
+                return None
+            t = time.perf_counter()
+            flow = _era_window(st, mi, (r0, r1, c0, c1)).flow
+            info["tile_s"].append(time.perf_counter() - t)
+            return flow
+
+        current.clear()
+        current[month] = TiledFaceField(build, tile_deg, fallback=cells(month),
+                                        max_tiles=max_tiles)  # fmt: skip
+        return current[month]
 
     return field, info
 
