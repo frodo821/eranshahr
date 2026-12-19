@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -129,6 +130,152 @@ def cmd_window(args: argparse.Namespace) -> None:
     p7_win.cmd_window(args)
 
 
+# -- metrics (docs/p7-burn.md §4) -----------------------------------------------------------
+
+TIMES = (-2200.0, -700.0)
+"""The snapshots of the swidden and limit diagnostics (-700: the last of the window)."""
+LAND_FULL = 0.9
+"""B4: a farming node is at the land clamp when its system land covers this share of Ω."""
+STEADY = 5e-4
+"""B4: otherwise at the labour fixed point when its population changed by less than this
+(per year, log) over the last 100 years before the snapshot; else still moving."""
+FARMING = 0.05
+"""A node farms when its crop labour share is above this (as ``p7_win.py``)."""
+
+
+def _limit_shares(m: np.ndarray, pop: np.ndarray, cls: np.ndarray) -> dict[str, Any]:
+    """B4: the node and person shares of each limit among the nodes ``m``."""
+    nn = int(m.sum())
+    w = pop[m]
+    tot = float(w.sum())
+    out: dict[str, Any] = {"nodes": nn, "persons": tot}
+    for c in ("land", "labour", "moving"):
+        sel = cls[m] == c
+        out[c] = {
+            "node_share": float(sel.mean()) if nn else 0.0,
+            "person_share": float(w[sel].sum() / tot) if tot > 0 else 0.0,
+        }
+    return out
+
+
+def burn_metrics(
+    run: Path, omega_from: Path | None, times: tuple[float, ...] = TIMES
+) -> dict[str, Any]:
+    from eranshahr.data import DataPaths
+    from eranshahr.systems.arrival import region_nodes
+    from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS
+    from p7_forage import load_inputs
+
+    names = [lv.name for lv in WORLD_LIVELIHOODS]
+    crops = [i for i, lv in enumerate(WORLD_LIVELIHOODS) if lv.labour_days is not None]
+    cnames = [names[i] for i in crops]
+    sw = [cnames.index(c) for c in SWIDDEN]
+    snap = np.load(run / "run" / "snapshots.npz")
+    ref = snap if omega_from is None else np.load(omega_from / "run" / "snapshots.npz")
+    mass = np.asarray(np.load(run / "mass.npy"), dtype=np.float64)
+    km2 = mass / 1e6
+    z = np.load(run / "trace.npz")
+    tt, tpop = z["t"], z["population"]
+    regions = region_nodes(load_inputs(DataPaths.default()).mesh)
+    out: dict[str, Any] = {}
+    for t in times:
+        k = f"{t:.1f}"
+        pop = snap[f"population@{k}"]
+        sh = snap[f"labour_shares@{k}"]
+        crop = snap[f"cropland@{k}"]  # Σ c_i × Ω, share of the node
+        omega = ref[f"intensity_land@{k}"]
+        cl = sh[:, crops].sum(axis=1)
+        farming = cl > FARMING
+        dens = pop / np.where(km2 > 0, km2, np.inf)
+        persons = sh[:, crops] * 0.9 * pop[:, None]
+        res: dict[str, Any] = {}
+        # B3: the swidden nodes (crop labour > 0.9 roots + milpa), dense = top decile
+        swid = farming & (sh[:, [crops[j] for j in sw]].sum(axis=1) > 0.9 * cl)
+        if swid.any():
+            cut = np.quantile(dens[swid], 0.9)
+            dense = swid & (dens >= cut)
+            sysl = crop * km2
+            row: dict[str, Any] = {
+                "nodes": int(swid.sum()),
+                "density_median": float(np.median(dens[swid])),
+                "density_p90": float(cut),
+                "dense_persons_per_km2_system_land": float(
+                    np.median(persons[dense].sum(axis=1) / np.maximum(sysl[dense], 1e-12))
+                ),
+            }
+            if f"cropped_land@{k}" in snap:
+                pc = snap[f"cropped_land@{k}"]
+                fc = snap[f"fallow_land@{k}"]
+                c_sw = (pc + fc)[:, sw].sum(axis=1)
+                p_sw = pc[:, sw].sum(axis=1)
+                ratio = p_sw / np.where(c_sw > 0, c_sw, np.inf)
+                row["dense_P_over_c_median"] = float(np.median(ratio[dense]))
+                row["all_P_over_c_median"] = float(np.median(ratio[swid]))
+                cropped_km2 = pc.sum(axis=1) * omega * km2
+                row["dense_persons_per_km2_cropped"] = float(
+                    np.median(persons[dense].sum(axis=1) / np.maximum(cropped_km2[dense], 1e-12))
+                )
+                u = np.clip(1.0 - pc.sum(axis=1), 0.0, 1.0)
+                x = snap[f"vegetation@{k}"]
+                row["dense_x_over_u_median"] = float(
+                    np.median(x[dense] / np.where(u[dense] > 0, u[dense], np.inf))
+                )
+                row["dense_theta_median"] = float(np.median(snap[f"burn_fertility@{k}"][dense]))
+                row["all_theta_median"] = float(np.median(snap[f"burn_fertility@{k}"][swid]))
+            if f"cultivation_intensity@{k}" in snap:
+                row["dense_A0_median"] = float(np.median(snap[f"cultivation_intensity@{k}"][dense]))
+            res["swidden"] = row
+        # B4: which limit binds at the farming nodes
+        c_tot = crop / np.where(omega > 0, omega, np.inf)
+        i1 = int(np.argmin(np.abs(tt - t)))
+        i0 = int(np.argmin(np.abs(tt - (t - 100.0))))
+        p0, p1 = tpop[i0], tpop[i1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rate = np.abs(np.log(p1 / p0)) / (tt[i1] - tt[i0])
+        moving = np.nan_to_num(rate, nan=np.inf) >= STEADY
+        cls = np.where(c_tot >= LAND_FULL, "land", np.where(moving, "moving", "labour"))
+        dom = np.array(cnames)[np.argmax(sh[:, crops], axis=1)]
+
+        def shares(mask: np.ndarray) -> dict[str, Any]:
+            return _limit_shares(mask & farming, pop, cls)  # noqa: B023 (used at once)
+
+        lim: dict[str, Any] = {"all": shares(np.ones(len(pop), bool))}
+        for r, n in regions.items():
+            m = np.zeros(len(pop), bool)
+            m[n] = True
+            lim[f"region:{r}"] = shares(m)
+        for c in cnames:
+            lim[f"crop:{c}"] = shares(dom == c)
+        res["limits"] = lim
+        out[f"{t:g}"] = res
+    return out
+
+
+def cmd_metrics(args: argparse.Namespace) -> None:
+    import p7_win
+    from eranshahr.data import DataPaths
+    from p7_win_extra import geometry, run_tables
+
+    root = DataPaths.default().cache_dir("runs")
+    regions, lat, lon = geometry()
+    omega = None if args.omega_from is None else root / args.omega_from
+    res: dict[str, Any] = {}
+    for r in args.runs:
+        run = root / Path(r).name
+        times = tuple(args.times)
+        own = f"intensity_land@{times[-1]:.1f}" in np.load(run / "run" / "snapshots.npz")
+        try:
+            tables = run_tables(run, regions, lat, lon)
+        except KeyError:  # a window that does not reach 0 (the sanity runs)
+            tables = None
+        res[run.name] = {
+            "win": p7_win.run_metrics(run),
+            "tables": tables,
+            "burn": burn_metrics(run, None if own else omega, times),
+        }
+    Path(args.out).write_text(json.dumps(res, indent=1, default=float) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -138,9 +285,16 @@ def main() -> None:
     w.add_argument("--seed", type=int, default=0)
     w.add_argument("--t0", type=float, default=-7200.0)
     w.add_argument("--t1", type=float, default=0.0)
+    m = sub.add_parser("metrics")
+    m.add_argument("out")
+    m.add_argument("runs", nargs="+")
+    m.add_argument("--omega-from", default=None, help="a run with the Ω snapshots (for base)")
+    m.add_argument("--times", type=float, nargs="+", default=list(TIMES))
     args = ap.parse_args()
     if args.cmd == "window":
         cmd_window(args)
+    else:
+        cmd_metrics(args)
 
 
 if __name__ == "__main__":

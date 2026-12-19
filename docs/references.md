@@ -1125,6 +1125,45 @@ Lee & Anderson 2002 の本文で読んだ。Wrigley & Schofield 1981 は本を�
   the Americas. *Science Advances*, 6(23), eaba3245. https://doi.org/10.1126/sciadv.aba3245 — 本文：4,700 cal BP より前は
   食べ物にトウモロコシが見えない；4,000 cal BP より後に主食；多列の穂軸 約 4,300 cal BP。初期の kg/ha は無い。
 
+### P7 の休閑と焼畑（`docs/p7-burn.md` §3、2026-12-19 に Crossref で照合して足したもの）
+
+読んだ所は `docs/p7-burn.md` §3。DOI の無いものはそう書く。
+
+- Bourke, R. M., & Harwood, T. (eds.) (2009). *Food and Agriculture in Papua New Guinea*. ANU E Press.
+  https://doi.org/10.22459/FAPNG.08.2009 — 本文 §3.8「Fallowing」pp. 234–237（Bourke & Allen の章）。
+- Cuanalo de la Cerda, H. E., & Uicab-Covoh, R. A. (2005). Investigación participativa en la milpa sin quema. *Terra
+  Latinoamericana*, 23(4), 587–597. （DOI は照合していない、Redalyc）— 本文 pp. 587–588。
+- Cuanalo de la Cerda, H. E., & Uicab-Covoh, R. A. (2006). Resultados de la investigación participativa en la Milpa Sin Quema.
+  *Terra Latinoamericana*, 24(3), 401–408. （DOI は照合していない、Redalyc）— 本文 p. 401。
+- Poorter, L., Bongers, F., Aide, T. M., et al. (2016). Biomass resilience of Neotropical secondary forests. *Nature*, 530,
+  211–214. https://doi.org/10.1038/nature16512 — 要旨と Fig. 3・Extended Data Fig. 1 の凡例だけ（二次）。
+- Chazdon, R. L., Broadbent, E. N., Rozendaal, D. M. A., et al. (2016). Carbon sequestration potential of second-growth forest
+  regeneration in the Latin American tropics. *Science Advances*, 2(5), e1501639. https://doi.org/10.1126/sciadv.1501639
+  — 本文 Methods 式 1–5（PMC）。
+- Requena Suarez, D., Rozendaal, D. M. A., De Sy, V., et al. (2019). Estimating aboveground net biomass change for tropical
+  and subtropical forests: refinement of IPCC default rates using forest plot data. *Global Change Biology*, 25(11), 3609–3624. https://doi.org/10.1111/gcb.14767 — Table 1、Methods。
+- Borah, J. R., Evans, K. L., & Edwards, D. P. (2018). Quantifying carbon stocks in shifting cultivation landscapes under
+  divergent management scenarios relevant to REDD+. *Ecological Applications*, 28(6), 1581–1593 (Crossref の年 2018).
+  https://doi.org/10.1002/eap.1764 — 本文 Results・Methods（畑 / 古い森の比はこちらの係数の読み）。
+- Mukul, S. A., Herbohn, J., & Firn, J. (2016). Tropical secondary forests regenerating after shifting cultivation in the
+  Philippines uplands are important carbon sinks. *Scientific Reports*, 6, 22483. https://doi.org/10.1038/srep22483
+  — 本文 Results「Recovery of biomass carbon」。
+- Thong, P., Sahoo, U. K., Thangjam, U., & Pebam, R. (2020). Pattern of forest recovery and carbon stock following shifting
+  cultivation in Manipur, North-East India. *PLoS ONE*, 15(10), e0239906. https://doi.org/10.1371/journal.pone.0239906 — 要旨と
+  Results（Table 8 のあたり。5 年と 20 年の数が内側で食い違う）。
+- Ladha, J. K., Peoples, M. B., Reddy, P. M., et al. (2022). Biological nitrogen fixation and prospects for ecological
+  intensification in cereal-based cropping systems. *Field Crops Research*, 283, 108541.
+  https://doi.org/10.1016/j.fcr.2022.108541 — 本文（PMC）Table 8 の前、Table 8・10・11。
+- Roger, P. A., & Ladha, J. K. (1992). Biological N2 fixation in wetland rice fields: estimation and contribution to
+  nitrogen balance. *Plant and Soil*, 141, 41–55. https://doi.org/10.1007/BF00011309 — 要旨だけ（二次）。
+- Norgrove, L., & Hauser, S. (2015; Crossref は 2014 年 12 月のオンライン). Estimating the consequences of fire exclusion for food crop production, soil fertility,
+  and fallow recovery in shifting cultivation landscapes in the humid tropics. *Environmental Management*, 55(3), 536–549.
+  https://doi.org/10.1007/s00267-014-0431-7 — 序論（Hölscher et al. の引用で、二次）。
+- FAO (1985). Changes in shifting cultivation in Africa. *Unasylva*, 150. （DOI なし）— 本文。
+- 読めなかったもの（照合だけ）：Boserup 1965（再版 10.4324/9781315070360）、Ruthenberg 1980、Nye & Greenland 1960（DOI なし）、
+  Juo & Manu 1996（10.1016/0167-8809(95)00656-7）、Kleinman et al. 1995（10.1016/0167-8809(94)00531-i）、Read & Lawrence 2003
+  （10.1890/1051-0761(2003)013[0085:ROBFSC]2.0.CO;2）、Lawrence 2005（10.1890/03-0564）、Bray 1984（DOI なし）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
