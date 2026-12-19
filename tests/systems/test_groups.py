@@ -544,3 +544,81 @@ def test_w_with_neighbouring_polities() -> None:
     assert w[3] == pytest.approx(100.0)
     plain, _ = bs.neighbour_mean()
     assert plain[0] == pytest.approx((200 + 300 + 50) / 3)
+
+
+# -- the era coast: Φ never crosses a strait (review finding #2, docs/p7-integ.md) -----
+
+
+def _strait_coast() -> Any:
+    """An era coast on ``STRIP``: all land, one S0 component at levels -1..1; a walk
+    table whose pairs straddling x = 505 km are wet at -1 and 0 m (a strait), dry at
+    +1 m. The sea level is ``t - 1`` m."""
+    from eranshahr.sealevel.runtime import EraCoast
+    from eranshahr.sealevel.tables import SeaLevelTable
+    from eranshahr.sealevel.walk import WalkTable, hop_pairs, walk_components
+
+    mesh = STRIP
+    n = mesh.n_nodes
+    x = mesh.nodes[:, 0]
+    levels = np.arange(-1, 2)
+    zero = np.zeros((len(levels), n), np.float32)
+    comp = np.zeros((len(levels), n), np.int32)
+    table = SeaLevelTable(levels, zero, zero.copy(), zero.copy(), zero.copy(), comp,
+                          np.zeros(len(levels)))  # fmt: skip
+    pairs = hop_pairs(np.asarray(mesh.edges), n, 2)
+    lo = np.minimum(x[pairs[:, 0]], x[pairs[:, 1]])
+    hi = np.maximum(x[pairs[:, 0]], x[pairs[:, 1]])
+    straddle = (lo < 505_000) & (hi > 505_000)
+    e = np.sort(np.asarray(mesh.edges), axis=1)
+    is_edge = np.isin(pairs[:, 0] * n + pairs[:, 1], e[:, 0] * n + e[:, 1])
+    gap = np.zeros((len(levels), len(pairs)), np.float32)
+    gap[levels < 1] = np.where(straddle, 2_000.0, 0.0)
+    wcomp = np.stack([walk_components(n, pairs[is_edge], gap[k, is_edge] <= 0,
+                                      np.ones(n, dtype=bool), comp[k])
+                      for k in range(len(levels))])  # fmt: skip
+    walk = WalkTable(levels, pairs, is_edge, gap, wcomp)
+    return EraCoast(mesh, table, lambda t: t - 1.0, walk=walk)
+
+
+def test_phi_does_not_cross_a_strait_and_the_check_sees_a_leak() -> None:
+    from eranshahr.mesh.assembly import lumped_mass_vector
+
+    coast = _strait_coast()
+    mesh = STRIP
+    x = mesh.nodes[:, 0]
+    comp = coast.components(-1)
+    src = int(np.argmin(np.abs(x - 500_000) + np.abs(mesh.nodes[:, 1] - 100_000)))
+    assert comp[src] != comp[int(np.argmax(x))]
+    pop = np.zeros(mesh.n_nodes)
+    pop[src] = 1000.0
+    land = np.ones(mesh.n_nodes, dtype=bool)
+    area = lumped_mass_vector(mesh)
+    w = isotropic_weights(mesh, 150_000.0)
+    east = comp != comp[src]
+    # every land edge (the old definition): Φ leaks across the strait, and the check on
+    # the operator's own components cannot see it; on the coast's components it does
+    old = PhiOperator(mesh, land, area, w)
+    phi = old.solve(pop)
+    assert (area * phi)[east].sum() > 100.0
+    assert old.mass_error(phi, pop) < 1e-12
+    assert old.mass_error(phi, pop, comp) > 0.1
+    # the walked edges: nothing crosses
+    e = mesh.edges
+    op = PhiOperator(mesh, land, area, w, coast.walkable(-1, e[:, 0], e[:, 1]))
+    phi = op.solve(pop)
+    assert (area * phi)[east].sum() == 0.0
+    assert op.mass_error(phi, pop, comp) < 1e-12
+
+
+def test_groups_on_the_coast_rebuild_when_the_walked_edges_change() -> None:
+    from eranshahr.sealevel.runtime import land_components, walked_edges
+
+    coast = _strait_coast()
+    world = make_world(STRIP)
+    one = _bump(STRIP, 480_000.0, 100_000.0, 60_000.0, 1e-5)
+    groups = GroupsSystem(GroupsParams(length=L_STRIP), edges=walked_edges(coast),
+                          components=land_components(coast))  # fmt: skip
+    sim = run(world, [groups, Driver([one] * 4)], {POPULATION: one}, years=4)
+    assert groups.builds == [0.0, 2.0]  # -1 and 0 m: the strait; +1 m: dry
+    t = _table(sim, "groups_year")
+    assert np.all(t.mass_error < 1e-12)

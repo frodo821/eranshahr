@@ -81,8 +81,10 @@ __all__ = [
     "SeaLevelSystem",
     "coast_layers",
     "crossings_without_arcs",
+    "land_components",
     "people_off_land",
     "relocate",
+    "walked_edges",
 ]
 
 CROSSING_LABEL: Final = "sea.crossing"
@@ -160,7 +162,7 @@ class EraCoast:
         """Whether each node pair ``tail``-``head`` is walked at ``step``: both ends have
         table land, they lie in one land component (:meth:`components`) and, with a walk
         table, the pair is not wet. The routing (:class:`SeaCrossings`), the groups' ``Φ``
-        and adjacency and the post-hoc tools read this."""
+        and adjacency (:func:`walked_edges`) and the post-hoc tools read this."""
         t = np.asarray(tail, dtype=np.int64)
         h = np.asarray(head, dtype=np.int64)
         land = self.land_fraction(step) > 0
@@ -391,6 +393,28 @@ def _no_arcs() -> dict[str, NDArray[Any]]:
         "flags": np.zeros(0, np.uint8),
         "month": np.zeros(0, np.int8),
     }
+
+
+def walked_edges(coast: EraCoast) -> Callable[[Any], NDArray[np.bool_]]:
+    """A hook ``ctx -> (E,)`` bool over ``ctx.mesh.edges``: the edges walked at the
+    coast's step of ``ctx.t`` (:meth:`EraCoast.walkable`; e.g.
+    ``GroupsSystem(edges=...)``)."""
+
+    def hook(ctx: Any) -> NDArray[np.bool_]:
+        e = np.asarray(ctx.mesh.edges, dtype=np.int64)
+        return coast.walkable(coast.step(ctx.t), e[:, 0], e[:, 1])
+
+    return hook
+
+
+def land_components(coast: EraCoast) -> Callable[[Any], NDArray[np.int32]]:
+    """A hook ``ctx -> (N,)``: the land components at the coast's step of ``ctx.t``
+    (:meth:`EraCoast.components`; e.g. ``GroupsSystem(components=...)``)."""
+
+    def hook(ctx: Any) -> NDArray[np.int32]:
+        return coast.components(coast.step(ctx.t))
+
+    return hook
 
 
 # ---------------------------------------------------------------------- the population

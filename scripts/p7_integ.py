@@ -3,6 +3,7 @@ the real P7 tables and the before/after comparison of short P7 windows. Read-onl
 every existing product and run; outputs go to ``data/cache/runs/p7-integ/``.
 
     uv run python scripts/p7_integ.py straits          # #1 and #4 on the real tables
+    uv run python scripts/p7_integ.py phi              # #2 on the real coast
     uv run python scripts/p7_integ.py compare <a> <b>  # two runs under runs/p7-integ
 
 ``straits`` re-creates the strait arcs of the code before the fix (the walk table's
@@ -156,6 +157,54 @@ def cmd_straits(paths: DataPaths) -> None:
     (d / "straits.json").write_text(json.dumps(out, indent=1) + "\n")
 
 
+def cmd_phi(paths: DataPaths) -> None:
+    from eranshahr.mesh.assembly import lumped_mass_vector
+    from eranshahr.systems.groups import PhiOperator, isotropic_weights
+    from p7_forage import load_coast
+
+    coast, keys = load_coast(paths, arcs="time", walk=True)
+    mesh = coast.mesh
+    area_all = np.asarray(lumped_mass_vector(mesh), dtype=np.float64)
+    w = isotropic_weights(mesh, 150_000.0)
+    edges = np.asarray(mesh.edges)
+    out: dict[str, Any] = {"inputs": keys, "length_m": 150_000.0, "levels": {}}
+    for lv in (0, -60, -120):
+        lf = coast.land_fraction(lv)
+        land = lf > 0
+        area = area_all * lf
+        comp = coast.components(lv)
+        both = land[edges[:, 0]] & land[edges[:, 1]]
+        across = both & (comp[edges[:, 0]] != comp[edges[:, 1]]) & (w > 0)
+        walked = coast.walkable(lv, edges[:, 0], edges[:, 1])
+        wet_same = both & ~walked & (comp[edges[:, 0]] == comp[edges[:, 1]]) & (w > 0)
+        sizes = np.bincount(comp[land])
+        alone = np.flatnonzero(land & (sizes[np.where(comp >= 0, comp, 0)] == 1))
+        node = 7 if land[7] and sizes[comp[7]] == 1 else int(alone[0])
+        pop = np.zeros(mesh.n_nodes)
+        pop[node] = 1000.0
+        old = PhiOperator(mesh, land, area, w)
+        phi_old = old.solve(pop)
+        new = PhiOperator(mesh, land, area, w, walked)
+        phi_new = new.solve(pop)
+        other = comp != comp[node]
+        out["levels"][str(lv)] = {
+            "land_edges": int(both.sum()),
+            "positive_edges_between_components": int(across.sum()),
+            "positive_wet_edges_within_a_component": int(wet_same.sum()),
+            "node": node,
+            "node_component_size": int(sizes[comp[node]]),
+            "persons_elsewhere_old": float((area * phi_old)[other].sum()),
+            "persons_elsewhere_new": float((area * phi_new)[other].sum()),
+            "mass_error_old_own": old.mass_error(phi_old, pop),
+            "mass_error_old_coast": old.mass_error(phi_old, pop, comp),
+            "mass_error_new_coast": new.mass_error(phi_new, pop, comp),
+        }
+        print(lv, out["levels"][str(lv)], flush=True)
+    d = paths.cache_dir(OUT)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "phi.json").write_text(json.dumps(out, indent=1) + "\n")
+
+
 def _snaps(d: Path) -> dict[str, np.ndarray]:
     z = np.load(d / "run" / "snapshots.npz")
     return {k: np.asarray(z[k]) for k in z.files}
@@ -218,6 +267,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("straits")
+    sub.add_parser("phi")
     c = sub.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")
@@ -225,6 +275,8 @@ def main() -> None:
     paths = DataPaths.default()
     if args.cmd == "straits":
         cmd_straits(paths)
+    elif args.cmd == "phi":
+        cmd_phi(paths)
     else:
         cmd_compare(paths, args.a, args.b)
 
