@@ -60,11 +60,14 @@ def _gc(lon0: float, lat0: float, lon1: float, lat1: float) -> tuple[np.ndarray,
 
 def zonal_section(mask: Any, lat: float, east: float) -> tuple[np.ndarray, ...]:
     """Water points of the parallel ``lat`` from Taiwan's east coast to ``east``; distance
-    (m) from the coast (the first water point after Taiwan's last land point)."""
+    (m) from the coast (the first water point after Taiwan's land run)."""
     lon, la, dist = _gc(120.0, lat, east, lat)
     water = mask(lon, la)
-    taiwan = (~water) & (lon < 122.3)
-    start = int(np.flatnonzero(taiwan).max()) + 1
+    # Taiwan is the first land run from 120°E (water in the strait); islands east of it
+    # (Lanyu at 22°N, Green Island) are not the coast
+    first_land = int(np.argmax(~water))
+    after = np.flatnonzero(water & (np.arange(len(lon)) > first_land))
+    start = int(after[0])
     keep = water & (np.arange(len(lon)) >= start)
     return lon[keep], la[keep], dist[keep] - dist[start]
 
