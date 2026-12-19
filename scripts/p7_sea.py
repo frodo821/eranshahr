@@ -460,7 +460,12 @@ STAGE1_SHARE = 0.1
 STAGE1_BATCH = 1000
 STAGE1_CHUNK = 100
 STAGE1_ORDER_DEG = 5.0
-STAGE1_REPORTS = "runs/p7-drift-stage1"
+STAGE1_REPORTS = "runs/p7-drift-stage1-r2"
+"""The rerun after the crash of 2026-12-20 (§17.7); the first run's dir
+``runs/p7-drift-stage1`` is kept as it is."""
+STAGE1_FACE_TILES = 80
+"""Face-flow tiles held at once (implementation setting, §17.7: memory; a 100-task chunk
+touches about 40 tiles in 7 days)."""
 
 
 def stage1_settings() -> list[tuple[Any, tuple[str, ...]]]:
@@ -484,9 +489,12 @@ def stage1_pairs(n: int) -> np.ndarray:
     return np.sort(rng.choice(n, size=round(STAGE1_SHARE * n), replace=False))
 
 
-def cmd_stage1(paths: DataPaths, months: list[int], tag: str, verbose: bool) -> None:
-    """Stage 1 (§17): level 0, the nine settings, 10 % of the pairs, the months given;
-    one table per setting (``part-<tag>-<i>.npz``) in :data:`STAGE1_REPORTS`."""
+def cmd_stage1(paths: DataPaths, months: list[int], verbose: bool) -> None:
+    """Stage 1 (§17): level 0, the nine settings, 10 % of the pairs, the months given,
+    one month at a time; per month and setting a table ``part-mMM-<i>.npz`` and the
+    month's record ``part-mMM.json`` (written last) in :data:`STAGE1_REPORTS`. A month
+    whose record exists is skipped (resume after an interruption: months are
+    independent, so the tables equal those of one uninterrupted run)."""
     from eranshahr.core.rng import RngStreams
     from eranshahr.ocean.curlnoise import BandedCurlNoise, TiledCoastRamp
     from eranshahr.sealevel.drift_arcs import build_drift_tables
@@ -502,7 +510,7 @@ def cmd_stage1(paths: DataPaths, months: list[int], tag: str, verbose: bool) -> 
     src, dst = inp["src"][keep], inp["dst"][keep]
     water = load_mask(paths, level)
     ramp = TiledCoastRamp(water.water, water.d, ell_m, R_Q)
-    current, info = era_face_tiles(paths, level)
+    current, info = era_face_tiles(paths, level, max_tiles=STAGE1_FACE_TILES)
     wind, wind_file = era5_wind(paths)
     streams = RngStreams(0)
 
@@ -515,24 +523,37 @@ def cmd_stage1(paths: DataPaths, months: list[int], tag: str, verbose: bool) -> 
 
     settings = stage1_settings()
     print(f"inputs {time.perf_counter() - t0:.1f} s: {len(src)} pairs", flush=True)
-    res = build_drift_tables(
-        level, src, dst, inp["lonlat"], inp["land"], water, current, settings,
-        n_particles=N_PARTICLES, months=tuple(months), wind=wind, noise=noise,
-        batch_tasks=STAGE1_BATCH, chunk_tasks=STAGE1_CHUNK, order_deg=STAGE1_ORDER_DEG,
-        progress=(lambda s: print(s, flush=True)) if verbose else None,
-    )  # fmt: skip
-    rep: dict[str, Any] = {
-        "level": level, "months": months, "pairs": len(src), "wind": wind_file,
-        "noise": {"sigma_u": sig, "L_m": ell_m, "T_days": t_days},
-        "era_level": info["era_level"], "tiles_built": len(info["tile_s"]),
-        "tile_s": float(np.sum(info["tile_s"])), "ramp_tiles_built": ramp.builds,
-        "chunk_tasks": STAGE1_CHUNK,
-        "rss_gb": _rss(), "total_s": time.perf_counter() - t0, "settings": [],
-    }  # fmt: skip
-    for i, ((_prm, key), (table, stats)) in enumerate(zip(settings, res, strict=True)):
-        table.save(out_dir / f"part-{tag}-{i}.npz")
-        rep["settings"].append({"key": list(key), **stats})
-    _report_to(paths, STAGE1_REPORTS, f"part-{tag}.json", rep)
+    for m in months:
+        tag = f"m{m:02d}"
+        rec = out_dir / f"part-{tag}.json"
+        if rec.is_file():
+            try:
+                json.loads(rec.read_text())
+                print(f"month {m}: done before, skipped", flush=True)
+                continue
+            except ValueError:
+                pass  # cut off while written: redo the month
+        tm = time.perf_counter()
+        n_tiles = len(info["tile_s"])
+        res = build_drift_tables(
+            level, src, dst, inp["lonlat"], inp["land"], water, current, settings,
+            n_particles=N_PARTICLES, months=(m,), wind=wind, noise=noise,
+            batch_tasks=STAGE1_BATCH, chunk_tasks=STAGE1_CHUNK, order_deg=STAGE1_ORDER_DEG,
+            progress=(lambda s: print(s, flush=True)) if verbose else None,
+        )  # fmt: skip
+        rep: dict[str, Any] = {
+            "level": level, "months": [m], "pairs": len(src), "wind": wind_file,
+            "noise": {"sigma_u": sig, "L_m": ell_m, "T_days": t_days},
+            "era_level": info["era_level"], "tiles_built": len(info["tile_s"]) - n_tiles,
+            "tile_s": float(np.sum(info["tile_s"][n_tiles:])),
+            "ramp_tiles_built_so_far": ramp.builds, "chunk_tasks": STAGE1_CHUNK,
+            "face_tiles_held": STAGE1_FACE_TILES, "rss_gb": _rss(),
+            "month_s": time.perf_counter() - tm, "settings": [],
+        }  # fmt: skip
+        for i, ((_prm, key), (table, stats)) in enumerate(zip(settings, res, strict=True)):
+            table.save(out_dir / f"part-{tag}-{i}.npz")
+            rep["settings"].append({"key": list(key), **stats})
+        _report_to(paths, STAGE1_REPORTS, f"part-{tag}.json", rep)
 
 
 def cmd_stage1_merge(paths: DataPaths, tags: list[str]) -> None:
@@ -930,11 +951,10 @@ def main() -> None:
     t.add_argument("--limit", type=int, default=None, help="a random sample of pairs (timing)")
     t.add_argument("--verbose", action="store_true")
     s1 = sub.add_parser("stage1", help="stage 1 of the drift tables (§17)")
-    s1.add_argument("--months", type=int, nargs="+", required=True)
-    s1.add_argument("--tag", required=True)
+    s1.add_argument("--months", type=int, nargs="+", default=list(range(1, 13)))
     s1.add_argument("--verbose", action="store_true")
     s1m = sub.add_parser("stage1-merge")
-    s1m.add_argument("--tags", nargs="+", required=True)
+    s1m.add_argument("--tags", nargs="+", default=[f"m{m:02d}" for m in range(1, 13)])
     d = sub.add_parser("drifter")
     d.add_argument("--K", type=float, nargs="+", default=[0.0, 2000.0, 5000.0, 15000.0])
     d.add_argument(
@@ -956,7 +976,7 @@ def main() -> None:
     elif args.cmd == "table":
         cmd_table(paths, args)
     elif args.cmd == "stage1":
-        cmd_stage1(paths, args.months, args.tag, args.verbose)
+        cmd_stage1(paths, args.months, args.verbose)
     elif args.cmd == "stage1-merge":
         cmd_stage1_merge(paths, args.tags)
     elif args.cmd == "drifter":
