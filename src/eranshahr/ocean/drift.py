@@ -57,11 +57,13 @@ from typing import Final
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from eranshahr.ocean.voyage import CellState, FaceFlow
 from eranshahr.space.sphere import R_Q
 
 __all__ = [
     "DriftParams",
     "DriftResult",
+    "FaceFlowField",
     "GridField",
     "MaskGrid",
     "OUStep",
@@ -350,6 +352,27 @@ class MaskGrid:
         inside = (r >= 0) & (r < ny) & (c >= 0) & (c < nx)
         out: NDArray[np.bool_] = inside & self.water[np.where(inside, r, 0), np.where(inside, c, 0)]
         return out
+
+
+@dataclass(frozen=True, eq=False)
+class FaceFlowField:
+    """The current as the voyages see it: the Raviart-Thomas flow of a fine face flow
+    (:class:`~eranshahr.ocean.voyage.FaceFlow`, e.g. a window of the corrected global
+    field from :func:`~eranshahr.ocean.globalfield.window_flow`), read with
+    :meth:`FaceFlow.velocity` itself. It keeps the face fluxes, so the flow normal to a
+    coast face of the corrected field is exactly zero (``docs/p7-seafaring.md`` §14).
+    Zero outside the window, on its land cells and on water without a value (where
+    :class:`GridField` is zero too). Longitudes are taken as given (the window must not
+    cross the antimeridian)."""
+
+    flow: FaceFlow
+
+    def __call__(
+        self, lon: FloatArray, lat: FloatArray, t_s: float
+    ) -> tuple[FloatArray, FloatArray]:
+        u, v, state = self.flow.velocity(lon, lat)
+        wet = state == CellState.WATER
+        return np.where(wet, u, 0.0), np.where(wet, v, 0.0)
 
 
 # ---------------------------------------------------------------------- the integrator

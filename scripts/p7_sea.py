@@ -159,6 +159,73 @@ def era_currents(paths: DataPaths, level: float) -> Any:
     return current, lv, dict(sorted(index.keys.items()))
 
 
+FACE_BOX = (118.0, 19.0, 136.0, 36.0)
+"""The window of the face flow for the drifter comparison (W, S, E, N; whole 15' cells):
+the Kuroshio box (§10.3) and the release and approach areas with a margin."""
+
+
+def era_face_flows(
+    paths: DataPaths, level: float, box: tuple[float, float, float, float] = FACE_BOX
+) -> tuple[Any, dict[str, Any]]:
+    """``month -> FaceFlowField``: the fine (15") Raviart-Thomas face flow of the cached
+    corrected global field (the era level nearest ``level``, ell 200 km) in the window
+    ``box``, as the voyages read it (:func:`~eranshahr.ocean.globalfield.window_flow`,
+    the inputs assembled as ``scripts/ocean7_straits.py`` does). Months are built when
+    first asked for and kept (about 0.3 GB each); ``info`` records the timings."""
+    import ocean6_global as o6
+    import ocean7_global as o7
+    from eranshahr.data.cache import read_arrays
+    from eranshahr.data.sources.glorys import GLORYS_SUBSETS, read_currents
+    from eranshahr.ocean.drift import FaceFlowField
+    from eranshahr.ocean.globalfield import global_cache_dir, window_flow
+    from eranshahr.ocean.tiles import CoarseSystem, ReferenceSampler, TiledReference
+    from eranshahr.sealevel.currents import era_level, index_products
+
+    t0 = time.perf_counter()
+    factor = 60
+    lv = float(era_level(level))
+    index = index_products(global_cache_dir(paths))
+    ref, _ = read_currents(paths.raw_dir("glorys12", GLORYS_SUBSETS["global"].filename))
+    sampler = ReferenceSampler.of(ref, 1, wrap_lon=True)
+    system_a, terms, _st = o7.assemble_streaming(o7.WORK, factor, lv)
+    tref = TiledReference(system_a, terms)
+    sysg = read_arrays(index.system[lv])
+    system = CoarseSystem(
+        n=int(sysg["comp_cell"].size), comp_cell=sysg["comp_cell"], area=sysg["area"],
+        op_i=sysg["op_i"], op_j=sysg["op_j"], op_axis=sysg["op_axis"].astype(np.int64),
+        op_width=sysg["op_width"], op_dist=sysg["op_dist"],
+    )  # fmt: skip
+    if not np.array_equal(system.comp_cell, system_a.comp_cell):
+        raise ValueError("the cached system and the assembled one differ")
+    resolved = np.asarray(sysg["resolved"], dtype=bool)
+    sea_m = o6._Masks(o7.WORK, lv)
+    mod_m = o6._Masks(o7.WORK, 0.0)
+    w, s, e, n = box
+    deg = 0.25
+    block = (int((s + 90) / deg), int((n + 90) / deg), int((w + 180) / deg), int((e + 180) / deg))
+    info: dict[str, Any] = {"era_level": lv, "box": list(box), "block": list(block),
+                            "setup_s": time.perf_counter() - t0, "month_s": {}}  # fmt: skip
+    del system_a, terms
+    cache: dict[int, Any] = {}
+
+    def field(month: int) -> Any:
+        if month not in cache:
+            t = time.perf_counter()
+            k = ref.index(month)
+            us, vs = ref.u[k].ravel(), ref.v[k].ravel()
+            cval = tref.fill(us, vs)
+            phi = read_arrays(index.solution[(lv, int(month), ELL)])["phi"]
+            wf = window_flow(
+                sea_m, mod_m, o7.SHAPE, o7.GEO, factor, block, system, resolved, cval,
+                sampler, us, vs, phi=np.nan_to_num(np.asarray(phi)), ell=ELL,
+            )  # fmt: skip
+            cache[month] = FaceFlowField(wf.flow)
+            info["month_s"][month] = time.perf_counter() - t
+        return cache[month]
+
+    return field, info
+
+
 def era5_wind(paths: DataPaths) -> tuple[Any, str]:
     """``month -> GridField`` of the ERA5 10 m wind climatology (``scripts/era5_winds.py``)
     and its file name; exits when it has not been built (no CDS key yet)."""
@@ -366,11 +433,15 @@ def cmd_drifter(
     crossing: str = "edge",
     reports: str = REPORTS,
     name: str = "drifter.json",
+    field_kind: str = "cells",
 ) -> None:
     """The comparison with Kaifu et al. 2020 (docs/p7-seafaring.md §10.3; random flight
     and the crossing definitions §12). ``tls_days`` None: the random walk with each ``K``
     (the first comparison, unchanged); else the random flight with every (``K``, ``T_L``).
-    ``crossing``: one of :data:`eranshahr.ocean.drifter_check.CROSSING_DEFINITIONS`."""
+    ``crossing``: one of :data:`eranshahr.ocean.drifter_check.CROSSING_DEFINITIONS`.
+    ``field_kind``: ``"cells"`` (the 15' cell values, bilinear: the first comparisons) or
+    ``"faces"`` (the particles read the fine face flow, §14; the 15' cell field still
+    gives the ``edge``/``core`` rows and the speed diagnostic)."""
     from eranshahr.core.rng import RngStreams
     from eranshahr.ocean.drift import OUStep, destination
     from eranshahr.ocean.drifter_check import (
@@ -387,6 +458,9 @@ def cmd_drifter(
     t0 = time.perf_counter()
     mask = load_mask(paths, 0)
     current, era, fields = era_currents(paths, 0.0)
+    if field_kind not in ("cells", "faces"):
+        raise SystemExit("--field must be cells or faces")
+    faces, face_info = era_face_flows(paths, 0.0) if field_kind == "faces" else (None, None)
     # release cells: 0 m water within 10 km of Taiwan's land, east of its centre
     tw_lon, tw_lat = _box_cells(mask, TAIWAN_BOX)
     keep = (tw_lat > 21.85) & (tw_lat < 25.35)
@@ -423,6 +497,17 @@ def cmd_drifter(
         for m in range(1, 13):
             cur = current(m)
             rows = kuroshio_rows(cur.u, cur.v, KUROSHIO_BOX, KUROSHIO_SPEED)
+            flow = cur if faces is None else faces(m)
+            if face_info is not None and m not in face_info.setdefault("release", {}):
+                # diagnostic: release cells off the face flow's water, and in > 0.5 m/s
+                _u, _v, st = flow.flow.velocity(rel_lon, rel_lat)
+                fu, fv = flow(rel_lon, rel_lat, 0.0)
+                cu, cv = cur(rel_lon, rel_lat, 0.0)
+                face_info["release"][m] = {
+                    "not_water": float(np.mean(st != 1)),
+                    "fast_faces": float(np.mean(np.hypot(fu, fv) > KUROSHIO_SPEED)),
+                    "fast_cells": float(np.mean(np.hypot(cu, cv) > KUROSHIO_SPEED)),
+                }
             if m not in core_speed:
                 # diagnostic: the month's fastest cell off east Taiwan (22-25°N, 121-123°E)
                 sp = np.hypot(np.nan_to_num(cur.u), np.nan_to_num(cur.v))
@@ -457,7 +542,7 @@ def cmd_drifter(
             t_land = np.full(DRIFTER_PER_MONTH, np.inf)
             for st in range(steps + 1):
                 # observe the current positions (all particles, landed ones stay put)
-                uu, vv = cur(lon, lat, 0.0)
+                uu, vv = flow(lon, lat, 0.0)
                 carried |= np.hypot(uu, vv) > KUROSHIO_SPEED
                 if crossing == "edge":
                     off = offshore_of_edge(lon, lat, rows)
@@ -539,6 +624,9 @@ def cmd_drifter(
         out["field_max_speed_east_taiwan"] = core_speed
     elif crossing != "edge":
         out["crossing"] = crossing
+    if face_info is not None:
+        out["field"] = "faces (fine Raviart-Thomas face flow, docs/p7-seafaring.md §14)"
+        out["face_flow"] = face_info
     _report_to(paths, reports, name, out)
 
 
@@ -568,6 +656,7 @@ def main() -> None:
     d.add_argument("--crossing", default="edge", help="edge (first comparison), line or core")
     d.add_argument("--reports", default=REPORTS, help="report directory under data/cache")
     d.add_argument("--name", default="drifter.json")
+    d.add_argument("--field", default="cells", help="cells (15' values) or faces (§14)")
     args = ap.parse_args()
     paths = DataPaths.default()
     if args.cmd == "masks":
@@ -575,7 +664,7 @@ def main() -> None:
     elif args.cmd == "table":
         cmd_table(paths, args)
     elif args.cmd == "drifter":
-        cmd_drifter(paths, args.K, args.TL, args.crossing, args.reports, args.name)
+        cmd_drifter(paths, args.K, args.TL, args.crossing, args.reports, args.name, args.field)
 
 
 if __name__ == "__main__":
