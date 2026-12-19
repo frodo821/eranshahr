@@ -17,6 +17,18 @@
 - ``K``: a horizontal diffusivity (m²/s) for what the monthly means lack (eddies, daily
   winds); ``dB`` independent standard Wiener increments east and north.
 
+**Random flight** (``lagrangian_time_s`` = ``T_L`` > 0; ``docs/p7-seafaring.md`` §12): the
+noise term is replaced by a velocity with memory, ``dx = [Q + alpha W + χ v_p ĥ + u'] dt``,
+each component of ``u'`` an Ornstein-Uhlenbeck process ``du' = -u'/T_L dt + sqrt(2 σ² /
+T_L) dB`` with ``σ² = K / T_L`` (homogeneous: no well-mixed drift correction, as known
+from Thomson 1987, not read), started from its stationary law ``N(0, σ²)``. The single-particle dispersion is then
+Taylor's (1921) ``2 σ² T_L [t - T_L (1 - exp(-t/T_L))]`` per axis: ballistic ``σ² t²`` for
+``t << T_L`` and diffusive ``2 K t`` for ``t >> T_L`` (tested). ``u'`` and its integral over
+a step are drawn exactly for any step (Gillespie 1996, Eq. 3.5: :class:`OUStep`), so the
+limits hold at any ``dt``. ``u'`` keeps its east/north components across a step (the
+rotation of the local frame over a few km is neglected). ``T_L`` = 0 is the random walk
+above, unchanged.
+
 **Integration** (Euler-Maruyama, step ``dt_s``): the displacement ``d = u dt + sqrt(2 K
 dt) ξ`` (metres east/north, ``u`` evaluated at the start of the step) is applied as a
 great-circle step of length ``|d|`` along the bearing of ``d`` (sphere of radius
@@ -30,7 +42,8 @@ Who landed where is the caller's business (:mod:`eranshahr.sealevel.voyages` map
 point to the nearest land node).
 
 **Randomness**: each task (a group of ``n`` particles with one start, target and field)
-takes its own generator and draws all its noise at once, ``(n_steps, n, 2)``: a task's
+takes its own generator and draws all its noise at once, ``(n_steps, n, 2)`` (random
+flight: first the initial velocities ``(n, 2)``, then ``(n_steps, n, 4)``): a task's
 result depends only on its generator, not on how tasks are batched (tested).
 """
 
@@ -51,6 +64,7 @@ __all__ = [
     "DriftResult",
     "GridField",
     "MaskGrid",
+    "OUStep",
     "VectorField",
     "WaterMask",
     "bearing",
@@ -89,6 +103,9 @@ class DriftParams:
     """``alpha`` (the leeway share of the 10 m wind)."""
     diffusivity: float = 0.0
     """``K`` (m²/s)."""
+    lagrangian_time_s: float = 0.0
+    """``T_L`` (s): 0 the random walk with ``K``; > 0 the random flight with ``σ² = K /
+    T_L`` (module docstring)."""
     paddle_speed: float = 0.0
     """``v_p`` (m/s through the water)."""
     paddle_share: float = 0.8
@@ -100,8 +117,15 @@ class DriftParams:
     def __post_init__(self) -> None:
         if not (self.dt_s > 0 and self.t_store_s > 0):
             raise ValueError("dt_s and t_store_s must be positive")
-        if self.diffusivity < 0 or self.paddle_speed < 0 or self.windage < 0:
-            raise ValueError("diffusivity, paddle_speed and windage must be non-negative")
+        if (
+            self.diffusivity < 0
+            or self.paddle_speed < 0
+            or self.windage < 0
+            or self.lagrangian_time_s < 0
+        ):
+            raise ValueError(
+                "diffusivity, paddle_speed, windage and lagrangian_time_s must be non-negative"
+            )
         if not 0.0 <= self.paddle_share <= 1.0:
             raise ValueError("paddle_share must be in [0, 1]")
 
@@ -183,6 +207,60 @@ def paddle_share_of_step(t0: float, dt: float, share: float, period: float) -> f
         return k * on + min(r, on)
 
     return (cum(t0 + dt) - cum(t0)) / dt
+
+
+# ---------------------------------------------------------------------- random flight
+
+
+@dataclass(frozen=True)
+class OUStep:
+    """The exact update over ``dt`` of an Ornstein-Uhlenbeck velocity ``u`` (relaxation
+    time ``T``, stationary variance ``σ²``) and its integral ``y`` (the displacement),
+    Gillespie (1996) Eq. 3.5 with ``c = 2 σ² / T``::
+
+        u1 = μ u0 + s_u n1
+        y  = T (1 - μ) u0 + (κ / s_u) n1 + sqrt(s_y² - κ² / s_u²) n2
+
+    ``μ = exp(-dt/T)``, ``s_u² = σ² (1 - μ²)``, ``s_y² = σ² T² (2 dt/T - 3 + 4 μ - μ²)``,
+    ``κ = σ² T (1 - μ)²`` (the covariance of ``u1`` and ``y``); ``n1``, ``n2`` independent
+    unit normals."""
+
+    mu: float
+    drift: float
+    """``T (1 - μ)``."""
+    s_u: float
+    k_n1: float
+    """``κ / s_u``."""
+    k_n2: float
+    """``sqrt(s_y² - κ² / s_u²)``."""
+
+    @classmethod
+    def make(cls, dt: float, t_l: float, sigma2: float) -> OUStep:
+        if not (dt > 0 and t_l > 0 and sigma2 >= 0):
+            raise ValueError("dt and T_L must be positive and σ² non-negative")
+        s = dt / t_l
+        em1 = math.expm1(-s)  # μ - 1
+        mu = 1.0 + em1
+        one_minus_mu = -em1
+        var_u = sigma2 * one_minus_mu * (1.0 + mu)
+        # 2 s - 3 + 4 μ - μ² = 2 s + 4 (μ - 1) - (μ² - 1), without cancellation
+        f = 2.0 * s + 4.0 * em1 - math.expm1(-2.0 * s)
+        var_y = sigma2 * t_l * t_l * f
+        cov = sigma2 * t_l * one_minus_mu * one_minus_mu
+        s_u = math.sqrt(var_u)
+        k1 = cov / s_u if s_u > 0 else 0.0
+        k2 = math.sqrt(max(var_y - k1 * k1, 0.0))
+        return cls(mu, t_l * one_minus_mu, s_u, k1, k2)
+
+    def advance(
+        self, u0: FloatArray, n1: ArrayLike, n2: ArrayLike
+    ) -> tuple[FloatArray, FloatArray]:
+        """``(u1, y)`` from ``u0`` and the unit normals ``n1``, ``n2``."""
+        n1 = np.asarray(n1, dtype=np.float64)
+        n2 = np.asarray(n2, dtype=np.float64)
+        u1 = self.mu * u0 + self.s_u * n1
+        y = self.drift * u0 + self.k_n1 * n1 + self.k_n2 * n2
+        return u1, y
 
 
 # ---------------------------------------------------------------------- gridded fields
@@ -311,7 +389,10 @@ def drift(
     if p.windage > 0 and wind is None:
         raise ValueError("windage needs a wind field")
     steps = p.n_steps
+    flight = p.lagrangian_time_s > 0
     noise: NDArray[np.float32] | None = None
+    u_turb: FloatArray | None = None
+    ou_full: OUStep | None = None
     if p.diffusivity > 0:
         if rngs is None:
             raise ValueError("diffusion needs the tasks' generators")
@@ -320,13 +401,22 @@ def drift(
             raise ValueError("group must give one task per particle")
         order = np.argsort(grp, kind="stable")
         counts = np.bincount(grp, minlength=len(rngs))
-        noise = np.empty((steps, n, 2), dtype=np.float32)
+        noise = np.empty((steps, n, 4 if flight else 2), dtype=np.float32)
+        init = np.empty((n, 2), dtype=np.float32) if flight else None
         start = 0
         for g, cnt in enumerate(counts.tolist()):
             if cnt:
                 idx = order[start : start + cnt]
-                noise[:, idx, :] = rngs[g].standard_normal((steps, cnt, 2), dtype=np.float32)
+                if init is not None:
+                    init[idx, :] = rngs[g].standard_normal((cnt, 2), dtype=np.float32)
+                noise[:, idx, :] = rngs[g].standard_normal(
+                    (steps, cnt, noise.shape[2]), dtype=np.float32
+                )
                 start += cnt
+        if init is not None:
+            sigma2 = p.diffusivity / p.lagrangian_time_s
+            u_turb = math.sqrt(sigma2) * init.astype(np.float64)
+            ou_full = OUStep.make(p.dt_s, p.lagrangian_time_s, sigma2)
     landed = np.zeros(n, dtype=bool)
     t_land = np.full(n, np.inf)
     active = np.flatnonzero(water(lon, lat))
@@ -354,7 +444,20 @@ def drift(
                 v = v + chi * p.paddle_speed * hn
         de = u * dt
         dn = v * dt
-        if noise is not None:
+        if noise is not None and u_turb is not None:
+            ou = (
+                ou_full
+                if ou_full is not None and dt == p.dt_s
+                else OUStep.make(dt, p.lagrangian_time_s, p.diffusivity / p.lagrangian_time_s)
+            )
+            nk = noise[k, active]
+            ue, ye = ou.advance(u_turb[active, 0], nk[:, 0], nk[:, 2])
+            un, yn = ou.advance(u_turb[active, 1], nk[:, 1], nk[:, 3])
+            u_turb[active, 0] = ue
+            u_turb[active, 1] = un
+            de = de + ye
+            dn = dn + yn
+        elif noise is not None:
             s = sig * math.sqrt(dt / p.dt_s)
             de = de + s * noise[k, active, 0]
             dn = dn + s * noise[k, active, 1]

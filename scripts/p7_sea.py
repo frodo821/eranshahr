@@ -49,6 +49,9 @@ SOUTH_CENTRAL = ((122.5, 23.8, 125.6, 25.1), (126.4, 25.7, 129.9, 28.6))
 NORTH = ((128.8, 28.7, 131.4, 31.0),)
 APPROACH_M = 20_000.0
 RELEASE_M = 10_000.0
+# the random flight (docs/p7-seafaring.md §12): main T_L and the "core" definition's offset
+TL_MAIN_DAYS = 2.5
+CORE_OFFSET_M = 50_000.0
 
 
 def _rss() -> float:
@@ -56,7 +59,11 @@ def _rss() -> float:
 
 
 def _report(paths: DataPaths, name: str, obj: Any) -> None:
-    d = paths.cache_dir(REPORTS)
+    _report_to(paths, REPORTS, name, obj)
+
+
+def _report_to(paths: DataPaths, reports: str, name: str, obj: Any) -> None:
+    d = paths.cache_dir(reports)
     d.mkdir(parents=True, exist_ok=True)
     (d / name).write_text(json.dumps(obj, indent=1, sort_keys=True, default=float) + "\n")
     print(f"wrote {d / name}", flush=True)
@@ -218,7 +225,10 @@ def table_spec(inp: dict[str, Any], level: int, prm: Any, fields: dict[str, str]
         "crossings": inp["crossings_key"],
         "fields": fields,
         "ell_m": ELL,
-        "drift": {k: float(v) for k, v in vars(prm).items()},
+        # T_L enters the key only when used, so the random-walk tables keep their keys
+        "drift": {
+            k: float(v) for k, v in vars(prm).items() if not (k == "lagrangian_time_s" and v == 0)
+        },
         "n_particles": N_PARTICLES,
         "wind": None,
         "seed": 0,
@@ -235,7 +245,12 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     inp = table_inputs(paths, level)
     water = load_mask(paths, level)
     current, era, fields = era_currents(paths, level)
-    prm = DriftParams(paddle_speed=args.vp, diffusivity=args.K, windage=args.alpha)
+    prm = DriftParams(
+        paddle_speed=args.vp,
+        diffusivity=args.K,
+        windage=args.alpha,
+        lagrangian_time_s=args.TL * 86_400.0,
+    )
     spec = table_spec(inp, level, prm, fields)
     spec["era_level"] = era
     if wind_file is not None:
@@ -251,7 +266,9 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
         src, dst = src[keep], dst[keep]
     months = tuple(args.months) if args.months else tuple(range(1, 13))
     print(f"inputs {time.perf_counter() - t0:.1f} s: {len(src)} pairs, era {era}", flush=True)
-    key = (f"vp={args.vp:g}", f"alpha={args.alpha:g}", f"K={args.K:g}")
+    key: tuple[str, ...] = (f"vp={args.vp:g}", f"alpha={args.alpha:g}", f"K={args.K:g}")
+    if args.TL > 0:
+        key = (*key, f"TL={args.TL:g}d")
     table, stats = build_drift_table(
         level, src, dst, inp["lonlat"], inp["land"], water, current, prm,
         n_particles=N_PARTICLES, months=months, key=key, spec=spec, wind=wind,
@@ -341,12 +358,31 @@ def unit_vectors(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
 
 
-def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
-    """The comparison with Kaifu et al. 2020 (docs/p7-seafaring.md §10.3)."""
+def cmd_drifter(
+    paths: DataPaths,
+    ks: list[float],
+    tls_days: list[float] | None = None,
+    crossing: str = "edge",
+    reports: str = REPORTS,
+    name: str = "drifter.json",
+) -> None:
+    """The comparison with Kaifu et al. 2020 (docs/p7-seafaring.md §10.3; random flight
+    and the crossing definitions §12). ``tls_days`` None: the random walk with each ``K``
+    (the first comparison, unchanged); else the random flight with every (``K``, ``T_L``).
+    ``crossing``: one of :data:`eranshahr.ocean.drifter_check.CROSSING_DEFINITIONS`."""
     from eranshahr.core.rng import RngStreams
-    from eranshahr.ocean.drift import destination
+    from eranshahr.ocean.drift import DAY, OUStep, destination
+    from eranshahr.ocean.drifter_check import (
+        CROSSING_DEFINITIONS,
+        kuroshio_rows,
+        offshore_of_core,
+        offshore_of_edge,
+        offshore_of_line,
+    )
     from eranshahr.space.sphere import R_Q
 
+    if crossing not in CROSSING_DEFINITIONS:
+        raise SystemExit(f"--crossing must be one of {CROSSING_DEFINITIONS}")
     t0 = time.perf_counter()
     mask = load_mask(paths, 0)
     current, era, fields = era_currents(paths, 0.0)
@@ -374,43 +410,61 @@ def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
     streams = RngStreams(0)
     steps = int(DRIFTER_DAYS * 24)
     dt = 3600.0
-    for k_diff in ks:
+    tl_list: list[float | None] = [None] if tls_days is None else list(tls_days)
+    settings = [(k, tl) for k in ks for tl in tl_list]
+    core_speed: dict[int, float] = {}
+    for k_diff, tl_days in settings:
+        label = f"{k_diff:g}" if tl_days is None else f"K={k_diff:g},TL={tl_days:g}d"
         tallies = {"carried": 0, "crossed": 0, "approach_cs": 0, "approach_n": 0, "n": 0,
                    "landed": 0}  # fmt: skip
+        if tl_days is not None:
+            tallies.update(landed_6h=0, landed_1d=0)
         for m in range(1, 13):
             cur = current(m)
-            # the Kuroshio's eastern edge per 15' row (cells faster than 0.5 m/s in the box)
-            u = cur.u
-            v = cur.v
-            spd = np.hypot(np.nan_to_num(u), np.nan_to_num(v))
-            bw, bs, be, bn = KUROSHIO_BOX
-            cw, ce = int((bw + 180) / 0.25), int((be + 180) / 0.25)
-            rs, rn = int((bs + 90) / 0.25), int((bn + 90) / 0.25)
-            fast = spd[rs:rn, cw:ce] > KUROSHIO_SPEED
-            east_edge = np.full(720, np.nan)
-            for r in range(rn - rs):
-                cols = np.flatnonzero(fast[r])
-                if len(cols):
-                    east_edge[rs + r] = -180 + (cw + cols.max() + 1) * 0.25
-            rng = streams.stream("drifter", f"K={k_diff:g}", str(m))
+            rows = kuroshio_rows(cur.u, cur.v, KUROSHIO_BOX, KUROSHIO_SPEED)
+            if m not in core_speed:
+                # diagnostic: the month's fastest cell off east Taiwan (22-25°N, 121-123°E)
+                sp = np.hypot(np.nan_to_num(cur.u), np.nan_to_num(cur.v))
+                ra, rb = int((22 + 90) / 0.25), int((25 + 90) / 0.25)
+                ca, cb = int((121 + 180) / 0.25), int((123 + 180) / 0.25)
+                core_speed[m] = float(sp[ra:rb, ca:cb].max())
+            flight = tl_days is not None and k_diff > 0
+            if tl_days is None:
+                rng = streams.stream("drifter", f"K={k_diff:g}", str(m))
+            else:
+                rng = streams.stream("drifter-flight", f"K={k_diff:g}", f"TL={tl_days:g}", str(m))
             pick = rng.integers(len(rel_lon), size=DRIFTER_PER_MONTH)
             lon = rel_lon[pick].copy()
             lat = rel_lat[pick].copy()
-            noise = rng.standard_normal((steps, DRIFTER_PER_MONTH, 2))
-            sig = np.sqrt(2 * k_diff * dt)
+            if tl_days is None:
+                noise = rng.standard_normal((steps, DRIFTER_PER_MONTH, 2))
+                sig = np.sqrt(2 * k_diff * dt)
+            else:
+                init = rng.standard_normal((DRIFTER_PER_MONTH, 2))
+                noise = rng.standard_normal((steps, DRIFTER_PER_MONTH, 4))
+                if flight:
+                    assert tl_days is not None
+                    sigma2 = k_diff / (tl_days * DAY)
+                    ou = OUStep.make(dt, tl_days * DAY, sigma2)
+                    u_turb = np.sqrt(sigma2) * init
             alive = np.ones(DRIFTER_PER_MONTH, bool)
             carried = np.zeros(DRIFTER_PER_MONTH, bool)
             crossed = np.zeros(DRIFTER_PER_MONTH, bool)
             app_cs = np.zeros(DRIFTER_PER_MONTH, bool)
             app_n = np.zeros(DRIFTER_PER_MONTH, bool)
             landed = np.zeros(DRIFTER_PER_MONTH, bool)
+            t_land = np.full(DRIFTER_PER_MONTH, np.inf)
             for st in range(steps + 1):
                 # observe the current positions (all particles, landed ones stay put)
                 uu, vv = cur(lon, lat, 0.0)
                 carried |= np.hypot(uu, vv) > KUROSHIO_SPEED
-                row = np.clip(((lat + 90) / 0.25).astype(int), 0, 719)
-                edge = east_edge[row]
-                crossed |= carried & np.isfinite(edge) & (lon >= edge + 0.25)
+                if crossing == "edge":
+                    off = offshore_of_edge(lon, lat, rows)
+                elif crossing == "line":
+                    off = offshore_of_line(lon, lat)
+                else:
+                    off = offshore_of_core(lon, lat, rows, CORE_OFFSET_M)
+                crossed |= carried & off
                 uvec = unit_vectors(lon, lat)
                 app_cs |= cs_tree.query(uvec)[0] * R_Q <= APPROACH_M
                 app_n |= n_tree.query(uvec)[0] * R_Q <= APPROACH_M
@@ -419,8 +473,19 @@ def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
                 idx = np.flatnonzero(alive)
                 if not len(idx):
                     break
-                de = uu[idx] * dt + sig * noise[st, idx, 0]
-                dn = vv[idx] * dt + sig * noise[st, idx, 1]
+                if tl_days is None:
+                    de = uu[idx] * dt + sig * noise[st, idx, 0]
+                    dn = vv[idx] * dt + sig * noise[st, idx, 1]
+                elif flight:
+                    ue, ye = ou.advance(u_turb[idx, 0], noise[st, idx, 0], noise[st, idx, 2])
+                    un, yn = ou.advance(u_turb[idx, 1], noise[st, idx, 1], noise[st, idx, 3])
+                    u_turb[idx, 0] = ue
+                    u_turb[idx, 1] = un
+                    de = uu[idx] * dt + ye
+                    dn = vv[idx] * dt + yn
+                else:
+                    de = uu[idx] * dt
+                    dn = vv[idx] * dt
                 mx, my = destination(lon[idx], lat[idx], 0.5 * de, 0.5 * dn, R_Q)
                 ex, ey = destination(lon[idx], lat[idx], de, dn, R_Q)
                 mid_land = ~mask(mx, my)
@@ -430,22 +495,28 @@ def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
                 hit = mid_land | end_land
                 landed[idx[hit]] = True
                 alive[idx[hit]] = False
+                t_land[idx[hit]] = st * dt + np.where(mid_land[hit], 0.5 * dt, dt)
             tallies["n"] += DRIFTER_PER_MONTH
             tallies["carried"] += int(carried.sum())
             tallies["crossed"] += int((crossed & carried).sum())
             tallies["approach_cs"] += int((app_cs & carried).sum())
             tallies["approach_n"] += int((app_n & carried).sum())
             tallies["landed"] += int(landed.sum())
+            if tl_days is not None:
+                tallies["landed_6h"] += int((t_land <= 6 * 3600.0).sum())
+                tallies["landed_1d"] += int((t_land <= DAY).sum())
         c = max(tallies["carried"], 1)
         shares = {q: tallies[q] / c for q in ("crossed", "approach_cs", "approach_n")}
         within = {q: bool(KAIFU[q] / TOLERANCE <= shares[q] <= KAIFU[q] * TOLERANCE) for q in KAIFU}
-        results[f"{k_diff:g}"] = {
+        results[label] = {
             "tallies": tallies,
             "shares": shares,
             "within_factor_3": within,
             "passes": all(within.values()),
         }
-        print(f"K={k_diff:g}: {json.dumps(results[f'{k_diff:g}'])}", flush=True)
+        if tl_days is not None:
+            results[label]["sigma_u_m_s"] = float(np.sqrt(k_diff / (tl_days * DAY)))
+        print(f"{label}: {json.dumps(results[label])}", flush=True)
     out = {
         "observed": KAIFU,
         "tolerance_factor": TOLERANCE,
@@ -459,7 +530,15 @@ def cmd_drifter(paths: DataPaths, ks: list[float]) -> None:
         "note": "alpha 0, v_p 0, step 1 h, the 0 m era field (ell 200 km); the step is the "
         "tracker's (eranshahr.ocean.drift), observed every hour",
     }
-    _report(paths, "drifter.json", out)
+    if tls_days is not None:
+        out["model"] = "random flight (OU velocity, exact steps; docs/p7-seafaring.md §12)"
+        out["crossing"] = crossing
+        out["core_offset_m"] = CORE_OFFSET_M if crossing == "core" else None
+        out["main"] = {"K": K_MAIN, "TL_days": TL_MAIN_DAYS}
+        out["field_max_speed_east_taiwan"] = core_speed
+    elif crossing != "edge":
+        out["crossing"] = crossing
+    _report_to(paths, reports, name, out)
 
 
 def main() -> None:
@@ -472,11 +551,22 @@ def main() -> None:
     t.add_argument("--vp", type=float, default=0.0)
     t.add_argument("--alpha", type=float, default=0.0)
     t.add_argument("--K", type=float, default=K_MAIN)
+    t.add_argument("--TL", type=float, default=0.0, help="random flight T_L (days); 0: walk")
     t.add_argument("--months", type=int, nargs="*")
     t.add_argument("--limit", type=int, default=None, help="a random sample of pairs (timing)")
     t.add_argument("--verbose", action="store_true")
     d = sub.add_parser("drifter")
     d.add_argument("--K", type=float, nargs="+", default=[0.0, 2000.0, 5000.0, 15000.0])
+    d.add_argument(
+        "--TL",
+        type=float,
+        nargs="+",
+        default=None,
+        help="random flight: Lagrangian time scales (days); omit for the random walk",
+    )
+    d.add_argument("--crossing", default="edge", help="edge (first comparison), line or core")
+    d.add_argument("--reports", default=REPORTS, help="report directory under data/cache")
+    d.add_argument("--name", default="drifter.json")
     args = ap.parse_args()
     paths = DataPaths.default()
     if args.cmd == "masks":
@@ -484,7 +574,7 @@ def main() -> None:
     elif args.cmd == "table":
         cmd_table(paths, args)
     elif args.cmd == "drifter":
-        cmd_drifter(paths, args.K)
+        cmd_drifter(paths, args.K, args.TL, args.crossing, args.reports, args.name)
 
 
 if __name__ == "__main__":
