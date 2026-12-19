@@ -51,6 +51,7 @@ APPROACH_M = 20_000.0
 RELEASE_M = 10_000.0
 # the random flight (docs/p7-seafaring.md §12): main T_L and the "core" definition's offset
 TL_MAIN_DAYS = 2.5
+DAY_S = 86_400.0
 CORE_OFFSET_M = 50_000.0
 
 
@@ -371,7 +372,7 @@ def cmd_drifter(
     (the first comparison, unchanged); else the random flight with every (``K``, ``T_L``).
     ``crossing``: one of :data:`eranshahr.ocean.drifter_check.CROSSING_DEFINITIONS`."""
     from eranshahr.core.rng import RngStreams
-    from eranshahr.ocean.drift import DAY, OUStep, destination
+    from eranshahr.ocean.drift import OUStep, destination
     from eranshahr.ocean.drifter_check import (
         CROSSING_DEFINITIONS,
         kuroshio_rows,
@@ -444,8 +445,8 @@ def cmd_drifter(
                 noise = rng.standard_normal((steps, DRIFTER_PER_MONTH, 4))
                 if flight:
                     assert tl_days is not None
-                    sigma2 = k_diff / (tl_days * DAY)
-                    ou = OUStep.make(dt, tl_days * DAY, sigma2)
+                    sigma2 = k_diff / (tl_days * DAY_S)
+                    ou = OUStep.make(dt, tl_days * DAY_S, sigma2)
                     u_turb = np.sqrt(sigma2) * init
             alive = np.ones(DRIFTER_PER_MONTH, bool)
             carried = np.zeros(DRIFTER_PER_MONTH, bool)
@@ -504,7 +505,7 @@ def cmd_drifter(
             tallies["landed"] += int(landed.sum())
             if tl_days is not None:
                 tallies["landed_6h"] += int((t_land <= 6 * 3600.0).sum())
-                tallies["landed_1d"] += int((t_land <= DAY).sum())
+                tallies["landed_1d"] += int((t_land <= DAY_S).sum())
         c = max(tallies["carried"], 1)
         shares = {q: tallies[q] / c for q in ("crossed", "approach_cs", "approach_n")}
         within = {q: bool(KAIFU[q] / TOLERANCE <= shares[q] <= KAIFU[q] * TOLERANCE) for q in KAIFU}
@@ -515,7 +516,7 @@ def cmd_drifter(
             "passes": all(within.values()),
         }
         if tl_days is not None:
-            results[label]["sigma_u_m_s"] = float(np.sqrt(k_diff / (tl_days * DAY)))
+            results[label]["sigma_u_m_s"] = float(np.sqrt(k_diff / (tl_days * DAY_S)))
         print(f"{label}: {json.dumps(results[label])}", flush=True)
     out = {
         "observed": KAIFU,

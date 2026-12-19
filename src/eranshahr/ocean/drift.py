@@ -21,13 +21,13 @@
 noise term is replaced by a velocity with memory, ``dx = [Q + alpha W + χ v_p ĥ + u'] dt``,
 each component of ``u'`` an Ornstein-Uhlenbeck process ``du' = -u'/T_L dt + sqrt(2 σ² /
 T_L) dB`` with ``σ² = K / T_L`` (homogeneous: no well-mixed drift correction, as known
-from Thomson 1987, not read), started from its stationary law ``N(0, σ²)``. The single-particle dispersion is then
-Taylor's (1921) ``2 σ² T_L [t - T_L (1 - exp(-t/T_L))]`` per axis: ballistic ``σ² t²`` for
-``t << T_L`` and diffusive ``2 K t`` for ``t >> T_L`` (tested). ``u'`` and its integral over
-a step are drawn exactly for any step (Gillespie 1996, Eq. 3.5: :class:`OUStep`), so the
-limits hold at any ``dt``. ``u'`` keeps its east/north components across a step (the
-rotation of the local frame over a few km is neglected). ``T_L`` = 0 is the random walk
-above, unchanged.
+from Thomson 1987, not read), started from its stationary law ``N(0, σ²)``. The
+single-particle dispersion is then Taylor's (1921) ``2 σ² T_L [t - T_L (1 -
+exp(-t/T_L))]`` per axis: ballistic ``σ² t²`` for ``t << T_L`` and diffusive ``2 K t``
+for ``t >> T_L`` (tested). ``u'`` and its integral over a step are drawn exactly for
+any step (Gillespie 1996, Eq. 3.5: :class:`OUStep`), so the limits hold at any ``dt``.
+``u'`` keeps its east/north components across a step (the rotation of the local frame
+over a few km is neglected). ``T_L`` = 0 is the random walk above, unchanged.
 
 **Integration** (Euler-Maruyama, step ``dt_s``): the displacement ``d = u dt + sqrt(2 K
 dt) ξ`` (metres east/north, ``u`` evaluated at the start of the step) is applied as a

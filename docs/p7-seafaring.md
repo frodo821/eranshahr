@@ -919,3 +919,7 @@ uv run python scripts/p7_sea.py drifter --K 0 2000 5000 15000 --TL 1.7 2.5 3.7 \
   外・宮古の南・沖縄の南東は沖側）、行の端と核の位置。
 - 合成の場（一様な北向き 0.6 m/s）での `drifter` の煙の試し（`data/cache/runs/p7-drift-smoke/`、比較ではない、数は意味を
   持たない）。
+- **同一性**：地域の 4 つ（`PYTHONHASHSEED=0 scripts/g4_identity.py run`、`p7drift-id-regional` 対 `p7m-id-merged`）と
+  WorldModelled のシード 0（`g6_run.py --variant default --n 1`、`p7drift-id-world` 対 `p7m-id-world`、メンバーと集計）は
+  IDENTICAL。乱歩の比較（§11.3）も作り直しの後に同じ結果（`p7-drift-repro`）。
+- **`make check`**：`ruff`・`mypy`・`pytest` 1,459 通過（既定で除く 42）。
