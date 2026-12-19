@@ -306,4 +306,11 @@ SHA-256・Modal のイメージ ID）、機械、時間、RSS、出力のファ�
 
 ## 8. 同一性と検査
 
-（後で記入）
+- `make check`（ca3065e）：1,492 passed（42 deselected）。ruff・mypy も通る。Modal の SDK の有無に依らない（mypy は `modal` を Any）。
+- 地域の 4 つ（`PYTHONHASHSEED=0 scripts/g4_identity.py run data/cache/runs/p7modal-id-regional`）：`p7m-id-merged` と **IDENTICAL**。
+- 全球の種 0（`PYTHONHASHSEED=0 scripts/g6_run.py --variant default --n 1 --workers 1 --no-figures --out
+  data/cache/runs/p7modal-id-world`）：`p7fix-id2-world` と `members/seed-0`・`aggregate` とも **IDENTICAL**。
+- `cache.PROCESSING_VERSION` は変えていない。`data/` はコミットしていない。キャッシュの項目と run の場所は何も消していない
+  （失敗した試みの場所も残した：`p7modal-local-win300`、`p7modal-local-drift-m07`、`p7modal-modal-win300-{a,b}`、
+  `p7modal-modal-drift10-{a,b,c,d}`）。p7-burn・p7-drift の worktree は読むだけ（`git rev-parse`・`git status`・`git archive`）。
+- 記録とログ：`build/logs/`（gitignore、この worktree の中）と各 run の場所。
