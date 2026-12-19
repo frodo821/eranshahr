@@ -132,11 +132,51 @@ def load_inputs(paths: DataPaths, *, arcs: str = P7_ARCS, walk: bool = P7_WALK) 
     return dataclasses.replace(inputs, coast=coast, keys=keys)
 
 
-def run_inputs(d: Path) -> tuple[str, bool]:
-    """The ``(arcs, walk)`` a finished run used (its ``meta.json``; the legacy P7-3 inputs
-    if it does not record them)."""
+def run_inputs(d: Path, paths: DataPaths | None = None) -> tuple[str, bool]:
+    """The ``(arcs, walk)`` a finished run used: its ``meta.json``'s ``arcs`` and
+    ``walk``; for a run that does not record them, read from its input keys (the
+    crossing table's file is the ``time`` or the ``gap`` product, a ``walk`` key means
+    the walk table; ``docs/p7-integ.md`` #6); the legacy P7-3 inputs only if it records
+    no input keys either."""
     meta = json.loads((d / "meta.json").read_text())
-    return str(meta.get("arcs", LEGACY_ARCS)), bool(meta.get("walk", LEGACY_WALK))
+    if "arcs" in meta and "walk" in meta:
+        return str(meta["arcs"]), bool(meta["walk"])
+    keys = meta.get("inputs") or {}
+    if "crossings" not in keys:
+        return LEGACY_ARCS, LEGACY_WALK
+    import p7_land
+
+    paths = paths or DataPaths.default()
+    by_name = {p7_land.products_path(paths, None, cap)[0].name: cap for cap in ("time", "gap")}
+    if keys["crossings"] not in by_name:
+        raise ValueError(f"{d}: crossing table {keys['crossings']} is neither P7 product")
+    return by_name[keys["crossings"]], "walk" in keys
+
+
+def load_coast(paths: DataPaths, *, arcs: str, walk: bool) -> tuple[Any, dict[str, str]]:
+    """The era coast of the P7 inputs alone (no palaeoclimate: for the post-hoc tools)
+    and its input keys (as :func:`load_inputs` records them)."""
+    import dataclasses
+
+    import p7_land
+    import s0_sealevel as s0
+    from eranshahr.sealevel.runtime import EraCoast
+    from eranshahr.sealevel.tables import SeaLevelTable
+
+    mesh, mpath = s0.p7_mesh(paths)
+    tpath, _ = s0.table_path(paths, mpath, 5)
+    ct, fish = p7_land.load_products(paths, None, arcs)
+    cpath, fpath, _spec = p7_land.products_path(paths, None, arcs)
+    coast = EraCoast(mesh, SeaLevelTable.load(tpath), s0.curve(paths), crossings=ct,
+                     fishing=(np.asarray(fish["levels"]), np.asarray(fish["area"])))  # fmt: skip
+    keys = {"table": tpath.name, "crossings": cpath.name, "fishing": fpath.name}
+    if walk:
+        import p7_fix
+
+        wpath, _wspec, _wm, _wt = p7_fix.walk_path(paths)
+        coast = dataclasses.replace(coast, walk=p7_fix.load_walk(paths))
+        keys["walk"] = wpath.name
+    return coast, keys
 
 
 def cmd_regions(paths: DataPaths) -> None:
@@ -337,34 +377,42 @@ def summarise(
     return out_obj
 
 
-def cmd_arcs(paths: DataPaths, out_name: str) -> None:
+def cmd_arcs(paths: DataPaths, out_name: str, dest: Path | None = None) -> None:
     """Which crossing arcs the run's people stood at (D; ``docs/p7-land.md`` §8 4-5): at
-    every population snapshot, the passable arcs of the step (ℓ 200 km, 1.0 m/s) leaving
+    every population snapshot, the run's passable crossing arcs of the step
+    (:meth:`~eranshahr.sealevel.runtime.EraCoast.crossing_arcs` with the variant's
+    choice: the table's within the cap and, with the walk table, its strait arcs) leaving
     an occupied node (>= 1 person), and of those the **frontier** arcs into an empty node
-    (< 1 person) of another land component; how many are undetermined and how many lack
-    the era's current field (``era_missing``)."""
-    import p7_land
-    import s0_sealevel as s0
+    (< 1 person) of another land component (the run's components: the walk components
+    with the walk table); how many are undetermined, lack the era's current field
+    (``era_missing``) or are strait arcs. Reads the run's own inputs (refuses a run whose
+    input keys differ) and writes ``dest`` (default ``arcs.json`` in the run, never
+    overwritten)."""
     from eranshahr.sealevel.crossings import FLAG_BITS
-    from eranshahr.sealevel.curve import level_step
-    from eranshahr.sealevel.tables import SeaLevelTable
 
     d = paths.cache_dir(OUT_DIR, out_name)
+    dest = dest or d / "arcs.json"
+    if dest.exists():
+        raise SystemExit(f"{dest} exists (write the new aggregation to a new file)")
+    meta = json.loads((d / "meta.json").read_text())
+    arcs_kind, walk = run_inputs(d, paths)
+    coast, keys = load_coast(paths, arcs=arcs_kind, walk=walk)
+    ran = meta.get("inputs") or {}
+    for name, value in keys.items():
+        if name in ran and ran[name] != value:
+            raise SystemExit(f"{d}: the run used {name} {ran[name]}, now {value}")
+    choice = VARIANTS[meta["variant"]].crossing_choice()
     snaps = np.load(d / "run" / "snapshots.npz")
-    ct, _fish = p7_land.load_products(paths, None, run_inputs(d)[0])
-    _m, mpath = s0.p7_mesh(paths)
-    table = SeaLevelTable.load(s0.table_path(paths, mpath, 5)[0])
-    curve = s0.curve(paths)
-    lo, hi = int(table.levels[0]), int(table.levels[-1])
     und, era = FLAG_BITS["undetermined"], FLAG_BITS["era_missing"]
     rows = []
     for key in sorted((k for k in snaps.files if "@" in k), key=lambda k: float(k.split("@")[1])):
         t = float(key.split("@")[1])
         pop = np.asarray(snaps[key], dtype=np.float64)
-        k = int(level_step(float(curve(t)), lo, hi))
-        comp = table.component[table.index(k)]
-        a = ct.at(k, 200e3, 1.0)
+        k = coast.step(t)
+        comp = coast.components(k)
+        a = coast.crossing_arcs(k, choice)
         src, dst, fl = a["src"], a["dst"], a["flags"]
+        strait = a["month"] < 0  # the walk table's strait arcs
         occ = pop[src] >= 1.0
         front = occ & (pop[dst] < 1.0) & (comp[src] != comp[dst])
         rows.append(
@@ -372,6 +420,8 @@ def cmd_arcs(paths: DataPaths, out_name: str) -> None:
                 "t": t,
                 "step": k,
                 "arcs": len(src),
+                "strait_arcs": int(strait.sum()),
+                "frontier_strait": int((front & strait).sum()),
                 "from_occupied": int(occ.sum()),
                 "from_occupied_undetermined": int((occ & ((fl & und) > 0)).sum()),
                 "from_occupied_era_missing": int((occ & ((fl & era) > 0)).sum()),
@@ -381,7 +431,12 @@ def cmd_arcs(paths: DataPaths, out_name: str) -> None:
                 "frontier_gap_km_max": float(a["gap"][front].max() / 1e3) if front.any() else 0.0,
             }
         )
-    (d / "arcs.json").write_text(json.dumps(rows, indent=1) + "\n")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    head = {"run": str(d), "arcs": arcs_kind, "walk": walk, "inputs": keys,
+            "choice": {"ell_m": choice.ell_m, "speed": choice.speed,
+                       "time_max_s": choice.time_max_s, "undetermined": choice.undetermined,
+                       "arcs": choice.arcs}}  # fmt: skip
+    dest.write_text(json.dumps({"meta": head, "rows": rows}, indent=1) + "\n")
     for r in rows:
         print(r)
 
@@ -403,7 +458,7 @@ def cmd_z2(
     first: dict[int, float] = {}
     for t, k in zip(sea["t"], sea["step"], strict=True):
         first.setdefault(int(k), float(t))
-    run_arcs, run_walk = run_inputs(d)
+    run_arcs, run_walk = run_inputs(d, paths)
     inputs = load_inputs(
         paths,
         arcs=run_arcs if arcs is None else arcs,
@@ -422,7 +477,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("regions")
-    sub.add_parser("arcs").add_argument("out")
+    ar = sub.add_parser("arcs")
+    ar.add_argument("out")
+    ar.add_argument("--dest", type=Path, default=None, help="output file (new)")
     sub.add_parser("z2").add_argument("out")
     r = sub.add_parser("run")
     r.add_argument("out")
@@ -439,7 +496,7 @@ def main() -> None:
     if args.cmd == "regions":
         cmd_regions(paths)
     elif args.cmd == "arcs":
-        cmd_arcs(paths, args.out)
+        cmd_arcs(paths, args.out, args.dest)
     elif args.cmd == "z2":
         cmd_z2(paths, args.out)
     else:

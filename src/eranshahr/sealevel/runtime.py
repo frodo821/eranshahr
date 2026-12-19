@@ -151,6 +151,48 @@ class EraCoast:
         out: NDArray[np.float64] = self.land_fraction(self.step(t)) * (1.0 - self.ice_at(t))
         return out
 
+    # -- the one definition of what is walked and what is sailed (docs/p7-integ.md) ------
+
+    def walkable(
+        self, step: int, tail: NDArray[np.integer], head: NDArray[np.integer]
+    ) -> NDArray[np.bool_]:
+        """Whether each node pair ``tail``-``head`` is walked at ``step``: both ends have
+        table land, they lie in one land component (:meth:`components`) and, with a walk
+        table, the pair is not wet. The routing (:class:`SeaCrossings`), the groups' ``Φ``
+        and adjacency and the post-hoc tools read this."""
+        t = np.asarray(tail, dtype=np.int64)
+        h = np.asarray(head, dtype=np.int64)
+        land = self.land_fraction(step) > 0
+        comp = self.components(step)
+        out: NDArray[np.bool_] = land[t] & land[h] & (comp[t] == comp[h])
+        if self.walk is not None and len(t):
+            out &= ~self.walk.wet_lookup(step, t, h)
+        return out
+
+    def crossing_arcs(self, step: int, choice: CrossingChoice) -> dict[str, NDArray[Any]]:
+        """The passable directed crossing arcs at ``step`` for ``choice`` (``src``,
+        ``dst``, ``time`` (s), ``gap``, ``land`` (m), ``flags``, ``month``): the crossing
+        table's arcs within the voyage-time cap, plus with a walk table its strait arcs
+        (:func:`_with_strait_arcs`: only for wet pairs the table does not hold at the
+        step, whatever their time), without the undetermined ones if ``choice`` closes
+        them; none if ``choice.arcs`` is false. The routing (:class:`SeaCrossings`), the
+        voyages (:class:`~eranshahr.sealevel.voyages.ArcOutcomes`) and the post-hoc
+        tools read this."""
+        ct = self.crossings
+        if ct is None:
+            return _no_arcs()
+        c = choice
+        arcs = ct.at(step, c.ell_m, c.speed, c.time_max_s)
+        if not c.arcs:
+            return {name: v[:0] for name, v in arcs.items()}
+        if self.walk is not None:
+            land = self.land_fraction(step) > 0
+            arcs = _with_strait_arcs(arcs, self.walk, step, land, self, c)
+        if c.undetermined == "closed":
+            keep = (arcs["flags"] & FLAG_BITS["undetermined"]) == 0
+            arcs = {name: v[keep] for name, v in arcs.items()}
+        return arcs
+
 
 class CoastLayer(Layer):
     """A layer of the coast at the step of ``t`` (``kind``: ``"habitable"``,
@@ -265,27 +307,16 @@ class SeaCrossings(Effect):
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
         k = self.coast.step(ctx.t)
-        lf = self.coast.land_fraction(k)
-        comp = self.coast.components(k)
-        n = len(lf)
+        n = self.coast.table.n_nodes
         a = graph.arcs
         mesh_arc = (a[:, 0] < n) & (a[:, 1] < n)
         tail = np.where(mesh_arc, a[:, 0], 0)
         head = np.where(mesh_arc, a[:, 1], 0)
-        land = lf > 0
-        bad = mesh_arc & (~land[tail] | ~land[head] | (comp[tail] != comp[head]))
-        walk = self.coast.walk
-        if walk is not None:
-            bad |= mesh_arc & walk.wet_lookup(k, tail, head)
+        bad = mesh_arc & ~self.coast.walkable(k, tail, head)
         out = graph.without_arcs(np.flatnonzero(bad)) if bad.any() else graph
         c = self.choice
         if c.arcs and self.coast.crossings is not None:
-            arcs = self.coast.crossings.at(k, c.ell_m, c.speed, c.time_max_s)
-            if walk is not None:
-                arcs = _with_strait_arcs(arcs, walk, k, land, self.coast, c)
-            if c.undetermined == "closed":
-                keep = (arcs["flags"] & FLAG_BITS["undetermined"]) == 0
-                arcs = {name: v[keep] for name, v in arcs.items()}
+            arcs = self.coast.crossing_arcs(k, c)
             src, dst = arcs["src"], arcs["dst"]
             if len(src):
                 cost = out.node_costs
@@ -306,11 +337,15 @@ def _with_strait_arcs(
     c: CrossingChoice,
 ) -> dict[str, NDArray[Any]]:
     """``arcs`` plus the walk table's strait arcs at ``k`` (both directions): wet pairs
-    with land ends and no crossing arc, the still-water time ``gap / v``, flagged
-    undetermined, within the table's voyage-time cap and its ``land_max_m`` if any."""
+    with land ends that the crossing table does not hold at ``k`` in either direction
+    (its 60" samples saw no water there), the still-water time ``gap / v``, flagged
+    undetermined, within the table's voyage-time cap and its ``land_max_m`` if any. A
+    pair the table holds was judged with the currents (at every ``ell`` and speed): if
+    that arc is slower than the cap or impassable, the pair has no arc, it is not given
+    the still-water time (``docs/p7-integ.md`` #1; before, the cap was applied first)."""
     assert coast.crossings is not None
-    existing = np.stack([arcs["src"], arcs["dst"]], 1)
-    pairs, gap = walk.strait_arcs(k, land, existing)
+    judged = coast.crossings.pairs_at(k)
+    pairs, gap = walk.strait_arcs(k, land, judged)
     if len(pairs) == 0:
         return arcs
     nodes = np.asarray(coast.mesh.nodes, dtype=np.float64)
@@ -338,6 +373,18 @@ def _with_strait_arcs(
         "month": np.full(2 * m, -1, dtype=arcs["month"].dtype),
     }
     return {name: np.concatenate([arcs[name], extra[name]]) for name in arcs}
+
+
+def _no_arcs() -> dict[str, NDArray[Any]]:
+    return {
+        "src": np.zeros(0, np.int64),
+        "dst": np.zeros(0, np.int64),
+        "time": np.zeros(0),
+        "gap": np.zeros(0),
+        "land": np.zeros(0),
+        "flags": np.zeros(0, np.uint8),
+        "month": np.zeros(0, np.int8),
+    }
 
 
 # ---------------------------------------------------------------------- the population

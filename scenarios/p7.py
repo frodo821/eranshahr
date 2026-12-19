@@ -296,11 +296,18 @@ class P7Foragers(Scenario):
             layers = layers.with_layer(ConstantLayer(crop_layer(crop), float(crop == "inhabited")))
         return layers
 
-    def effects(self, p: Params) -> Sequence[Any]:
-        o = type(self).options
-        choice = CrossingChoice(
+    @classmethod
+    def crossing_choice(cls) -> CrossingChoice:
+        """The crossing arcs the scenario uses: the routing's, the voyages' candidates and
+        the post-hoc tools' (``docs/p7-integ.md`` #4)."""
+        o = cls.options
+        return CrossingChoice(
             sea_risk=o.sea_risk, undetermined=o.undetermined, arcs=o.crossing_arcs
         )
+
+    def effects(self, p: Params) -> Sequence[Any]:
+        o = type(self).options
+        choice = self.crossing_choice()
         if o.voyages is not None:
             return (VoyageCrossings(self.inputs.coast, choice),)
         return (SeaCrossings(self.inputs.coast, choice),)
@@ -308,8 +315,7 @@ class P7Foragers(Scenario):
     def voyage_outcomes(self) -> VoyageOutcomes:
         """Option E's outcome table: the upper-bound version (c), the scenario's own
         passable crossing arcs reach their target (a subclass may give drift tables)."""
-        o = type(self).options
-        return ArcOutcomes(self.inputs.coast, CrossingChoice(undetermined=o.undetermined))
+        return ArcOutcomes(self.inputs.coast, self.crossing_choice())
 
     def system_params(self, p: Params) -> dict[str, Any]:
         o = type(self).options
