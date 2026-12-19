@@ -18,7 +18,9 @@ from eranshahr.systems.fallow import (
 )
 
 
-def _ode_fallow(p0: float, f0: float, c1: float, tp: float, tf: float, dt: float = 1.0):
+def _ode_fallow(
+    p0: float, f0: float, c1: float, tp: float, tf: float, dt: float = 1.0
+) -> np.ndarray:
     c0 = p0 + f0
     cd = (c1 - c0) / dt
 
@@ -31,7 +33,8 @@ def _ode_fallow(p0: float, f0: float, c1: float, tp: float, tf: float, dt: float
         return [plus - pc * minus - p / tp + f / tf, p / tp - fc * minus - f / tf, f / tf]
 
     sol = solve_ivp(rhs, (0, dt), [p0, f0, 0.0], rtol=1e-11, atol=1e-13)
-    return sol.y[:, -1]
+    out: np.ndarray = np.asarray(sol.y[:, -1], dtype=np.float64)
+    return out
 
 
 @pytest.mark.parametrize(

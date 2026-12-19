@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 __all__ = [
     "CROPPED",
@@ -160,7 +160,7 @@ class BurnParams:
             raise ValueError(f"conversion must be >= 0, got {self.conversion}")
 
 
-def crop_sigma(a: NDArray[np.float64], g: NDArray[np.float64], width: bool) -> NDArray[np.float64]:
+def crop_sigma(a: ArrayLike, g: ArrayLike, width: bool) -> NDArray[np.float64]:
     """``σ((A - g)/h)`` with ``h = |1 - g|`` (``width``; a step at ``g = 1``: 1 if
     ``A ≥ g``) or ``σ(A - g)`` (``h`` = 1, the default). ``a`` and ``g`` broadcast."""
     a = np.asarray(a, dtype=np.float64)
@@ -180,8 +180,8 @@ def fallow_step(
     cropped: NDArray[np.float64],
     fallow: NDArray[np.float64],
     system: NDArray[np.float64],
-    tau_p: NDArray[np.float64],
-    tau_f: NDArray[np.float64],
+    tau_p: ArrayLike,
+    tau_f: ArrayLike,
     dt: float = 1.0,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """One step of the fallow equations (module docstring), exact with ``ċ`` constant:
@@ -231,8 +231,8 @@ def fallow_step(
 def vegetation_step(
     x: NDArray[np.float64],
     unused: NDArray[np.float64],
-    rho: NDArray[np.float64],
-    lam: NDArray[np.float64],
+    rho: ArrayLike,
+    lam: ArrayLike,
     dt: float = 1.0,
 ) -> NDArray[np.float64]:
     """One step of ``ẋ = ρ x (1 - x/u) - λ x``, exact with ``u``, ``ρ``, ``λ`` constant

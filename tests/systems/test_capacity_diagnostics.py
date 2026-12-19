@@ -408,8 +408,8 @@ def test_fallow_and_burn_in_a_run() -> None:
     )
 
     rho = RegrowthParams(rate=0.0666, dry=1.0, cold=1.0)
-    kw = {"thresholds": {"paddy": 0.0}, "planting": "proportional", "workers": "farm",
-          "infield": InfieldParams()}  # fmt: skip
+    kw: dict[str, Any] = {"thresholds": {"paddy": 0.0}, "planting": "proportional",
+                          "workers": "farm", "infield": InfieldParams()}  # fmt: skip
     plain = run(years=10.0, density=50e-6, labour_shares=None,
                 cropland=CroplandParams(intensity=IntensityParams(**kw)))  # fmt: skip
     crops = [lv.name for lv in WORLD_LIVELIHOODS if lv.labour_days is not None]
