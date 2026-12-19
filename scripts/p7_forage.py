@@ -9,8 +9,11 @@ palaeoclimate (``scenarios/p7.py``). Exploratory: nothing is judged or tuned.
 Outputs (not committed) go to ``data/cache/runs/p7-forage/<out>/``: ``run/`` (the
 engine's tables, events and snapshots), ``summary.json`` and, while running,
 ``checkpoint.pkl`` (written every ``--checkpoint-every`` years; ``--resume`` continues
-from it). The crossing arcs are the current P7-2 table (being revised in another
-branch): every result here is **provisional**.
+from it).
+
+The inputs are the P7 default (owner, 2026-12-19; ``docs/p7-fix.md`` §9): the
+voyage-time crossing arcs of ``p7-cross`` (``--arcs time``) and the 15" walk table v3 on
+the coast. The P7-3 runs of ``docs/p7-forage.md`` used ``--arcs gap --no-walk``.
 """
 
 from __future__ import annotations
@@ -34,6 +37,12 @@ from eranshahr.data import DataPaths  # noqa: E402
 from scenarios.p7 import P7Foragers, P7Options  # noqa: E402
 
 OUT_DIR = "runs/p7-forage"
+P7_ARCS = "time"
+"""The P7 default crossing arcs (``p7_land`` cap): the voyage-time arcs of ``p7-cross``."""
+P7_WALK = True
+"""The P7 default walk table: the 15" walk table v3 (``p7_fix.walk_path``) on the coast."""
+LEGACY_ARCS, LEGACY_WALK = "gap", False
+"""The inputs of runs whose ``meta.json`` does not record them (the P7-3 runs)."""
 FULL_YEARS = 120_000
 SNAPSHOT_EVERY = 500.0
 
@@ -89,7 +98,11 @@ def _rss() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**30
 
 
-def load_inputs(paths: DataPaths) -> Any:
+def load_inputs(paths: DataPaths, *, arcs: str = P7_ARCS, walk: bool = P7_WALK) -> Any:
+    """The P7 inputs: ``arcs``, the crossing arcs (``p7_land`` cap: ``"time"`` or
+    ``"gap"``); ``walk``, the 15" walk table on the coast (``EraCoast(walk=...)``)."""
+    import dataclasses
+
     import p7_land
     import s0_sealevel as s0
     from eranshahr.sealevel.tables import SeaLevelTable
@@ -97,8 +110,8 @@ def load_inputs(paths: DataPaths) -> Any:
 
     _m, mpath = s0.p7_mesh(paths)
     tpath, _ = s0.table_path(paths, mpath, 5)
-    ct, fish = p7_land.load_products(paths)
-    cpath, fpath, _spec = p7_land.products_path(paths, None)
+    ct, fish = p7_land.load_products(paths, None, arcs)
+    cpath, fpath, _spec = p7_land.products_path(paths, None, arcs)
     inputs = p7_inputs(
         paths,
         mesh_path_stem=mpath.stem,
@@ -109,8 +122,21 @@ def load_inputs(paths: DataPaths) -> Any:
     )
     keys = dict(inputs.keys)
     keys.update(table=tpath.name, crossings=cpath.name, fishing=fpath.name)
-    object.__setattr__(inputs, "keys", keys)
-    return inputs
+    coast = inputs.coast
+    if walk:
+        import p7_fix
+
+        wpath, _wspec, _wm, _wt = p7_fix.walk_path(paths)
+        coast = dataclasses.replace(coast, walk=p7_fix.load_walk(paths))
+        keys["walk"] = wpath.name
+    return dataclasses.replace(inputs, coast=coast, keys=keys)
+
+
+def run_inputs(d: Path) -> tuple[str, bool]:
+    """The ``(arcs, walk)`` a finished run used (its ``meta.json``; the legacy P7-3 inputs
+    if it does not record them)."""
+    meta = json.loads((d / "meta.json").read_text())
+    return str(meta.get("arcs", LEGACY_ARCS)), bool(meta.get("walk", LEGACY_WALK))
 
 
 def cmd_regions(paths: DataPaths) -> None:
@@ -160,10 +186,19 @@ def cmd_regions(paths: DataPaths) -> None:
     print(json.dumps({k: v for k, v in out.items() if k != "polygons"}, indent=1))
 
 
-def build(paths: DataPaths, variant: str, t0: float, t1: float, seed: int) -> Any:
+def build(
+    paths: DataPaths,
+    variant: str,
+    t0: float,
+    t1: float,
+    seed: int,
+    *,
+    arcs: str = P7_ARCS,
+    walk: bool = P7_WALK,
+) -> Any:
     from scenarios.p7 import simulate
 
-    inputs = load_inputs(paths)
+    inputs = load_inputs(paths, arcs=arcs, walk=walk)
     snaps = np.arange(t0, t1 + 0.5, SNAPSHOT_EVERY)
     return inputs, simulate(
         inputs, VARIANTS[variant], seed=seed, t0=t0, t1=t1, snapshot_times=snaps.tolist()
@@ -176,7 +211,8 @@ def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
         raise SystemExit(f"{out} exists (new results go to a new directory; --resume to continue)")
     out.mkdir(parents=True, exist_ok=True)
     a = time.perf_counter()
-    inputs, sim = build(paths, args.variant, args.t0, args.t1, args.seed)
+    arcs, walk = str(args.arcs), not args.no_walk
+    inputs, sim = build(paths, args.variant, args.t0, args.t1, args.seed, arcs=arcs, walk=walk)
     build_s = time.perf_counter() - a
     sc = sim.p7_scenario
     ck = out / "checkpoint.pkl"
@@ -199,11 +235,12 @@ def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
         "t0": args.t0,
         "t1": args.t1,
         "seed": args.seed,
+        "arcs": arcs,
+        "walk": walk,
         "start": vars(sc.start),
         "inputs": inputs.keys,
         "build_s": build_s,
         "resumed_at": resumed_at,
-        "provisional": "crossing arcs of the current P7-2 table (revision pending)",
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
     print(json.dumps(meta["start"], default=str), flush=True)
@@ -314,7 +351,7 @@ def cmd_arcs(paths: DataPaths, out_name: str) -> None:
 
     d = paths.cache_dir(OUT_DIR, out_name)
     snaps = np.load(d / "run" / "snapshots.npz")
-    ct, _fish = p7_land.load_products(paths)
+    ct, _fish = p7_land.load_products(paths, None, run_inputs(d)[0])
     _m, mpath = s0.p7_mesh(paths)
     table = SeaLevelTable.load(s0.table_path(paths, mpath, 5)[0])
     curve = s0.curve(paths)
@@ -349,7 +386,9 @@ def cmd_arcs(paths: DataPaths, out_name: str) -> None:
         print(r)
 
 
-def cmd_z2(paths: DataPaths, out_name: str) -> None:
+def cmd_z2(
+    paths: DataPaths, out_name: str, *, arcs: str | None = None, walk: bool | None = None
+) -> None:
     """P7-Z2 over a finished run: for every sea-level step the run passed through, build
     the run's routing graph (same variant) in the first year of that step and count the
     mesh arcs between different land components that are not crossing arcs (must be 0)."""
@@ -364,7 +403,12 @@ def cmd_z2(paths: DataPaths, out_name: str) -> None:
     first: dict[int, float] = {}
     for t, k in zip(sea["t"], sea["step"], strict=True):
         first.setdefault(int(k), float(t))
-    inputs = load_inputs(paths)
+    run_arcs, run_walk = run_inputs(d)
+    inputs = load_inputs(
+        paths,
+        arcs=run_arcs if arcs is None else arcs,
+        walk=run_walk if walk is None else walk,
+    )
     rows = []
     for k, t in sorted(first.items(), key=lambda kv: kv[1]):
         sim = simulate(inputs, VARIANTS[variant], seed=0, t0=t, t1=t + 1.0)
@@ -388,6 +432,8 @@ def main() -> None:
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--checkpoint-every", type=float, default=1000.0)
     r.add_argument("--resume", action="store_true")
+    r.add_argument("--arcs", default=P7_ARCS, choices=("time", "gap"), help="crossing arcs")
+    r.add_argument("--no-walk", action="store_true", help="the S0 components (no walk table)")
     args = ap.parse_args()
     paths = DataPaths.default()
     if args.cmd == "regions":
