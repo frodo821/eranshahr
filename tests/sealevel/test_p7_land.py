@@ -815,3 +815,35 @@ def test_a_strait_the_table_judged_too_slow_is_not_revived() -> None:
     assert (b, a) not in a48
     assert a24 <= a48  # monotone in the cap
     assert len(a24) > 0  # the other wet pairs (not in the table) still get strait arcs
+
+
+def test_a_checkpoint_does_not_resume_under_other_routing(tmp_path: Path) -> None:
+    """Review finding #3 (``docs/p7-integ.md``): a checkpoint of a run with crossing
+    arcs must not resume into a run without them (the routing graph is restored as
+    saved, so its crossing arcs would survive until the next step change)."""
+    coast = _coast()
+    first = Simulation(
+        _world(coast), [SeaLevelSystem(coast), Probe()], t0=0.0, t1=6.0, seed=3,
+        initial={POPULATION: np.full(MESH.n_nodes, 10.0)}, graph_change=None,
+    )  # fmt: skip
+    first.run(until=2.5)  # level 0: the channel's crossing arcs are in the graph
+    assert len(first.graph().arcs_labelled(CROSSING_LABEL)) > 0
+    path = first.save_checkpoint(tmp_path / "ck.pkl")
+    other = Simulation(
+        _world(coast, CrossingChoice(arcs=False)), [SeaLevelSystem(coast), Probe()],
+        t0=0.0, t1=6.0, seed=3, initial={POPULATION: np.full(MESH.n_nodes, 10.0)},
+        graph_change=None,
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="conditions"):
+        other.load_checkpoint(path)
+    # the caller's own conditions (scenario, inputs) are checked too
+    same = Simulation(
+        _world(coast), [SeaLevelSystem(coast), Probe()], t0=0.0, t1=6.0, seed=3,
+        initial={POPULATION: np.full(MESH.n_nodes, 10.0)}, graph_change=None,
+    )  # fmt: skip
+    path = first.save_checkpoint(tmp_path / "ck2.pkl", conditions={"inputs": {"walk": "a"}})
+    with pytest.raises(ValueError, match="inputs"):
+        same.load_checkpoint(path, conditions={"inputs": {"walk": "b"}})
+    with pytest.raises(ValueError, match=r"caller\.inputs"):  # saved without them
+        same.load_checkpoint(tmp_path / "ck.pkl", conditions={"inputs": {"walk": "a"}})
+    same.load_checkpoint(path, conditions={"inputs": {"walk": "a"}}).run()

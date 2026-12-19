@@ -9,7 +9,10 @@ palaeoclimate (``scenarios/p7.py``). Exploratory: nothing is judged or tuned.
 Outputs (not committed) go to ``data/cache/runs/p7-forage/<out>/``: ``run/`` (the
 engine's tables, events and snapshots), ``summary.json`` and, while running,
 ``checkpoint.pkl`` (written every ``--checkpoint-every`` years; ``--resume`` continues
-from it).
+from it). ``meta.json`` is written once, with the run's ``conditions`` (variant,
+options, crossing choice, period, seed, arcs, walk, input keys); the checkpoint records
+the same conditions and ``--resume`` refuses a run built under others, or a missing
+checkpoint (``docs/p7-integ.md`` #3). Each resume is appended to ``resumes.json``.
 
 The inputs are the P7 default (owner, 2026-12-19; ``docs/p7-fix.md`` §9): the
 voyage-time crossing arcs of ``p7-cross`` (``--arcs time``) and the 15" walk table v3 on
@@ -179,6 +182,26 @@ def load_coast(paths: DataPaths, *, arcs: str, walk: bool) -> tuple[Any, dict[st
     return coast, keys
 
 
+def run_conditions(args: argparse.Namespace, sc: Any, inputs: Any) -> dict[str, Any]:
+    """What a run is built from (``meta.json``'s ``conditions``, the checkpoint's)."""
+    import dataclasses
+
+    opts = type(sc).options
+    return {
+        "variant": args.variant,
+        "scenario": f"{type(sc).__module__}.{type(sc).__qualname__}",
+        "options": dataclasses.asdict(opts),
+        "params": {k: str(v) for k, v in type(sc).params.items()},
+        "crossing_choice": dataclasses.asdict(type(sc).crossing_choice()),
+        "t0": args.t0,
+        "t1": args.t1,
+        "seed": args.seed,
+        "arcs": str(args.arcs),
+        "walk": not args.no_walk,
+        "inputs": inputs.keys,
+    }
+
+
 def cmd_regions(paths: DataPaths) -> None:
     """The regions' nodes and land (at -120 kyr, the LGM and 0) and, for Sahul, the
     agreement with the land component of Australia at the lowest table step."""
@@ -247,7 +270,11 @@ def build(
 
 def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
     out = paths.cache_dir(OUT_DIR, args.out)
-    if out.exists() and not args.resume:
+    ck = out / "checkpoint.pkl"
+    if args.resume:
+        if not ck.is_file():
+            raise SystemExit(f"--resume: no checkpoint at {ck}")
+    elif out.exists():
         raise SystemExit(f"{out} exists (new results go to a new directory; --resume to continue)")
     out.mkdir(parents=True, exist_ok=True)
     a = time.perf_counter()
@@ -255,12 +282,17 @@ def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
     inputs, sim = build(paths, args.variant, args.t0, args.t1, args.seed, arcs=arcs, walk=walk)
     build_s = time.perf_counter() - a
     sc = sim.p7_scenario
-    ck = out / "checkpoint.pkl"
+    cond = json.loads(json.dumps(run_conditions(args, sc, inputs), sort_keys=True, default=str))
     walls: list[tuple[float, float]] = []
     ck_times: list[float] = []
-    resumed_at = None
-    if args.resume and ck.is_file():
-        sim.load_checkpoint(ck)
+    if args.resume:
+        meta = json.loads((out / "meta.json").read_text())
+        if meta.get("conditions") != cond:
+            raise SystemExit(f"--resume: {out}/meta.json records other run conditions")
+        try:
+            sim.load_checkpoint(ck, conditions=cond)
+        except ValueError as e:
+            raise SystemExit(f"--resume: {e}") from None
         resumed_at = sim.now
         prev = out / "progress.json"
         if prev.is_file():
@@ -269,20 +301,19 @@ def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
                 for x in json.loads(prev.read_text())["walls"]
                 if x[0] < resumed_at
             ]
-    meta = {
-        "variant": args.variant,
-        "options": vars(type(sc).options) if hasattr(type(sc).options, "__dict__") else None,
-        "t0": args.t0,
-        "t1": args.t1,
-        "seed": args.seed,
-        "arcs": arcs,
-        "walk": walk,
-        "start": vars(sc.start),
-        "inputs": inputs.keys,
-        "build_s": build_s,
-        "resumed_at": resumed_at,
-    }
-    (out / "meta.json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
+        log = out / "resumes.json"
+        resumes = json.loads(log.read_text()) if log.is_file() else []
+        resumes.append({"resumed_at": resumed_at, "build_s": build_s})
+        log.write_text(json.dumps(resumes, indent=1) + "\n")
+    else:
+        meta = {
+            **cond,
+            "conditions": cond,
+            "start": vars(sc.start),
+            "build_s": build_s,
+            "resumed_at": None,
+        }
+        (out / "meta.json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
     print(json.dumps(meta["start"], default=str), flush=True)
     every = float(args.checkpoint_every)
     next_ck = (np.floor((sim.now - args.t0) / every) + 1) * every + args.t0
@@ -293,7 +324,7 @@ def cmd_run(paths: DataPaths, args: argparse.Namespace) -> None:
         walls.append((t, time.perf_counter() - a))
         if sim.now >= next_ck - 1e-9 and not sim.finished:
             b = time.perf_counter()
-            sim.save_checkpoint(ck)
+            sim.save_checkpoint(ck, conditions=cond)
             ck_times.append(time.perf_counter() - b)
             (out / "progress.json").write_text(json.dumps({"walls": walls}) + "\n")
             next_ck += every

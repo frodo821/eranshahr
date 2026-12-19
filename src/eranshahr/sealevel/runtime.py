@@ -42,6 +42,7 @@ stage does not build).
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
@@ -304,6 +305,11 @@ class SeaCrossings(Effect):
     def routing_key(self, t: float) -> Hashable:
         """The step: the graph is rebuilt when it changes."""
         return self.coast.step(t)
+
+    def checkpoint_key(self) -> dict[str, Any]:
+        """What a checkpoint records of this effect (the arcs it adds and how they cost;
+        :mod:`eranshahr.engine.checkpoint`)."""
+        return {"choice": dataclasses.asdict(self.choice), "walk": self.coast.walk is not None}
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
         k = self.coast.step(ctx.t)
