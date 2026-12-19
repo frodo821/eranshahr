@@ -34,14 +34,19 @@ LEVELS = (0, -20, -40, -60, -80, -100, -120)
 H = 3600.0
 
 
-class _CappedView:
-    """The crossing table as the code before the fix saw it for the strait arcs: only
-    the arcs within the cap count as held."""
+class _CappedTable:
+    """The crossing table as the code before the fix saw it for the strait arcs: at the
+    level of :meth:`at`, only the arcs within the cap count as held."""
 
-    def __init__(self, ct: Any, arcs: dict[str, np.ndarray]) -> None:
+    def __init__(self, ct: Any) -> None:
         self._ct = ct
-        self._pairs = np.stack([arcs["src"], arcs["dst"]], 1).astype(np.int64)
         self.spec = ct.spec
+        self._pairs = np.zeros((0, 2), dtype=np.int64)
+
+    def at(self, level: int, ell_m: float, speed: float, time_max_s: Any = None) -> Any:
+        arcs = self._ct.at(level, ell_m, speed, time_max_s)
+        self._pairs = np.stack([arcs["src"], arcs["dst"]], 1).astype(np.int64)
+        return arcs
 
     def pairs_at(self, level: int) -> np.ndarray:
         return self._pairs
@@ -50,27 +55,13 @@ class _CappedView:
         return float(self._ct.time_cap(time_max_s))
 
 
-class _OldCoast:
-    def __init__(self, coast: Any, view: _CappedView) -> None:
-        self.mesh = coast.mesh
-        self.crossings = view
-
-
 def old_arcs(coast: Any, k: int, choice: Any) -> dict[str, np.ndarray]:
-    """The routing's crossing arcs of the code before the fix (efb5ad6)."""
-    from eranshahr.sealevel.runtime import _with_strait_arcs
+    """The routing's crossing arcs of the code before the fix (efb5ad6): the shared
+    :meth:`EraCoast.crossing_arcs` with a table whose held pairs are the capped arcs."""
+    import dataclasses
 
-    ct = coast.crossings
-    arcs = ct.at(k, choice.ell_m, choice.speed, choice.time_max_s)
-    land = coast.land_fraction(k) > 0
-    out: dict[str, np.ndarray] = _with_strait_arcs(
-        arcs,
-        coast.walk,
-        k,
-        land,
-        _OldCoast(coast, _CappedView(ct, arcs)),  # type: ignore[arg-type]
-        choice,
-    )
+    old = dataclasses.replace(coast, crossings=_CappedTable(coast.crossings))
+    out: dict[str, np.ndarray] = old.crossing_arcs(k, choice)
     return out
 
 
@@ -216,7 +207,8 @@ def cmd_compare(paths: DataPaths, a: str, b: str) -> None:
     da, db = paths.cache_dir(OUT, a), paths.cache_dir(OUT, b)
     sa, sb = _snaps(da), _snaps(db)
     rows = []
-    for key in sorted(set(sa) & set(sb), key=lambda k: (k.split("@")[0], float(k.split("@")[1]))):
+    keys = [k for k in set(sa) & set(sb) if "@" in k]
+    for key in sorted(keys, key=lambda k: (k.split("@")[0], float(k.split("@")[1]))):
         x, y = sa[key].astype(np.float64), sb[key].astype(np.float64)
         row: dict[str, Any] = {"key": key, "identical": bool(np.array_equal(x, y))}
         if x.ndim == 1:
