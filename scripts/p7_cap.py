@@ -87,13 +87,18 @@ def variant_changes(name: str) -> dict[str, Any]:
     if name == "stock":  # the owner's candidate, values docs/p7-cap.md §2d
         out["stock"] = True
     if name in INTENSITY_VARIANTS:  # §2f-§2j
-        out["intensity"] = dict(THRESHOLDS) if name.endswith("-g") else {}
-        out["planting"] = "optimal" if name.startswith("int") else "proportional"
-        out["over"] = "land" if name.startswith(("land", "slope", "comb")) else "arable"
+        out["intensity"] = dict(THRESHOLDS) if "-g" in name and "-g0" not in name else {}
+        out["planting"] = "optimal" if name.startswith("int-") else "proportional"
+        out["over"] = "land" if name.startswith(("land", "slope", "comb", "infield")) else "arable"
         if name.startswith("comb"):  # §2k (also combslope-*): all farm workers, seasons
             out["workers"] = "farm"
             out["seasons"] = dict(SEASONS)
             out["steep_upkeep"] = 1.0  # slope through δ (no Δg); no value for f yet
+        if name.startswith("infield"):  # §2n: ∂δ/∂S on the §2k combination
+            out["workers"] = "farm"
+            out["seasons"] = dict(SEASONS)
+            out["steep_upkeep"] = 1.0
+            out["infield"] = dict(INFIELD_VARIANTS[name])
         if name.startswith("combslope"):  # §2m: the erosion-based f
             out["steep_upkeep"] = STEEP_EROSION
         if name.startswith("slope"):
@@ -127,9 +132,18 @@ STEEP_SHIFT = 0.66
 permanently cultivated (Ruthenberg's R > 66); (placeholder; order only: terraces cost labour,
 WOCAT 1411)."""
 
+INFIELD_VARIANTS: dict[str, dict[str, float]] = {
+    "infield-g": {"settlement": 100.0, "reach_km": 1.0, "territory_km": 5.0},
+    "infield-g-d05": {"settlement": 100.0, "reach_km": 0.5, "territory_km": 5.0},
+    "infield-g-d2": {"settlement": 100.0, "reach_km": 2.0, "territory_km": 5.0},
+}
+"""§2n: ``m`` (farm persons per settlement), ``d₀`` (km, the upkeep doubles) and ``d_max``
+(km, the walking limit) of :class:`InfieldParams` (values and sources in §2n)."""
+
 INTENSITY_VARIANTS = (
     "int-g0", "int-g", "prop-g0", "prop-g", "land-g0", "land-g", "slope-g0", "slope-g",
     "comb-g0", "comb-g", "combslope-g0", "combslope-g",
+    *INFIELD_VARIANTS,
 )  # fmt: skip
 SEASONS: dict[str, str] = {
     "rain": "winter", "stream": "winter", "canal": "winter", "qanat": "winter",
@@ -176,7 +190,7 @@ def scenario_for(changes: dict[str, Any]) -> Any:
 
         cp = dataclasses.replace(cp, stock=StockParams())
     if changes.get("intensity") is not None:
-        from eranshahr.systems.cropland import IntensityParams, StockParams
+        from eranshahr.systems.cropland import InfieldParams, IntensityParams, StockParams
 
         sp = StockParams(efficiency=A2_PER_DENSITY * UPKEEP / TAU_S, upkeep=UPKEEP,
                          reversion=1.0 / (UPKEEP * TAU_S))  # fmt: skip
@@ -188,6 +202,9 @@ def scenario_for(changes: dict[str, Any]) -> Any:
             steep_shift=STEEP_SHIFT,
             steep_upkeep=changes.get("steep_upkeep"),
             workers=changes.get("workers", "crops"),
+            infield=(
+                InfieldParams(**changes["infield"]) if changes.get("infield") is not None else None
+            ),
         )
         cp = dataclasses.replace(cp, intensity=ip)
     opts = dataclasses.replace(o, cropland=cp)
@@ -227,6 +244,8 @@ def cmd_window(args: argparse.Namespace) -> None:
     snap_vars: tuple[str, ...] = ("population", "cropland", "labour_shares")
     if changes.get("intensity") is not None:
         snap_vars = (*snap_vars, "cultivation_intensity")
+    if changes.get("infield") is not None:
+        snap_vars = (*snap_vars, "infield_cropland")
     sim = simulate(inputs, scenario_for(changes), seed=args.seed, t0=args.t0, t1=args.t1,
                    snapshot_times=snaps,
                    snapshot_variables=snap_vars)  # fmt: skip

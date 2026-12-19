@@ -1441,9 +1441,11 @@ class ProductionSystem(System):
 
             self.outputs = (*self.outputs, CROPLAND)
             if getattr(self.params.cropland, "intensity", None) is not None:
-                from eranshahr.systems.cropland import INTENSITY
+                from eranshahr.systems.cropland import INFIELD, INTENSITY
 
                 self.outputs = (*self.outputs, INTENSITY)
+                if self.params.cropland.intensity.infield is not None:  # §2n
+                    self.outputs = (*self.outputs, INFIELD)
         if self.params.seasons is not None:  # docs/p7-cap.md §2k
             self.outputs = (*self.outputs, SUMMER_SHARES)
         self.step = 1.0
@@ -2227,11 +2229,15 @@ class ProductionSystem(System):
         steep_upkeep = ip.over == "land" and ip.steep_upkeep is not None
         if steep_upkeep:  # δ_c(x): the steep share costs f times the upkeep (§2j)
             upkeep = upkeep * (self._gentle + (1.0 - self._gentle) * float(ip.steep_upkeep))
+        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
+        g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
+        if ip.infield is not None:  # ∂δ/∂S: the intensity profile around the settlements
+            return self._infield_split(
+                ctx, lam, ref, gross, farm, workers, arable, arable_km2, prev, upkeep, g
+            )
         a_now = stock_step(
             prev, density, float(param(sp.efficiency)), upkeep, float(param(sp.reversion)), ctx.dt
         )
-        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
-        g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
         planted = np.clip(a_now[None, :] - g[:, None], 0.0, 1.0)
         if ip.over == "land" and not steep_upkeep:  # the steep share's threshold (§2i)
             gs = self._gentle
@@ -2273,6 +2279,73 @@ class ProductionSystem(System):
         gross[crops] *= f
         crop_share = f.sum(axis=0) * arable
         return lam, ref, gross, crop_share, a_now
+
+    def _infield_split(
+        self,
+        ctx: SystemContext,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        gross: NDArray[np.float64],
+        farm: NDArray[np.float64],
+        workers: NDArray[np.float64],
+        arable: NDArray[np.float64],
+        arable_km2: NDArray[np.float64],
+        prev: NDArray[np.float64] | None,
+        upkeep: Any,
+        g: NDArray[np.float64],
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
+        """:meth:`_intensity_split` with ``∂δ/∂S`` (``docs/p7-cap.md`` §2n,
+        :func:`~eranshahr.systems.cropland.infield_plant`): the planted shares of ``Ω``
+        from the settlements' intensity profiles, the seed field where a crop is known
+        but not planted. Stores the infield share for :data:`INFIELD`."""
+        from eranshahr.systems.cropland import (
+            StockParams,
+            crop_keys,
+            infield_plant,
+            seed_mask,
+        )
+
+        p = self.params
+        cp = p.cropland
+        ip = cp.intensity
+        if ip.planting != "proportional":
+            raise ValueError("the infield profile needs planting='proportional'")
+        n = len(farm)
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        mass = np.asarray(ctx.mass, dtype=np.float64)
+        safe = np.where(mass > 0, mass, 1.0)
+        sp = ip.stock
+        d_c = float(param(sp.upkeep))
+        stock = StockParams(float(param(sp.efficiency)), d_c, float(param(sp.reversion)))
+        steep = np.broadcast_to(np.asarray(upkeep, dtype=np.float64) / d_c, (n,))
+        big_l, big_r = lam[crops], ref[crops]
+        pot = np.where((big_l > 0) & (big_r > 0), big_l, 0.0)
+        f, a_now, inner = infield_plant(
+            workers, arable_km2, pot, g, steep, prev, stock, ip.infield, ctx.dt
+        )
+        known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
+        seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
+        seed = np.where(
+            seeded,
+            np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
+            0.0,
+        )
+        n_ok = np.maximum((pot > 0).sum(axis=0), 1)
+        f = np.where(pot > 0, np.maximum(f, (seed / n_ok)[None, :]), 0.0)
+        tot = f.sum(axis=0)
+        f = np.where(tot[None, :] > 1.0, f / np.where(tot > 1.0, tot, 1.0)[None, :], f)
+        lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
+        lam[crops] *= f
+        ref[crops] *= f
+        gross[crops] *= f
+        self._infield = inner * arable
+        return lam, ref, gross, f.sum(axis=0) * arable, a_now
 
     def _seasonal(
         self,
@@ -2701,6 +2774,10 @@ class ProductionSystem(System):
             from eranshahr.systems.cropland import INTENSITY
 
             out[INTENSITY] = Update(intensity, land_prov)
+            if p.cropland is not None and p.cropland.intensity.infield is not None:
+                from eranshahr.systems.cropland import INFIELD
+
+                out[INFIELD] = Update(self._infield, land_prov)
         if p.seasons is not None:
             summer = np.zeros((n, len(self.table)))
             if season is not None:

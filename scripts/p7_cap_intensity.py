@@ -55,6 +55,18 @@ def metrics(run: Path, probe: dict[str, Any]) -> dict[str, Any]:
             "nodes_winter_and_summer": int(both.sum()),
             "nodes_two_or_more_crops": int(((sh[:, crops] > 1e-3).sum(axis=1) > 1).sum()),
         }
+        k_in = f"infield_cropland@{t:.1f}"
+        if k_in in snap:  # §2n: the infield (local A >= 0.66) and the outfield, km²
+            inner = snap[k_in] * mass / 1e6
+            row["infield_km2"] = float(inner.sum())
+            row["outfield_km2"] = float((crop * mass / 1e6).sum() - inner.sum())
+        if (run / "known.npz").exists():  # §2n: the knowledge spread (nodes that know)
+            kn = np.load(run / "known.npz")
+            kk = f"known@{t:g}"
+            if kk in kn:
+                row["nodes_knowing"] = {
+                    str(name): int(kn[kk][:, j].sum()) for j, name in enumerate(kn["keys"])
+                }
         k = f"cultivation_intensity@{t:.1f}"
         if k in snap and farming.any():
             a = snap[k][farming]

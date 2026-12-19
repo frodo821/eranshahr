@@ -981,6 +981,36 @@ Bogaard 2004、Clark & Haswell 1970、Ruthenberg 1980、FAO SB24、Kennett・Pip
   European Neolithic societies showed early warning signals of population collapse. *PNAS*, 113, 9751–9756.
   https://doi.org/10.1073/pnas.1602504113 — 本文・Table S2。
 
+### P7 の環境収容力：集落からの距離と維持の費用（`docs/p7-cap.md` §2n・§5.6、2026-12-19 に Crossref で照合して足したもの）
+
+読み方は §2n.1 の表（本文・要旨・二次・読めず）。
+
+- Zimmermann, A., Wendt, K. P., Frank, T., & Hilpert, J. (2009). Landscape archaeology in Central Europe. *Proceedings of the
+  Prehistoric Society*, 75, 1–53. https://doi.org/10.1017/S0079497X00000281 — 本文 p. 4（Vita-Finzi & Higgs の農 5 km・1 時間、
+  狩猟採集 10 km・2 時間の二次、中欧の 750 m）、p. 7・13（LBK の集落群に 7.25 世帯、1 家 8.5 人）。
+- Vita-Finzi, C., & Higgs, E. S. (1970). Prehistoric economy in the Mount Carmel area of Palestine: site catchment analysis.
+  *Proceedings of the Prehistoric Society*, 36, 1–37. https://doi.org/10.1017/S0079497X00013074 — 要旨だけ（数は Zimmermann et al.
+  2009 の二次）。
+- Shukurov, A., et al. (2015). Productivity of premodern agriculture in the Cucuteni–Trypillia area. *Human Biology*, 87(3),
+  235–282. https://doi.org/10.13110/humanbiology.87.3.0235 — arXiv:1505.05121 の版の p. 20（Chisholm 1979 p. 72 と Jarman et al.
+  1982 p. 30 の二次：畑は 5 km 以内、多くは 1–2 km）、p. 30。
+- Bogaard, A. (2004). The nature of early farming in Central and South-east Europe. *Documenta Praehistorica*, 31, 49–58.
+  https://doi.org/10.4312/dp.31.4 — 本文 p. 50–54（世帯あたり 1–2 ha の小さな集約の畑、肥料 30–100 t/ha、強度は家から離れると
+  落ちる：数なし）。Bogaard, A. (2002). 博士論文（Sheffield）p. 39–40・198（Assiros で厩肥を運ぶのは村から約 500 m、Halstead の
+  野外の記録の二次）。
+- Pingali, P. L., & Binswanger, H. P. (1983). *Population density, farming intensity, patterns of labor use and mechanization.*
+  World Bank Discussion Paper ARU 1（DOI なし）— 本文 Table II p. 5（鍬の農の労働：森の休閑 770 時間/ha → 毎年の耕作 3,300 時間/ha、
+  距離の関数ではない）。
+- Stone, G. D. (1991). Settlement ethnoarchaeology: changing patterns among the Kofyar of Nigeria. *Expedition*, 33(1)（DOI なし）
+  — 本文（共同の労働の多くは歩いて 15 分以内）。
+- Birch-Chapman, S., Jenkins, E., Coward, F., & Maltby, M. (2017). Estimating population size, density and dynamics of
+  Pre-Pottery Neolithic villages in the central and southern Levant: an analysis of Beidha, southern Jordan. *Levant*, 49, 1–23.
+  https://doi.org/10.1080/00758914.2017.1287813 — 本文 p. 1（PPN の村 500〜4,000 人、信頼できないとされる）、p. 19（Beidha 約 50–235 人）。
+- 読めなかったもの（値に使わない）：Chisholm (1962/1968) *Rural Settlement and Land Use*（Routledge 2017 版
+  https://doi.org/10.4324/9781315128832）、Stone (1996) *Settlement Ecology*、Stone (1991) *Current Anthropology*
+  https://doi.org/10.1086/203967、Netting (1993) *Smallholders, Householders* https://doi.org/10.1515/9781503622067、Bogaard
+  (2005) *World Archaeology* https://doi.org/10.1080/00438240500094572、Kuijt (2000) https://doi.org/10.1006/jaar.1999.0352。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

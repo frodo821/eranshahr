@@ -42,14 +42,17 @@ from eranshahr.core.uncertain import Param
 
 __all__ = [
     "CROPLAND",
+    "INFIELD",
     "INTENSITY",
     "CroplandParams",
+    "InfieldParams",
     "IntensityParams",
     "StockParams",
     "arable_fraction",
     "area_per_person",
     "crop_keys",
     "cropland_step",
+    "infield_plant",
     "plant_shares",
     "seed_mask",
     "stock_step",
@@ -81,6 +84,124 @@ INTENSITY: Final = "cultivation_intensity"
 dimensionless, how continuously the arable land is worked)."""
 
 
+INFIELD: Final = "infield_cropland"
+"""State: the planted share of the node's area where the local intensity is at least
+:attr:`InfieldParams.infield_intensity` (the infield), ``(N,)`` (:class:`InfieldParams`)."""
+
+
+@dataclass(frozen=True)
+class InfieldParams:
+    """``∂δ/∂S`` (the owner's remark 2026-12-19, ``docs/p7-cap.md`` §2n): the upkeep of a
+    field rises with its distance ``d`` from the settlement, ``δ(d) = δ_c u (1 + d/d₀)``
+    (``u`` the node's steep factor). The farm persons ``N`` of a node live in ``N / m``
+    settlements of ``m``; each works a disc of area ``s_e`` (at most the walking territory
+    ``π d_max²`` or the node's land per settlement) with the labour density
+    ``ℓ(s) ∝ 1/δ̂(s)²`` that maximises the planted area of one crop, so the local
+    intensity is ``A(s) = A₀ / δ̂(s)²`` (``δ̂ = δ/δ_c``); the edge ``s_e`` maximises the
+    food of the year (proportional planting shares at each point). ``A₀`` follows
+    :func:`stock_step` toward its target. Off by default."""
+
+    settlement: float = 100.0
+    """``m``: farm persons per settlement."""
+    reach_km: float = 1.0
+    """``d₀`` (km): the distance at which the upkeep doubles."""
+    territory_km: float = 5.0
+    """``d_max`` (km): the walking limit of a settlement's fields."""
+    grid: int = 32
+    """Rings of the disc (the first inside ``1e-5`` of the territory, then geometric)."""
+    infield_intensity: float = 0.66
+    """``A`` at or above which a field counts as infield (the diagnostic :data:`INFIELD`)."""
+
+    def __post_init__(self) -> None:
+        if self.settlement <= 0 or self.reach_km <= 0 or self.territory_km <= 0:
+            raise ValueError("settlement, reach_km and territory_km must be > 0")
+        if self.grid < 2:
+            raise ValueError(f"grid must be >= 2, got {self.grid}")
+
+
+def infield_plant(
+    workers: NDArray[np.float64],
+    omega_km2: NDArray[np.float64],
+    potential: NDArray[np.float64],
+    thresholds: NDArray[np.float64],
+    steep: NDArray[np.float64],
+    previous: NDArray[np.float64] | None,
+    stock: StockParams,
+    infield: InfieldParams,
+    dt: float = 1.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
+    ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
+
+    ``workers`` farm persons, ``omega_km2`` the area ``Ω``, ``potential`` ``(K, N)`` the
+    crops' food on all of ``Ω`` (the proportional weights), ``thresholds`` ``g_i``,
+    ``steep`` the node's upkeep factor ``u``. With ``k² = upsilon / (κ δ_c²)`` (``A*² / n``
+    of :func:`stock_step`) and ``J(s_e) = ∫₀^{s_e} δ̂⁻² ds``, the budget gives the target
+    ``A₀*² = k² m / J(s_e)``."""
+    w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
+    om = np.asarray(omega_km2, dtype=np.float64)
+    pot = np.asarray(potential, dtype=np.float64)
+    g = np.asarray(thresholds, dtype=np.float64)[:, None]
+    k_crops, n = pot.shape
+    from eranshahr.engine.system import param
+
+    eff, d_c, rev = (float(param(x)) for x in (stock.efficiency, stock.upkeep, stock.reversion))
+    k2 = eff / (rev * d_c**2)
+    m = float(infield.settlement)
+    planted = np.zeros((k_crops, n))
+    infield_share = np.zeros(n)
+    prev = None if previous is None else np.asarray(previous, dtype=np.float64)
+    act = np.flatnonzero((w_n > 0) & (om > 0) & (pot > 0).any(axis=0))
+    if not len(act):
+        target = np.zeros(n)
+        a_out = stock_step(prev, target, eff, d_c, rev, dt)
+        return planted, a_out, infield_share
+    settlements = w_n[act] / m
+    territory = np.minimum(np.pi * infield.territory_km**2, om[act] / settlements)
+    gg = infield.grid
+    # the share of the territory inside ring j: 0, then geometric from 1e-5 to 1 (the
+    # best disc of a small settlement is a tiny share of a walking territory)
+    edges = np.concatenate(([0.0], np.geomspace(1e-5, 1.0, gg)))
+    s_lo = edges[:-1, None] * territory[None, :]
+    s_hi = edges[1:, None] * territory[None, :]
+    ds = s_hi - s_lo  # (G, n_act)
+    d_mid = np.sqrt(0.5 * (s_lo + s_hi) / np.pi)
+    dhat = np.asarray(steep, dtype=np.float64)[act][None, :] * (1.0 + d_mid / infield.reach_km)
+    q = ds / dhat**2
+    big_j = np.cumsum(q, axis=0)  # J at each edge (G, n_act)
+    p_a = pot[:, act]
+
+    def rings(a_centre: NDArray[np.float64], e: NDArray[np.int64]) -> Any:
+        a_loc = a_centre[None, :] / dhat**2
+        inside = np.arange(gg)[:, None] <= e[None, :]
+        a_loc = np.where(inside, a_loc, 0.0)
+        sig = np.clip(a_loc[None, :, :] - g[:, :, None], 0.0, 1.0)  # (K, G, n_act)
+        pk = p_a[:, None, :] * sig
+        tot = pk.sum(axis=0)
+        w = np.where(tot > 0, pk / np.where(tot > 0, tot, 1.0), 0.0)
+        share = w * sig  # planted share of each ring's land per crop
+        return a_loc, share
+
+    best = np.full(len(act), -1.0)
+    best_e = np.zeros(len(act), dtype=np.int64)
+    for e in range(gg):
+        a_c = np.sqrt(k2 * m / big_j[e])
+        _, share = rings(a_c, np.full(len(act), e))
+        food = (p_a[:, None, :] * share * ds[None, :, :]).sum(axis=(0, 1))
+        better = food > best
+        best = np.where(better, food, best)
+        best_e = np.where(better, e, best_e)
+    density = np.zeros(n)  # the labour per km² of the chosen disc, ``m / J``: A₀*² = k² m/J
+    density[act] = m / big_j[best_e, np.arange(len(act))]
+    a_out = stock_step(prev, density, eff, d_c, rev, dt)
+    a_loc, share = rings(a_out[act], best_e)
+    area = (share * ds[None, :, :]).sum(axis=1) * settlements[None, :]
+    planted[:, act] = area / om[act][None, :]
+    inner = (a_loc >= infield.infield_intensity)[None, :, :]
+    infield_share[act] = (share * ds[None, :, :] * inner).sum(axis=(0, 1)) * settlements / om[act]
+    return planted, a_out, infield_share
+
+
 @dataclass(frozen=True)
 class IntensityParams:
     """The owner's equation read with ``A`` as a cultivation intensity (2026-12-19,
@@ -108,6 +229,11 @@ class IntensityParams:
     """With ``over="land"``: ``f``, the upkeep of the steep share (slope ``≥ 0.15``) over
     the gentle share's (§2j). The node's upkeep is ``δ_c (s_g + (1 - s_g) f)`` and no
     threshold shift is used; ``None``: the threshold shift :attr:`steep_shift`."""
+
+    infield: InfieldParams | None = None
+    """``∂δ/∂S`` (§2n): the upkeep rises with the distance from the settlement and the
+    intensity is a profile within the node (:func:`infield_plant`; with
+    ``planting="proportional"``); ``None``: ``A`` uniform on ``Ω``."""
 
     workers: str = "crops"
     """``∂N``: ``"crops"`` (the crop labour, §2f) or ``"farm"`` (all the farm workers,

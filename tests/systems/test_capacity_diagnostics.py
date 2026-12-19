@@ -331,3 +331,62 @@ def test_seasons_without_cropland() -> None:
     from eranshahr.systems.production import SUMMER_SHARES
 
     assert SUMMER_SHARES in sim.state
+
+
+def _stock() -> Any:
+    from eranshahr.systems.cropland import StockParams
+
+    return StockParams(efficiency=2.5e-3 * 165.0 / 25.0, upkeep=165.0,
+                       reversion=1.0 / (165.0 * 25.0))  # fmt: skip
+
+
+def _settle(workers: float, g: float, **kw: Any) -> tuple[Any, Any, Any]:
+    from eranshahr.systems.cropland import InfieldParams, infield_plant
+
+    ip = InfieldParams(**kw)
+    a = None
+    for _ in range(400):  # 400 years: the intensity relaxes at 2/τ_s = 0.08 a year
+        f, a, inner = infield_plant(np.array([workers]), np.array([1e4]), np.array([[1.0]]),
+                                    np.array([g]), np.ones(1), a, _stock(), ip)  # fmt: skip
+    return f, a, inner
+
+
+def test_infield_grows_a_threshold_crop_at_low_density() -> None:
+    """50 farm persons on 10,000 km² (0.005/km²): uniform ``A = √(2.5e-3 n)`` = 0.004 is far
+    below ``g`` = 0.33, but the settlement's fields near home reach it (§2n)."""
+    f, a, inner = _settle(50.0, 0.33)
+    assert np.sqrt(2.5e-3 * 50.0 / 1e4) < 0.33
+    assert f[0, 0] > 0
+    assert a[0] >= 0.66  # the edge is at A = 2g, the centre above it
+    assert 0 < inner[0] <= f[0, 0] + 1e-15
+
+
+def test_infield_closed_form_without_distance_cost() -> None:
+    """With a flat upkeep (``d₀`` huge) one crop is worked on ``s_e = k² m / (4 g²)`` at
+    ``A = 2g`` and planted on ``k² m / (4 g)`` (one settlement of 100: 0.189 km²)."""
+    f, _, _ = _settle(100.0, 0.33, reach_km=1e9, territory_km=1.0)
+    assert f[0, 0] * 1e4 == pytest.approx(2.5e-3 * 100.0 / (4 * 0.33), rel=0.03)
+
+
+def test_infield_distance_cost_shrinks_the_fields() -> None:
+    far, _, _ = _settle(400.0, 0.0, settlement=400.0, reach_km=1e9)
+    near, _, _ = _settle(400.0, 0.0, settlement=400.0, reach_km=0.5)
+    assert 0 < near[0, 0] < far[0, 0]
+
+
+def test_infield_in_a_run() -> None:
+    from eranshahr.systems.cropland import INFIELD, InfieldParams, IntensityParams
+
+    with pytest.raises(ValueError, match="settlement"):
+        InfieldParams(settlement=0.0)
+    ip = IntensityParams(thresholds={"paddy": 0.66}, planting="proportional", workers="farm",
+                         infield=InfieldParams())  # fmt: skip
+    sim = run(years=10.0, density=50e-6, labour_shares=None, cropland=CroplandParams(intensity=ip))
+    c = np.asarray(sim.state[CROPLAND].value)
+    inner = np.asarray(sim.state[INFIELD].value)
+    assert (c > 0).all()
+    assert (inner >= 0).all()
+    assert (inner <= c + 1e-12).all()
+    bad = IntensityParams(workers="farm", infield=InfieldParams())
+    with pytest.raises(ValueError, match="proportional"):
+        run(years=1.0, density=50e-6, labour_shares=None, cropland=CroplandParams(intensity=bad))
