@@ -33,6 +33,17 @@ astronomical years ``1950 + years since present`` (:func:`slice_year`): "present
 taken as 1950 CE, the radiocarbon "BP" convention also used for the sea-level curve
 (``docs/sea-level.md`` §1.2); the record does not define it (要確認).
 
+**Time and ice (checked 2026-12-18, ``docs/p7-fix.md`` §2).** The file's ``time`` values
+are ascending, -120000 .. 0 "years since present", band by band as read here; the land
+ice area of the slices peaks at 26 ka (28.5 M km², north of 60°S) and is smallest in the
+late Holocene (3.65 M km²), as the LGM and the present require. The paper (Methods) sets
+biome 28 where ICE-6G covers the cell "at the relevant points in time" and does not say
+how the ice of the slices before ICE-6G's first frame (26 ka) was made; their ice masks
+resemble the deglacial slices of about the same land area (sea level), and the 120 ka
+slice has 7.95 M km² of ice, 0.64 M km² of it in Fennoscandia (5-40°E, 55-72°N), under an
+interglacial climate (mean BIO1 on those ice cells +0.7 °C). This is in the data, not in
+the reading: the Eemian ice of the 120 ka slice is a property of the record.
+
 **Licence**: the figshare API's licence field is empty for every version, but the
 DataCite records of the dataset DOI (versions 1-4 and the concept DOI), registered by
 figshare, state CC BY 4.0 (checked 2026-12-18). Treated as CC BY 4.0 (attribution); the

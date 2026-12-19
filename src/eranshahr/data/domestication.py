@@ -154,7 +154,9 @@ DOMESTICATION_CENTRES: Final[tuple[DomesticationCentre, ...]] = (
          "Wheeler 1995 (Biol. J. Linn. Soc. 54:271, doi:10.1016/0024-4066(95)90021-7): "
          "no date in the abstract (要確認)"),
         "確認済み",
-        "the Andean herds of the global table (the camelids' highland rule)",
+        "the Andean herds of the global table (the camelids' highland rule); 4,000 kept by "
+        "the owner (2026-12-18) though Yacobaccio 2021 puts the first size change at "
+        "about 7,100 cal BP (docs/p7-agri.md §8)",
     ),
     DomesticationCentre(
         "rice", "Lower Yangtze (Asian rice)", _box(116.0, 28.0, 122.5, 32.5),
@@ -219,14 +221,20 @@ DOMESTICATION_CENTRES: Final[tuple[DomesticationCentre, ...]] = (
     ),
     DomesticationCentre(
         "roots", "South-western Amazonia (manioc)", _box(-67.0, -16.0, -61.0, -10.0),
-        "Manihot esculenta", 7_000.0, (8_000.0, 6_000.0), 10_350.0,
-        (_LARSON + ": Fig. 2 (latest by 7.04 ka)",
+        "Manihot esculenta", 9_000.0, (10_000.0, 7_000.0), 10_350.0,
+        ("Isendahl 2011 (Lat. Am. Antiq. 22:452, doi:10.7183/1045-6635.22.4.452): "
+         "abstract as summarised in docs/p7-agri.md §8 (domesticated manioc spread as "
+         "early as about 10,000 years ago and certainly by 7000 BC, about 9,000 BP; "
+         "available over most of the Neotropics by about 6,500 BP)",
+         _LARSON + ": Fig. 2 (latest by 7.04 ka)",
          "Lombardo et al. 2020 (Nature 581:190, doi:10.1038/s41586-020-2162-7): text and "
          "Fig. 1 (Manihot phytoliths 10,350 cal BP, Llanos de Moxos)",
          "Piperno 2011 (Curr. Anthropol. 52:S453, doi:10.1086/659998): no date in the "
          "abstract (要確認)"),
         "確認済み",
-        "the range ±1,000 years is 【仮置】 (one tick in the figure)",
+        "completion 9,000 BP (Isendahl: certainly by 7000 BC; the owner's decision of "
+        "2026-12-18, was Larson's 7,000); range: Isendahl's earliest (about 10,000) to "
+        "Larson's 7.04 ka",
     ),
     DomesticationCentre(
         "roots", "West Africa (yams)", _box(0.0, 7.0, 6.0, 12.0),

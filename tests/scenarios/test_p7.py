@@ -5,6 +5,8 @@ hunters keep the ice-covered land, the records are written."""
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -17,7 +19,7 @@ from eranshahr.sealevel.tables import SeaLevelTable
 from eranshahr.sealevel.voyages import VoyageParams
 from eranshahr.space.sphere import unit_to_lonlat
 from eranshahr.systems.arrival import region_nodes
-from scenarios.p7 import P7Foragers, P7Inputs, P7Options, simulate
+from scenarios.p7 import P7Farmers, P7Foragers, P7Inputs, P7Options, simulate
 
 MESH = icosphere(3)
 LL = unit_to_lonlat(MESH.nodes)
@@ -79,6 +81,39 @@ def test_p7_scenario_assembly() -> None:
     arrival = next(s for s in sim.systems if s.name == "arrival")
     assert arrival.arrivals()["africa"] == 0.0
     assert NoArcs.fingerprint() != P7Foragers.fingerprint()
+
+
+class FarmersNoArcs(P7Farmers):
+    options = dataclasses.replace(P7Farmers.options, crossing_arcs=False)
+
+
+def test_p7_farmers_assembly() -> None:
+    """The farming window (``docs/p7-crop.md``): every land node starts at the foragers'
+    ``K*``; wheat known from its centre's date grows cropland; cropland only where a crop
+    is known and never on the ice; P7-Z4 holds."""
+    inputs = _inputs()
+    sim = simulate(inputs, FarmersNoArcs, t0=-7060.0, t1=-6960.0)
+    pop0 = np.asarray(sim.state["population"].value).copy()
+    assert (pop0[~OCEAN] > 0).all()
+    assert not pop0[OCEAN].any()
+    sim.run()
+    known = sim.state["known_crops"].value
+    wheat = known.known[:, known.index("winter_cereals")]
+    # cassava (roots, 9,000 BP = -7050) also becomes known inside this window
+    keys = ("winter_cereals", "qanat", "rice", "millet", "roots", "maize", "potato", "date_palm")
+    any_crop = np.zeros_like(wheat)
+    for k in keys:
+        any_crop |= known.known[:, known.index(k)]
+    crop = np.asarray(sim.state["cropland"].value)
+    assert wheat.any()
+    assert crop[wheat].max() > 0.0
+    assert (crop[~any_crop] == 0.0).all()
+    assert (crop[ICE > 0] == 0.0).all()
+    assert not crop[OCEAN].any()
+    for r in sim.recorder.rows("crop_knowledge_z4"):
+        assert r["labour"] == 0.0
+        assert r["early"] == 0
+    assert P7Farmers.fingerprint() != P7Foragers.fingerprint()
 
 
 class EmptyOutcomes:

@@ -806,6 +806,49 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
   https://doi.org/10.1007/s00334-011-0329-8（要確認）。Champion, L., & Fuller, D. Q. (2018). In *Plants and People in the
   African Past* (pp. 529–547). https://doi.org/10.1007/978-3-319-89839-1_23（既存、本文は要確認）。
 
+### P7 の耕地（2026-12-18 に Crossref で照合して足したもの）
+
+値をどこで読んだか（本文・要旨・図・二次の引用）は `docs/p7-crop.md` §1.6。既存の項目（Klein Goldewijk et al. 2017（HYDE
+3.2：§2.3.1・§4.2・§5・Table 6 を本文で読んだ）、Boserup 1965）は上の節のまま。
+
+- Kaplan, J. O., Krumhardt, K. M., Ellis, E. C., Ruddiman, W. F., Lemmen, C., & Klein Goldewijk, K. (2011). Holocene carbon
+  emissions as a result of anthropogenic land cover change. *The Holocene*, 21, 775–791. https://doi.org/10.1177/0959683610386983
+  — 本文 pp. 2–6、Table 1、Fig. 2（1 人あたりの ALCC、図から ±0.2 ha で読んだ）。
+- Kaplan, J. O., Krumhardt, K. M., & Zimmermann, N. (2009). The prehistoric and preindustrial deforestation of Europe.
+  *Quaternary Science Reviews*, 28, 3016–3034. https://doi.org/10.1016/j.quascirev.2009.09.028 （DOI だけ。本文は読めず、
+  Kaplan et al. 2011・2017 の要約で読んだ）
+- Kaplan, J. O., Krumhardt, K. M., Gaillard, M.-J., et al. (2017). Constraining the deforestation history of Europe:
+  evaluation of historical land use scenarios with pollen-based land cover reconstructions. *Land*, 6(4), 91.
+  https://doi.org/10.3390/land6040091 — §2.2（KK10 の関数の要約）。
+- Ruddiman, W. F., & Ellis, E. C. (2009). Effect of per-capita land use changes on Holocene forest clearance and CO2
+  emissions. *Quaternary Science Reviews*, 28, 3011–3015. https://doi.org/10.1016/j.quascirev.2009.05.022 （DOI だけ。値は
+  Kaplan et al. 2011 の引用と図で読んだ）
+- Ellis, E. C., Kaplan, J. O., Fuller, D. Q., Vavrus, S., Klein Goldewijk, K., & Verburg, P. H. (2013). Used planet: a global
+  history. *PNAS*, 110, 7978–7985. https://doi.org/10.1073/pnas.1217241110 — 本文（系ごとの ha/人の数は無い）。
+- Padoch, C. (1982). *Migration and Its Alternatives among the Iban of Sarawak*. Brill. https://doi.org/10.26530/oapen_613337
+  — 本文 p. 61、p. 71、Table 5・7（Freeman 1970 の労働日を引く）。
+- Carneiro, R. L. (1961). Slash-and-burn cultivation among the Kuikuru and its implications for cultural development in the
+  Amazon Basin. *Antropológica*, Suppl. 2, 47–65（DOI 無し、題は要確認。再録（Lyon ed., *Native South Americans*）の本文で
+  読んだ）。Carneiro, R. L. (1983). The cultivation of
+  manioc among the Kuikuru of the Upper Xingú. In *Adaptive Responses of Native Amazonians* (pp. 65–111). Academic Press.
+  https://doi.org/10.1016/b978-0-12-321250-4.50007-5 （断片だけ）
+- FAO (1974). *Shifting Cultivation and Soil Conservation in Africa*. FAO Soils Bulletin 24（DOI 無し）— 本文：Ruthenberg の章
+  pp. 99–102（R の定義、伐開の 179–450 時間/ha）、p. 82（Conklin 1957 の引用）、p. 83（Ozbilen 1971 の引用）、Table 6。
+  Conklin, H. C. (1957). *Hanunóo Agriculture*. FAO Forestry Development Paper 12（DOI 無し、原本は読めず）。Ruthenberg, H.
+  (1980). *Farming Systems in the Tropics* (3rd ed.). Clarendon（DOI 無し、FAO Forestry Paper 50（1984）p. 5 の引用で読んだ）。
+- Denevan, W. M. (1992). 石斧と金属の斧の焼畑についての論文（原文の書誌は**要確認**、DOI 無し）。ポルトガル語訳
+  *Amazônica* 2(2), 2010, pp. 361–365 で Carneiro 1979b の石斧の数を読んだ（二次）。Saraydar, S., & Shimada, I. (1971). A quantitative comparison of efficiency between a stone axe and a
+  steel axe. *American Antiquity*, 36, 216–217. https://doi.org/10.2307/278680 （DOI だけ）
+- Poorter, L., et al. (2016). Biomass resilience of Neotropical secondary forests. *Nature*, 530, 211–214.
+  https://doi.org/10.1038/nature16512 — 要旨（90 % の回復まで中央値 66 年）。
+- FAO & IIASA (2021). *Global Agro-Ecological Zones version 4 (GAEZ v4): Model documentation*. FAO.
+  https://doi.org/10.4060/cb4744en — 本文 p. 17、pp. 108–109、Table 6-14、付表 A6-8.1（勾配の階級と低投入の適否）。
+- 照合したが本文を読めなかったもの（労働日の値は要確認）：Halstead, P. (2014). *Two Oxen Ahead*. Wiley.
+  https://doi.org/10.1002/9781118819333 ；Bogaard, A. (2004). *Neolithic Farming in Central Europe*. Routledge.
+  https://doi.org/10.4324/9780203358009 ；Bray, F. (1986). *The Rice Economies*. University of California Press.
+  https://doi.org/10.1525/9780520914933 ；Boserup, E. (2014 再刊). *The Conditions of Agricultural Growth*. Routledge.
+  https://doi.org/10.4324/9781315070360 （休閑の段 pp. 15–16 は Kumar 1973 の引用で読んだ）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

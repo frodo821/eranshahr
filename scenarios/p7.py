@@ -106,6 +106,7 @@ from eranshahr.systems import (
 )
 from eranshahr.systems.arrival import ArrivalSystem, region_nodes
 from eranshahr.systems.common import CARRYING_CAPACITY, FAMINE_THRESHOLD, POPULATION
+from eranshahr.systems.cropland import CroplandParams
 from eranshahr.systems.livelihoods_world import (
     SUMMER_RAIN_SHARE,
     WORLD_LIVELIHOODS,
@@ -115,12 +116,14 @@ from eranshahr.systems.livelihoods_world import (
 
 __all__ = [
     "AFRICA_POINT",
+    "P7Farmers",
     "P7Foragers",
     "P7Inputs",
     "P7Options",
     "StartRecord",
     "p7_inputs",
     "simulate",
+    "with_gentle_slopes",
 ]
 
 AFRICA_POINT: Final = (20.0, 5.0)
@@ -157,6 +160,16 @@ class P7Options:
     """``f`` (design §6)."""
     start_total: tuple[float, float] = (1e5, 1e6)
     """The range of the start's total (design §6, owner's decision)."""
+    start: str = "africa"
+    """``"africa"`` (design §6) or ``"land"``: ``f K*`` on every land node at ``t0``, the
+    total not clipped (a window that starts after the dispersal, ``docs/p7-crop.md``)."""
+    agriculture: bool = False
+    """P7-4's crop knowledge (``docs/p7-agri.md`` §7): production reads ``known_crops``,
+    the exchange and migration record their flows, the :class:`CropKnowledge` system with
+    its defaults runs after migration."""
+    cropland: Any = None
+    """The cropland from farm labour (``docs/p7-crop.md``): a
+    :class:`~eranshahr.systems.cropland.CroplandParams` (``None``: the cropland layer, 0)."""
     voyages: VoyageParams | None = None
     """Option E (``docs/p7-seafaring.md`` §10.1; ``None``, the default: off): the crossing
     arcs between land components leave the routing and crossings become discrete voyages
@@ -308,10 +321,14 @@ class P7Foragers(Scenario):
                 state_grain="elite",
                 active_nodes=o.active_nodes,
                 ice_layer=ICE_FRACTION.name,
+                crop_knowledge=o.agriculture,
+                cropland=o.cropland,
             ),
             "demography": DemographyParams(famine_threshold=famine, spin_up=SPIN_UP),
-            "local_exchange": LocalExchangeParams(),
-            "migration": MigrationParams(famine_threshold=famine, cutoff=o.cutoff),
+            "local_exchange": LocalExchangeParams(record_flows=o.agriculture),
+            "migration": MigrationParams(
+                famine_threshold=famine, cutoff=o.cutoff, record_flows=o.agriculture
+            ),
         }
 
     def _start_component(self, t: float) -> int | None:
@@ -336,12 +353,18 @@ class P7Foragers(Scenario):
         if o.voyages is not None:
             vp = dataclasses.replace(o.voyages, demography=sp["demography"])
             voyages = (SeaVoyages(coast, self.voyage_outcomes(), vp),)
+        farming: tuple[System, ...] = ()
+        if type(self).options.agriculture:
+            from eranshahr.systems import CropKnowledge, CropKnowledgeParams
+
+            farming = (CropKnowledge(CropKnowledgeParams()),)
         return (
             SeaLevelSystem(coast),
             ProductionSystem(sp["production"]),
             DemographySystem(sp["demography"]),
             LocalExchange(sp["local_exchange"]),
             Migration(sp["migration"]),
+            *farming,
             *voyages,
             ArrivalSystem(
                 self._regions,
@@ -358,9 +381,12 @@ class P7Foragers(Scenario):
         """The ``africa`` region's nodes with land in mainland Africa's component."""
         coast = self.inputs.coast
         k = coast.step(t0)
+        land = coast.land_fraction(k) > 0
+        if type(self).options.start == "land":
+            out_l: NDArray[np.intp] = np.flatnonzero(land).astype(np.intp)
+            return out_l
         comp = coast.components(k)
         c0 = comp[self._africa_node()]
-        land = coast.land_fraction(k) > 0
         nodes = self._regions["africa"]
         out: NDArray[np.intp] = nodes[(comp[nodes] == c0) & land[nodes]].astype(np.intp)
         return out
@@ -371,7 +397,9 @@ class P7Foragers(Scenario):
         from eranshahr.engine import Simulation
 
         sp = self.system_params(p)
-        prod = dataclasses.replace(sp["production"], active_nodes=False)
+        prod = dataclasses.replace(
+            sp["production"], active_nodes=False, crop_knowledge=False, cropland=None
+        )
         seed = np.zeros(world.mesh.n_nodes)
         seed[self.start_nodes(t0)] = 1.0
         probe = Simulation(
@@ -396,7 +424,7 @@ class P7Foragers(Scenario):
         cap = float(k_star[nodes].sum())
         lo, hi = o.start_total
         f = o.start_share
-        if cap > 0 and not lo <= f * cap <= hi:
+        if o.start == "africa" and cap > 0 and not lo <= f * cap <= hi:
             f = (lo if f * cap < lo else hi) / cap
         pop = np.zeros(world.mesh.n_nodes)
         pop[nodes] = f * k_star[nodes]
@@ -411,6 +439,45 @@ class P7Foragers(Scenario):
             component=int(coast.components(coast.step(t0))[self._africa_node()]),
         )
         return {POPULATION: pop}
+
+
+GENTLE_SLOPE: Final = "slope_fraction_below[0.15]"
+"""The share of a node with slopes below 0.15 m/m (the sub-node terrain product; all of
+the node's area, so the shelves a low sea leaves dry count too)."""
+
+
+class P7Farmers(P7Foragers):
+    """A window with farming (``docs/p7-crop.md``): P7-4's crop knowledge and the cropland
+    from farm labour (its defaults; the gentle-slope share bounds the arable land where
+    that layer is given, :func:`with_gentle_slopes`), started with the foragers' own
+    ``K*`` on every land node (``start="land"``, ``f`` = 1). Not the design's run from
+    -120 kyr."""
+
+    options = P7Options(
+        start="land",
+        start_share=1.0,
+        agriculture=True,
+        cropland=CroplandParams(slope_layer=GENTLE_SLOPE),
+    )
+
+
+def with_gentle_slopes(inputs: P7Inputs, paths: DataPaths) -> P7Inputs:
+    """``inputs`` with :data:`GENTLE_SLOPE` on the P7 mesh among the static layers (for
+    ``CroplandParams(slope_layer=GENTLE_SLOPE)``); only that layer, so the global rules
+    that read the ``land_slope_fraction_below`` layers keep their defaults."""
+    from eranshahr.data.world import GlobalDataConfig, build_global_products
+    from eranshahr.data.world_area import P7_WORLD, SUBGRID_TERRAIN, build_world_area
+
+    config = dataclasses.replace(P7_WORLD, layers=(SUBGRID_TERRAIN,))
+    products = build_global_products(
+        paths, GlobalDataConfig(hyde_layers=()), missing="skip", progress=None
+    )
+    area = build_world_area(config, paths, missing="skip", products=products)
+    if GENTLE_SLOPE not in area.layers:
+        raise RuntimeError(f"no {GENTLE_SLOPE} on the P7 mesh (sub-node terrain missing)")
+    base = inputs.base.with_layer(area.layers[GENTLE_SLOPE])
+    keys = {**inputs.keys, "gentle_slope": GENTLE_SLOPE}
+    return dataclasses.replace(inputs, base=base, keys=keys)
 
 
 def simulate(

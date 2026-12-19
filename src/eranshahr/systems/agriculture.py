@@ -31,9 +31,10 @@ Knowledge is never lost (【仮置】). The system runs after migration, so prod
 year's new knowledge from the next year: a crop is farmed only after its date (P7-Z4).
 
 The spread is not given a speed: it is what the model's movement makes of it (the
-exchange's mobility, the famine and war migration, the crops' carrying capacities). The
-three numbers ``s_min``, ``I_min``, ``I_0`` are 【仮置】 (orders of magnitude, never chosen
-from results; the farming front's speed is a criterion, P7-R4, not a target).
+exchange's mobility, the famine and war migration, the crops' carrying capacities).
+``s_min`` and ``I_min`` are 【仮置】; ``I_0`` (10, band 3-35) is the order of magnitude of
+Fort 2012's conversion rate (owner's decision of 2026-12-18); none is chosen from results
+(the farming front's speed is a criterion, P7-R4, not a target).
 
 **P7-Z4** (:func:`z4_violations`, a table column every year): the farm labour in a
 livelihood whose key is not known at the node, and the nodes knowing a key before its
@@ -66,6 +67,7 @@ from eranshahr.systems.movement import EXCHANGE_FLOWS, MIGRATION_FLOWS, Exchange
 
 __all__ = [
     "CARRIERS",
+    "INFLOW_SCALE_BAND",
     "KNOWN_CROPS",
     "CropKnowledge",
     "CropKnowledgeParams",
@@ -98,6 +100,11 @@ class KnownCrops:
         return out
 
 
+INFLOW_SCALE_BAND: Final = (3.0, 35.0)
+"""The sensitivity band of ``I_0`` (:attr:`CropKnowledgeParams.inflow_scale`): Fort's
+``T / C`` range rounded (owner's decision of 2026-12-18)."""
+
+
 @dataclass(frozen=True)
 class CropKnowledgeParams:
     """Parameters (module docstring; the three numbers 【仮置】, ``docs/p7-agri.md`` §3)."""
@@ -117,9 +124,16 @@ class CropKnowledgeParams:
     (the owner's decision of 2026-12-18, proposed after the trial's speeds were seen: a
     per-step threshold depends on the time step, the hazard ``1 - exp(-I/I_0)`` does not;
     ``docs/p7-agri.md`` §3). The design's 1 person a year remains a choice."""
-    inflow_scale: Param = 100.0
-    """``I_0`` (persons a year): carriers arriving whose knowledge takes hold with
-    probability ``1 - 1/e`` within the year (a band to a few households; 【仮置】)."""
+    inflow_scale: Param = 10.0
+    """``I_0`` (persons a year, i.e. carrier-years per year): carriers arriving whose
+    knowledge takes hold with probability ``1 - 1/e`` within the year. 10, band 3 and 35
+    (the owner's decision of 2026-12-18; was 100 【仮置】): from Fort 2012 (PNAS 109:18669),
+    a farmer at the front converts ``C`` = 1.0-10.9 foragers per generation ``T`` = 29-35
+    years (Pinhasi, Fort & Ammerman 2005); reading "the first conversion makes the key
+    known", one carrier present for a year gives the hazard ``C / T`` and
+    ``I_0 = T / C`` = 29/10.9-35/1.0 ≈ 2.7-35 carrier-years (``docs/p7-fix.md`` §5).
+    An order of magnitude: Fort's ``C`` is foragers taking up farming, not farmers taking
+    up a new crop."""
     exchange: str = "one_way"
     """Which of local exchange's flows carry knowledge (``exchange_flows``):
     ``"one_way"`` (the dispersal both ways along an edge, whose difference is the net

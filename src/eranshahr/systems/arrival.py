@@ -24,12 +24,11 @@ only a threshold in persons is meaningful).
 **Z checks of the population** (each year, table ``p7``):
 
 - ``z1_water``: persons on nodes without land in the sea-level table (``table_land_fraction``
-  = 0): must be 0 under every reading of P7-Z1.
-- ``z1_ice_full``: persons on nodes with ``ice_fraction`` >= 1 (the literal P7-Z1 of
-  criteria v1.2 counts these; under the owner's ice rule of 2026-12-18 foragers may live
-  there, ``docs/p7-forage.md`` §2).
-- ``on_ice``: ``Σ P ice`` (persons on the ice-covered share of the land, the D of the
-  amended reading).
+  = 0): **P7-Z1** (criteria v1.3), must be 0.
+- ``z1_ice_full``: persons on nodes with ``ice_fraction`` >= 1, and ``on_ice``: ``Σ P ice``
+  (persons on the ice-covered share of the land): **P7-D3** (v1.3, recorded only; under
+  the owner's ice rule of 2026-12-18 foragers may live there, ``docs/p7-forage.md`` §2).
+  v1.2's P7-Z1 counted ``z1_ice_full`` too. ``z1_ice_half`` (``ice`` >= 0.5) is a D.
 - ``off_start``: persons outside the land component of the start (Africa's at the year's
   step): who crossed water.
 """
