@@ -1448,9 +1448,15 @@ class ProductionSystem(System):
                     self.outputs = (*self.outputs, INFIELD)
                 ip = self.params.cropland.intensity
                 if getattr(ip, "fallow", None) is not None or getattr(ip, "burn", None) is not None:
-                    from eranshahr.systems.fallow import CROPPED, FALLOW, FERTILITY, VEGETATION
+                    from eranshahr.systems.fallow import (
+                        CROPPED,
+                        FALLOW,
+                        FERTILITY,
+                        OMEGA,
+                        VEGETATION,
+                    )
 
-                    self.outputs = (*self.outputs, CROPPED, FALLOW, VEGETATION, FERTILITY)
+                    self.outputs = (*self.outputs, CROPPED, FALLOW, VEGETATION, FERTILITY, OMEGA)
         if self.params.seasons is not None:  # docs/p7-cap.md §2k
             self.outputs = (*self.outputs, SUMMER_SHARES)
         self.step = 1.0
@@ -1460,6 +1466,7 @@ class ProductionSystem(System):
         self._full_memo: _LandMemo | None = None  # the intensity's land on all arable
         self._gentle: NDArray[np.float64] = np.ones(0)  # the intensity over the land
         self._fallow_out: dict[str, NDArray[np.float64]] | None = None  # docs/p7-burn.md
+        self._omega: NDArray[np.float64] = np.ones(0)
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
         self._neighbours: Any = None
@@ -2237,6 +2244,7 @@ class ProductionSystem(System):
             upkeep = upkeep * (self._gentle + (1.0 - self._gentle) * float(ip.steep_upkeep))
         names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
+        self._omega = arable  # Ω's share of the node (a diagnostic of docs/p7-burn.md)
         if ip.infield is not None:  # ∂δ/∂S: the intensity profile around the settlements
             return self._infield_split(
                 ctx, lam, ref, gross, farm, workers, arable, arable_km2, prev, upkeep, g
@@ -2400,6 +2408,7 @@ class ProductionSystem(System):
             CROPPED,
             FALLOW,
             FERTILITY,
+            OMEGA,
             VEGETATION,
             fallow_step,
             regrowth_rate,
@@ -2453,6 +2462,7 @@ class ProductionSystem(System):
         else:
             out[VEGETATION] = np.zeros(n)
             out[FERTILITY] = np.zeros(n)
+        out[OMEGA] = np.asarray(self._omega, dtype=np.float64)
         self._fallow_out = out
         return cropped
 

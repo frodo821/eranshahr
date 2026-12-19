@@ -45,6 +45,7 @@ __all__ = [
     "CROPPED",
     "FALLOW",
     "FERTILITY",
+    "OMEGA",
     "VEGETATION",
     "BurnParams",
     "FallowParams",
@@ -64,6 +65,8 @@ FALLOW: Final = "fallow_land"
 FERTILITY: Final = "burn_fertility"
 """State: ``θ`` per node, ``(N,)`` (1/yr), the fertility of the year's burning (it enters
 the next year's ``Ȧ``)."""
+OMEGA: Final = "intensity_land"
+"""State (diagnostic): ``Ω``'s share of the node, ``(N,)``."""
 VEGETATION: Final = "vegetation"
 """State: ``x = V/V_eq`` per node, ``(N,)``, as a share of ``Ω`` (``x ≤ u``)."""
 

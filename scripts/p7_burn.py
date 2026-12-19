@@ -69,7 +69,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "both-h": {"fallow": True, "burn": EPSILON, "width": True},
 }
 """docs/p7-burn.md §2."""
-EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility")
+EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
 
 
 def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
