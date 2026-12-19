@@ -73,6 +73,16 @@ def _make_remote(runner_path: str) -> Any:
         work = _Path("/work")
         data = work / "data"
         runner.link_data(_Path("/inputs"), data)
+        # files a script reads at a fixed absolute path (uploaded under abs/<path>)
+        absroot = _Path("/inputs/abs")
+        if absroot.is_dir():
+            for dp, _dn, fns in _os.walk(absroot):
+                for fn in fns:
+                    src = _Path(dp) / fn
+                    dst = _Path("/") / src.relative_to(absroot)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if not dst.exists():
+                        dst.symlink_to(src)
         job = runner.ScriptJob.from_json(job_json)
         (work / "job.json").write_text(_json.dumps(job_json))
         env = {**_os.environ, **runner.FIXED_ENV, runner.DATA_DIR_ENV: str(data)}
@@ -145,6 +155,7 @@ class ModalExecutor:
         cpu: float = CPU,
         memory_mib: int = MEMORY_MIB,
         timeout_s: int = TIMEOUT_S,
+        inputs: bool = True,
     ) -> None:
         import eranshahr.executors as ex
 
@@ -153,6 +164,8 @@ class ModalExecutor:
         self.cpu = cpu
         self.memory_mib = memory_mib
         self.timeout_s = timeout_s
+        self.inputs = inputs
+        """Mount the inputs Volume (False: a job that reads no data, nothing uploaded)."""
         self._image: Any = None
 
     # -- image ----------------------------------------------------------------------------
@@ -178,13 +191,15 @@ class ModalExecutor:
         import modal
 
         app = modal.App(APP_NAME)
-        inputs = modal.Volume.from_name(INPUTS_VOLUME).read_only()
         results = modal.Volume.from_name(RESULTS_VOLUME, create_if_missing=True)
+        volumes: dict[str, Any] = {"/results": results}
+        if self.inputs:
+            volumes["/inputs"] = modal.Volume.from_name(INPUTS_VOLUME).read_only()
         image = self.image(tree)
         self._image = image
         fn = app.function(
             image=image,
-            volumes={"/inputs": inputs, "/results": results},
+            volumes=volumes,
             cpu=self.cpu,
             memory=self.memory_mib,
             timeout=self.timeout_s,
@@ -236,7 +251,10 @@ class ModalExecutor:
                 "runner_sha256": _sha(self.runner_file),
             },
             "request": {"cpu": self.cpu, "memory_mib": self.memory_mib},
-            "volumes": {"inputs": INPUTS_VOLUME, "results": RESULTS_VOLUME},
+            "volumes": {
+                "inputs": INPUTS_VOLUME if self.inputs else None,
+                "results": RESULTS_VOLUME,
+            },
             "env": dict(FIXED_ENV),
         }
         (run_dir / "job.json").write_text(json.dumps(job.to_json(), indent=1) + "\n")

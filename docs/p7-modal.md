@@ -15,16 +15,21 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
    入口 `modal`）。仕事は「ある commit の台本の `main()` を引数つきで 1 回呼ぶ」。イメージは**その commit の追跡されたファイルと
    その `uv.lock`** から作るので、p7-burn・p7-drift の commit をそのまま回せる。結果は `data/cache/runs/` の**新しい**場所に戻り、
    `meta.json` に backend・イメージ・commit・機械を書く（§2）。
-2. **入力の監査で止まった**（§3）：P7 の窓は出典の条件が**はっきりしない**入力を読む（Spratt & Lisiecki 2016 の海面の積み重ね：
-   リポジトリでは「ライセンスの記載なし、確かめるまで制限つき、手元だけ」）。指示どおり**何も上げていない**。さらに P7 の窓は
-   Reba et al. 2016 の city seeds の**付属の JSON**（データではなく出所の記録）を読む。Reba は上げない。Modal の作業場は所有者の
-   他に 2 人の member がいる（Volume は作業場の全員から見える）。
-3. **決定性の試験**（§4）：許容は事前に登録した（§4.2）。P7 の窓と漂流の小さな束は入力を上げられないので**手元だけ**回した
-   （Modal の側は所有者の決定の後）。データを読まない smoke の仕事（`scripts/modal_smoke.py`）で、Modal の 2 回のビット同一と
-   手元との差を測った（§4.4）。
-4. **費用と時間**（§5）：Modal の価格は modal.com/pricing から読んだ（2026-12-20）。smoke の実測と、p7-burn の 8 窓と漂流の
-   段階 1・2 の見積もり。
-5. **所有者に決めてほしいこと**は §7（推奨を先に）。
+2. **上げたもの**（§3）：仕事が読むファイルだけ、私的な Volume `eranshahr-inputs` に **899 ファイル、3.29 GiB**。Reba は上げて
+   いない（P7 の窓は Reba と HydroRIVERS が無くても**値が全く同じ**と手元で確かめた）。`cache/hyde35` は読みも触りもしない。
+   最初は条件のはっきりしない入力（Spratt 2016）で止まったが、所有者の決定（2026-12-20：自分の私的な Volume は再配布ではない、
+   監査は不要、止まるのは約 50 GB）で上げた。
+3. **決定性**（§4、許容は事前登録）：
+   - (i) Modal で同じ仕事を 2 回：P7 の窓（300 年）と smoke は**ビット同一**（P7 は片方がプリエンプトされて再実行された後でも）。
+   - (ii) 手元の macOS（arm64）対 Modal（x86_64）：smoke は**通る**（合計の相対差 ≤ 1e-15）。P7 の窓は**落ちる**：世界の人口の
+     相対差は最大 **1.6e-6**（許容 1e-9）。最初の記録（25 年後）から違い、ノードでは最大 28 %（人の少ないノード）。作物を知る
+     ノードは同じ。
+   - 漂流の小さな束は Modal で**動かない**：p7-drift の `window_flow` の検査（窓の成分の面積がキャッシュの全球の系と**ビット
+     単位で同じ**こと）が x86 で落ちる。キャッシュは arm64 で作られた（§4.4）。
+4. **費用と時間**（§5）：Modal の 1 コアは手元の M2 Pro の約 1.7 倍遅い（P7 の窓）。smoke の全費用は数セント。見積もり：p7-burn
+   の 8 窓は 8 並列で約 4 時間・約 3 ドル（プリエンプトの再実行で最大その 2 倍）。漂流の段階 1 は 12 か月並列で約 3 時間・約 4 ドル、
+   段階 2 は約 10 ドル（どちらも漂流の検査の扱いを決めた後）。
+5. **所有者に決めてほしいこと**は §7（推奨を先に）。本番の実行はまだしていない。
 
 ## 2. 作ったもの（実装の性質）
 
@@ -67,10 +72,12 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
     失敗する：上げ忘れが黙って別の計算にならない）。
   - 出力：Volume `eranshahr-results` の `<仕事の ID>/` に書き、手元へ落とし、容器の SHA-256 と照らす。
   - `run`（待つ）、`spawn`＋`collect`（本番向け：手元が眠っても続く）、`probe`（容器の機械と数値の庫）。
-  - 1 仕事 = 1 容器（1 関数の呼び出し）。CPU 1 物理コア、メモリ 4 GiB（P7 の窓。漂流は 6–8 GiB を見込む）。
-- `volume.py`：上げる計画。`reads.json` の和集合を、大きさとライセンス（付属の JSON の `licence`、無ければ監査の表）つきで
-  並べ、Reba・`cache/hyde35`・ライセンス不明・制限つき／記載なし（所有者の決定が無いもの）があれば**上げない**。合計の上限
-  （既定 5 GB）を越えても上げない。
+  - 1 仕事 = 1 容器（1 関数の呼び出し）。CPU 1 物理コア、メモリ 4 GiB で試した（P7 の窓の Modal での最大 RSS は 4.6 GB：
+  本番は 6 GiB を勧める。漂流は 6–8 GiB）。
+- `--no-inputs`：データを読まない仕事（入力の Volume を付けない）。`--exclude`（手元）：データの項目を除いて回す。
+- `volume.py`：上げる計画。`reads.json` の和集合（と、読まれた付属の JSON の `.npz`、§3.1）を、大きさとライセンス（付属の
+  JSON の `licence`、無ければ監査の表、記録のため）つきで並べる。Reba・`cache/hyde35` があれば**上げない**。合計が上限（既定
+  50 GB、所有者の止まる線）を越えても上げない。同じ大きさで既にあるファイルは送り直さない。
 - `compare.py`：二つの run の出力を**値で**比べる（`.npy`・`.npz`・Parquet の配列、JSON の数と文字。時間・メモリ・コードの版・
   データの道の記録は飛ばす）。事前登録の判定（§4.2）。
 - 命令：`uv run --group modal python -m eranshahr_modal {run,spawn,collect,probe,plan-upload,compare}`（§6）。
@@ -89,47 +96,86 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
 手元で同じ仕事を回し（`local` 実行器、読んだファイルの記録つき）、`reads.json` を集めた：
 
 - P7 の窓：`data/cache/runs/p7modal-local-win300b/reads.json`（p7-burn e62fe13、`both`、−7,200 → −6,900、種 0）。
-- 漂流：`data/cache/runs/p7modal-local-drift-m07/reads.json`（p7-drift 6d7043a、段階 1、7 月、組の 0.1 %）。
+- Reba・HydroRIVERS 抜き：`data/cache/runs/p7modal-local-win300-noreba2/`（`--exclude cache/reba2016 raw/reba2016
+  cache/hydrorivers raw/hydrorivers`）。**出力の値は全て `p7modal-local-win300b` と同じ**（`meta.json` の `inputs` の鍵も同じ）。
+  `build_global_products(..., missing="skip")` が二つの製品を飛ばすだけで、P7 の窓はそれを使わない（**検証済み**、300 年）。
+  - 途中の試み `p7modal-local-win300-noreba`（`raw/` を残した）は、Reba と HydroRIVERS の製品を生のファイルから作り直した
+    （私的な場所の中、本物のキャッシュには書いていない）。値は同じだった。run の場所の `work/` に作り直した製品が残っている
+    （手元だけ、コミットしない、消していない）。
+- 漂流：`data/cache/runs/p7modal-local-drift10/reads.json`（p7-drift 6d7043a、段階 1、7 月、10 組）。外の固定の道
+  `/Volumes/Transcend/eranshahr-data/work/ocean6-global`（`scripts/ocean7_global.py` の `WORK`）も読む：記録は `abs:` で残し、
+  Volume では `abs/<道>` に置き、容器の中で同じ絶対の道に記号リンクを張る。
+- 記録は `open` を見る。キャッシュは付属の JSON を読むとき製品の `.npz` が**あるか**を `stat` で確かめる（記録に残らない）：
+  1 回目の Modal の実行が Natural Earth の製品が無いと落ちた（`p7modal-modal-win300-{a,b}`、`p7modal-modal-drift10-{a,b}`）。
+  そこで、読まれた付属の JSON の `.npz` も上げる（`ocean-global` を除く：索引として読むだけ）。
 
-（`data/cache/runs/p7modal-local-win300/` は道の誤りで台本が起動しなかった最初の試み。消していない。）
+（`data/cache/runs/p7modal-local-win300/` は道の誤りで台本が起動しなかった最初の試み。`p7modal-local-drift-m07/` は §4.2 の
+訂正の前の漂流の試み。どちらも消していない。）
 
 ### 3.2 P7 の窓が読むもの（観測事実、278 項目、データの本体 1.19 GiB）
 
 | 場所 | 大きさ | 出典とライセンス（リポジトリの記載） | 判定 |
 |---|---|---|---|
-| `cache/sealevel/crossings-e611…npz` | 809 MiB | 付属の JSON なし。配列に `time`・`era`・`month`・`speeds`：ETOPO（CC0）の海面の段、GLORYS12（Copernicus Marine、帰属のみ）の海流、Spratt & Lisiecki 2016 の時刻からの派生と読める（**要確認**：作りのコードまでは追っていない） | 下の Spratt 次第 |
+| `cache/sealevel/crossings-e611…npz` | 809 MiB | 付属の JSON なし。配列の `spec`：ETOPO 60″（CC0）の海面の段と、`ocean-global` の海流の解（GLORYS12、Copernicus Marine、帰属のみ）からの渡海の弧（`time` は渡る時間の秒、暦の時ではない） | 可（帰属） |
 | `cache/sealevel/walk-650d…npz` | 119 MiB | ETOPO 15″（CC0）の海峡の歩く表（`docs/p7-fix.md`） | 可 |
 | `cache/etopo/subgrid_terrain-f6bc…npz` | 89 MiB | ETOPO 2022（CC0）＋ Natural Earth の陸（public domain） | 可 |
-| `cache/sealevel/table-686f…npz` | 71 MiB | ETOPO（CC0） | 可 |
+| `cache/sealevel/table-686f…npz` | 71 MiB | ETOPO 60″（CC0）の海面の表（`spec` の `bed`） | 可 |
 | `cache/etopo/elevation-f6e9…npz` | 36 MiB | ETOPO（CC0） | 可 |
 | `cache/sealevel/fishing-5ad0…npz` | 29 MiB | ETOPO（CC0） | 可 |
 | `cache/fields/palaeo-*`（5 枚） | 68 MiB | CHELSA-TraCE21k（CC BY-SA 4.0 として扱う、記載が曖昧）＋ Beyer et al. 2020（CC BY 4.0、DataCite。「再配布の前に要確認」） | 条件つき可（帰属・SA） |
 | `cache/meshes/p7-638f…npz`、`cache/fields/elevation-5990…npz` | 2 MiB | メッシュ・ETOPO | 可 |
-| `cache/spratt2016/stack-5705…npz`、`raw/spratt2016/spratt2016-noaa.txt` | 0.1 MiB | Spratt & Lisiecki 2016（NOAA/NCEI）：**ライセンスの記載なし（要確認）。確かめるまで制限つき、手元だけ**（`data/sources/spratt.py`） | **不明 → 止まる** |
+| `cache/spratt2016/stack-5705…npz`、`raw/spratt2016/spratt2016-noaa.txt` | 0.1 MiB | Spratt & Lisiecki 2016（NOAA/NCEI）：**ライセンスの記載なし（要確認）。確かめるまで制限つき、手元だけ**（`data/sources/spratt.py`） | 記載なし。最初はここで止まった（§1 の 2）。所有者の決定で上げた |
 | 付属の JSON（`beyer2020`・`chelsa`・`etopo`・`hydrorivers`・`naturalearth`・`ocean-global` 約 250・`spratt2016`・**`reba2016`**） | 各 < 0.1 MiB | 出所の記録（ライセンス・出所の文・元のファイルの名と SHA-256）。データの値は無い | Reba は**上げない**。他は可 |
 
 - `cache/hyde35` は読まない（P7 は `GlobalDataConfig(hyde_layers=())`）。`cache/hyde35_global` も読まない。
 - Reba の付属の JSON を読むのは `build_global_products(..., missing="skip")` が `cities`（city seeds）の製品を引くため。無ければ
-  その製品は飛ばされる（`missing="skip"`）。P7 の窓の結果がそれで変わらないか（`meta.json` の `inputs` の鍵の他）は**未検証**：
-  Reba を除いた手元の実行と比べれば分かる（§7 の 3）。
-- HydroRIVERS（HydroSHEDS v1、制限つき：単体での再配布は不可）は付属の JSON だけを読む（川の製品の本体は P7 の窓では読まない）。
+  その製品は飛ばされ、P7 の窓の値は同じ（§3.1、検証済み）。Reba は上げていない。
+- HydroRIVERS（HydroSHEDS v1、制限つき）は付属の JSON だけを読む。無くても値は同じ（§3.1）なので上げていない。
 
-### 3.3 漂流の段階 1 が読むもの
+### 3.3 漂流の段階 1 が読むもの（観測事実、10 組・7 月）
 
-（漂流の手元の実行の後に記入）
+| 場所 | 大きさ | 出典 |
+|---|---|---|
+| `cache/sealevel/crossings-e611…npz`・`table-686f…npz` | 881 MiB | P7 と同じ |
+| `raw/glorys12/glorys12-clim_202311_uo-vo_global_15.8m.nc` | 404 MiB | GLORYS12（Copernicus Marine） |
+| `cache/p7-sea/era5-wind-clim-07c4…npz`・`mask-0-7fea…npz` | 123 MiB | ERA5（Copernicus C3S）・ETOPO 60″ |
+| `cache/ocean-global/` の系 1 つ・解 1 つと付属の JSON 245 | 68 MiB | GLORYS12 からの海流の解 |
+| `abs:/Volumes/Transcend/eranshahr-data/work/ocean6-global/parts_f60/sea_0/`（576） | 744 MiB | ETOPO 15″ の粗い系 |
+| `abs:…/ocean6-global/sea_0/r??c??.npy`（28 区画） | 42 MiB | ETOPO 15″ の海の mask |
+| メッシュ・Natural Earth・ETOPO の付属の JSON | 2 MiB | |
 
-### 3.4 Modal の作業場
+本番の段階 1（12 か月、5,138 組）は `sea_0/` の区画をもっと読む（全部で 446 MiB）。段階 2 は 4 つの海面の `parts_f60/sea_*`・
+`sea_*`（合わせて約 4.8 GB）と他の月・海面の解が加わる。
 
-- 観測事実：設定されたプロファイル `live` の作業場には、所有者（owner）の他に 2 人の member がいる（`modal workspace members
-  list`、名前と連絡先はここに書かない）。Volume は作業場の全員から読める。§5.5 の「Volume を他人と共有しない、公開しない」は
-  この作業場ではそのままは成り立たない。
-- 可の入力（CC0・public domain・CC BY・Copernicus）は帰属つきで共有してよい種類なので問題は小さいと考える（**仮説**）。
-  CC BY-SA（CHELSA）の派生物は同じライセンスで共有する必要がある。Spratt（記載なし）と HydroSHEDS（制限つき）は共有の判断が要る。
+### 3.4 上げたもの（2026-12-20、Volume `eranshahr-inputs`）
 
-### 3.5 判定
+899 ファイル、**3.29 GiB**（一覧：`build/logs/upload-plan-final.txt`、コミットしない）。大きいもの：
 
-指示（「条件がはっきりしない入力があれば止まって報告」）どおり、**何も上げていない**（Volume も作っていない）。所有者の
-決定は §7。
+| 大きさ | 場所 | ライセンス（記録のため） |
+|---|---|---|
+| 809 MiB | `cache/sealevel/crossings-e611…` | ETOPO CC0 ＋ GLORYS（Copernicus Marine、帰属） |
+| 744 MiB | `abs/…/ocean6-global/parts_f60/sea_0/`（576） | ETOPO 15″ CC0 から |
+| 413 MiB | `cache/chelsa/bio{01,12,18,19}-…npz`（付属の JSON の相手） | CC BY-SA 4.0 として扱う |
+| 404 MiB | `raw/glorys12/…global_15.8m.nc` | Copernicus Marine（帰属） |
+| 297 MiB | `cache/beyer2020/{BIO1,BIO12,BIO18,BIO19,land_ice}-…npz` | CC BY 4.0 |
+| 192 MiB | `cache/sealevel/{walk,table,fishing}-…` | ETOPO CC0 |
+| 125 MiB | `cache/etopo/{elevation,subgrid_terrain}-…` | CC0 |
+| 123 MiB | `cache/p7-sea/{era5-wind-clim,mask-0}-…` | Copernicus C3S（帰属）・CC0 |
+| 68 MiB | `cache/fields/palaeo-*`（5）・`elevation-…` | CHELSA・Beyer・ETOPO から |
+| 68 MiB | `cache/ocean-global/` の系・解（2）と付属の JSON（245） | Copernicus Marine（帰属） |
+| 50 MiB | `cache/naturalearth/*.npz`（4）と付属の JSON | public domain |
+| 42 MiB | `abs/…/ocean6-global/sea_0/`（28 区画） | ETOPO 15″ CC0 から |
+| 0.1 MiB | `cache/spratt2016/stack-…`・`raw/spratt2016/spratt2016-noaa.txt` | 記載なし（所有者の決定で上げた） |
+| 2 MiB | メッシュ | |
+
+- 上げていない：Reba（`cache/reba2016`・`raw/reba2016`）、HydroRIVERS、`cache/hyde35`・`cache/hyde35_global`、他の全て。
+- 結果の Volume `eranshahr-results` には仕事の出力だけ（smoke・P7 の 300 年・漂流の失敗のログ）。
+
+### 3.5 Modal の作業場（要所有者確認）
+
+- 観測事実：プロファイル `live` の作業場には、所有者（owner）の他に 2 人の member がいる（`modal workspace members list`。
+  名前と連絡先はここに書かない）。Modal の Volume は作業場の member から読める。公開の URL・共有は作っていない。
+- `~/.modal.toml` の権限が他の利用者に読める、と Modal の SDK が警告する（中身は読んでいない、変えていない）。
 
 ## 4. 決定性の試験
 
@@ -145,10 +191,14 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
 | 仕事 | (i) Modal × 2 | (ii) 手元 vs Modal：通る条件 | 報告だけ |
 |---|---|---|---|
 | P7 の窓（p7-burn e62fe13、`both`、−7,200 → −6,900、種 0） | 全ての値がビット同一 | 世界の人口（`trace.npz` の 25 年ごと、ノードの和）の相対差が**全ての時点で ≤ 1e-9**（§5.5 の値） | ノードの人口の最大の相対差、最後の時点で違うノードの数、作物を知るノード×作物の違いの数、作物の労働の割合の最大の差 |
-| 漂流の段階 1 の小さな束（p7-drift 6d7043a、7 月、組の 0.1 % = 51 組、9 設定） | 全ての値がビット同一 | 設定ごとに、着岸の数（組・月・ノード × 0–2・2–4・4–7 日）の差の絶対値の和 / 放った粒子の数が **≤ 0.01**（§17.3 の全ての割合の差はこれ以下） | 設定ごとの値 |
+| 漂流の段階 1 の小さな束（p7-drift 6d7043a、7 月、`STAGE1_SHARE` 0.0002 = 10 組、`STAGE1_CHUNK` 10、9 設定。下の訂正） | 全ての値がビット同一 | 設定ごとに、着岸の数（組・月・ノード × 0–2・2–4・4–7 日）の差の絶対値の和 / 放った粒子の数が **≤ 0.01**（§17.3 の全ての割合の差はこれ以下） | 設定ごとの値 |
 | データを読まない smoke（`scripts/modal_smoke.py`、9,801 ノード、400 年、種 0） | 全ての値がビット同一 | 合計の相対差が**全ての年で ≤ 1e-9** | 「定住」したノードの数の違い、最後の場の最大の相対差 |
 
 - 結果を見た後で許容は変えない。落ちたら、落ちたと報告する。
+- **訂正（2026-12-20、どの結果も比べる前）**：漂流の小さな束は最初 組の 0.1 %（51 組、束の分け目 100 組）にした。手元の 1 回目は
+  20 分たっても 7 月の束が終わらず、止めた（世界に散った 51 組が 1 つの分け目で 80 より多い区画を通り、区画を作り直し続けた：
+  `docs/p7-seafaring.md` §17.6 と同じ現象）。何も比べていない（`data/cache/runs/p7modal-local-drift-m07/`、読んだファイルの一覧
+  だけ使う）。10 組・分け目 10 組にした。分け目は表を変えない（同 §17.6 の試験）。
 - 背景（実装の性質と仮説）：乱数は鍵つきの流れなので、同じ数値の環境なら同じ。違う CPU の型では `exp`・`log`・BLAS の
   最後のビットが違いうる。閾値のある系では、それが離散の違いに育ちうる（§5.5）。Modal の容器は x86_64・AVX2・FMA（AVX-512
   なし、`probe` で観測）、Python 3.12.10、numpy 2.5.5、scipy 1.18.1、scipy-openblas 0.3.34（手元と同じ版の wheel）。
@@ -159,9 +209,27 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
 陰的な拡散（`scipy.sparse.linalg.factorized`）、ノードごとに引いた閾値を越えると「定住」して速く増える。P7 の模型の計算の
 種類（乱数の流れ・超越関数・疎な解き・閾値）を小さくまねる。入力を上げなくても Modal で回せる。
 
-### 4.4 結果
+### 4.4 結果（2026-12-20、観測事実）
 
-（Modal の実行の後に記入）
+容器：x86_64、gVisor、AVX2・FMA（AVX-512 なし）、Python 3.12.10、numpy 2.5.5、scipy 1.18.1、scipy-openblas 0.3.34。
+同じイメージ（P7：`im-HnRvypW6KWv94UhaBdIHkQ`、smoke：`im-v2FtcVCTmifCa8w6XcCpQL`）。手元：M2 Pro、macOS、Python 3.12.10。
+
+| 仕事 | (i) Modal × 2 | (ii) 手元 vs Modal | 判定 |
+|---|---|---|---|
+| smoke（`p7modal-modal-smoke-{a,b}`、`p7modal-local-smoke`） | **ビット同一** | 合計の相対差 最大 3.8e-16（7 年目から）。「定住」の年は全ノードで同じ。最後の場のノードの相対差 最大 4.3e-15 | (i) 通る、(ii) **通る** |
+| smoke の大（38,881 ノード、1,500 年、時間を測るため、事前登録の外） | — | 合計 最大 1.0e-15、定住は同じ | （報告だけ） |
+| P7 の窓 300 年（`p7modal-modal-win300-{c,d}`、`p7modal-local-win300b`） | **ビット同一**（c は途中でプリエンプトされ、Modal が入力を回し直した） | 世界の人口の相対差 最大 **1.57e-6**（最初の 25 年の記録から 1.6e-6、後は 5e-8〜1.3e-6）。最後の時点で 24,756 ノードのうち 18,687 が違う。ノードの相対差 最大 0.28（人の少ないノード）、99 % 点 1.7e-4。作物を知るノード×作物は全て同じ。作物の労働の割合の差 最大 0.0013。`mass.npy`（ノードの面積）が既に 3.9e-15 違う | (i) 通る、(ii) **落ちる**（許容 1e-9） |
+| 漂流の小さな束（`p7modal-modal-drift10-{c,d}`、`p7modal-local-drift10`） | — | — | **動かない**（下） |
+
+- P7 の (ii)：違いは面積（三角関数）の最後のビットから始まり、移住・飢饉・閾値で 25 年で 1e-6 に育つ。表では `migration` の
+  `migrants` が年によって 0 と非 0 で分かれ、`famine_deaths` が 6.5 % 違う年がある。**仮説**：1e-6 の世界の差は、同じ backend の
+  中の種の間の差よりずっと小さい（種の間の差は測っていない）。
+- 漂流：両方の容器が最初の区画で `ValueError: the window's component areas differ from the global system's`（p7-drift の
+  `src/eranshahr/ocean/globalfield.py` の `window_flow`、`np.array_equal(system.area[...], g_all.area[...])`）で止まった。手元では
+  同じコード・同じ入力で通る。キャッシュの全球の系（`ocean-global-system-*`）は手元（arm64）で作られ、窓の面積は容器（x86_64）で
+  計算し直される。**仮説**（強い）：面積の最後のビットが CPU で違い、ビットの等しさを求める検査が落ちる。P7 の `mass.npy` が
+  3.9e-15 違うのと同じ種類。直すには p7-drift の側の変更が要る（§7 の 2）。この段では p7-drift の木を変えない。
+- 時間：漂流の入力の読み込みは手元 37 秒、Modal 158 秒（Volume の最初の読み）。
 
 ## 5. 費用と時間
 
@@ -173,9 +241,32 @@ P7 の窓と漂流の表を Modal で回せる任意の実行の backend を作�
 - Volume：1 GiB・月 $0.09（月 1 TiB まで無料）。Starter は月 $30 の無料枠（この作業場の契約は見ていない）。
 - 課金は要求と使用の大きい方。容器の起動から終わりまで。
 
-### 5.2 実測と見積もり
+### 5.2 実測（smoke）
 
-（Modal の実行の後に記入）
+| 仕事 | 手元（M2 Pro、混んだ機械） | Modal（1 コア） | Modal の費用（要求の大きさ × 容器の時間） |
+|---|---|---|---|
+| smoke 9,801 ノード 400 年 | 2.5 秒 | 3.5–4.3 秒 | 1 回 $0.00006 |
+| smoke 大 | 8.3 秒 | 15.3 秒（1.85 倍） | $0.0002 |
+| P7 の窓 300 年 | 274 秒（組み立て 40 秒、100 年ごと 83・73・74 秒）、最大 RSS 3.0 GB | 493 秒（組み立て 73 秒、100 年ごと 141・119・129 秒：**約 1.7 倍**）、最大 RSS 4.6 GB | 1 回 $0.011（4 GiB） |
+| 漂流 10 組（失敗まで） | 64 秒、2.4 GB | 164 秒、3.9 GB | $0.004 |
+
+- この段の Modal の費用（`modal billing report`、2026-12-20 の時間ごと、eranshahr のアプリ）：記録に出た分で **$0.03**、
+  遅れて出る分を含めても $0.1 未満。Volume 3.3 GiB は無料枠（1 TiB）の中。
+- プリエンプト：P7 の 8 分の仕事のうち 1 つが 1 回プリエンプトされた（Modal が回し直し、結果は同じ）。P7 の窓の台本は途中から
+  再開できないので、長い仕事では回し直しの分だけ時間と費用が増える。プリエンプトされない実行は 3 倍の価格。
+
+### 5.3 本番の見積もり（まだ回していない）
+
+前提：1 コア、P7 は 6 GiB（$0.0952/時）、漂流は 8 GiB（$0.111/時）。Modal は手元の約 1.7 倍の時間。
+
+| 仕事 | 手元（今の割り当て） | Modal | Modal の費用 |
+|---|---|---|---|
+| p7-burn の 8 窓（−7,200 → 0） | 1 本 約 2.1–2.2 時間（今の r2 の 100 年 105–111 秒）。2 本ずつ 4 回で約 9 時間 | 1 本 約 3.5–4 時間、**8 並列で約 4 時間** | 8 × 3.7 時 × $0.095 ≈ **$2.8**（プリエンプトの回し直しで最大約 $5.6。プリエンプトなしにすると約 $8.5） |
+| 漂流の段階 1（12 か月、§17） | 1 プロセスで 18–24 時間 | 月ごとに 12 並列、1 か月 約 3 時間 → **約 3 時間** | 12 × 3 時 × $0.111 ≈ **$4** |
+| 漂流の段階 2（§16.4：8 枚＋場） | 1 プロセスで約 55 時間 | 海面 × 月で 48 並列 → 約 3 時間 | 約 95 時 × $0.111 ≈ **$10.5**。入力は約 6–8 GB 増える（50 GB の線の中） |
+
+- 漂流は §4.4 の検査を直すまで Modal で回らない。
+- 同じ比べの中の実行は同じ backend で回すこと（(ii) が落ちたので、手元と Modal の結果を混ぜた比べは 1e-6 の雑音を含む）。
 
 ## 6. 使い方
 
@@ -196,9 +287,22 @@ run の場所：`meta.json`（backend、`source` の commit・ブランチ・wor
 SHA-256・Modal のイメージ ID）、機械、時間、RSS、出力のファイルの SHA-256、Modal では費用の下限）、`job.json`、`log.txt`、
 `reads.json`、`out/<出力>`。
 
-## 7. 所有者に決めてほしいこと
+## 7. 所有者に決めてほしいこと（推奨を先に）
 
-（後で記入）
+1. **backend をまたいだ比べ**：P7 の窓は手元と Modal で世界の人口が 1.6e-6 違う（事前登録の 1e-9 を越えて落ちた。許容は変えない）。
+   **推奨**：§5.5 の決定（「ビット同一は同じ CPU アーキテクチャの中だけ」）どおり、一つの比べ（例：p7-burn の 8 変種）は全てを
+   同じ backend で回す。手元と Modal の結果は混ぜない。
+2. **p7-burn の 8 窓を Modal で回すか**：**推奨**：はい、8 本とも Modal（6 GiB、8 並列、約 4 時間、約 $3、最悪 $6）。手元で今走って
+   いる r2 の `base`・`fallow` はそのまま終わらせ、同じ変種の Modal の結果との差を backend の雑音の目安として報告する（比べには
+   使わない）。手元の記憶が空く。**本番を始める前に所有者の「進めて」を待つ**。
+3. **漂流を Modal で回すには p7-drift の変更が要る**：`window_flow` の面積のビットの等しさの検査が x86 で落ちる。案：
+   (a) p7-drift で検査を相対の許容（例 1e-12）に変える（手元の計算は変わらない：今はビットが等しいので）。(b) 全球の系の
+   キャッシュを Modal（x86）で作り直して上げる（新しい鍵の製品、重い）。(c) 漂流は手元のまま。**推奨**：(c) を今（段階 1 の r2 が
+   走っている）、段階 2 の前に (a) を p7-drift の段で入れて小さな束で Modal の 2 回のビット同一を確かめる。
+4. **作業場**：Volume は作業場の他の 2 人の member から読める。**推奨**：このままでよいか確認。気になるなら個人の作業場の
+   プロファイルを作り、Volume を移す（上げ直しは 3.3 GiB、数分）。
+5. **長い仕事のプリエンプト**：**推奨**：プリエンプトありのまま（安い）。回し直しの分を見込む。窓が回し直しで 2 倍以上かかるなら
+   プリエンプトなし（3 倍の価格）に変える。
 
 ## 8. 同一性と検査
 

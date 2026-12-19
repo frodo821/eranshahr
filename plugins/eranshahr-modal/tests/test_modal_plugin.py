@@ -57,7 +57,7 @@ def _data(tmp_path: Path) -> DataPaths:
     return paths
 
 
-def test_plan_refuses_reba_hyde35_and_unknown_licences(tmp_path: Path) -> None:
+def test_plan_refuses_reba_and_hyde35(tmp_path: Path) -> None:
     paths = _data(tmp_path)
     reads = {rel: str(tmp_path / "data" / rel) for rel in
              ("cache/fields/a.npz", "cache/reba2016/c.npz", "cache/hyde35/h.npz",
@@ -68,7 +68,7 @@ def test_plan_refuses_reba_hyde35_and_unknown_licences(tmp_path: Path) -> None:
     assert flags["cache/fields/a.npz"] is None
     assert flags["cache/reba2016/c.npz"] == "forbidden"
     assert flags["cache/hyde35/h.npz"] == "forbidden"
-    assert flags["cache/hyde35_global/g.npz"] == "licence unknown"
+    assert flags["cache/hyde35_global/g.npz"] is None
     assert not plan["ok"]
     assert plan["total_bytes"] == 40
 

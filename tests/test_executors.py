@@ -77,6 +77,9 @@ def test_link_data_keeps_runs_private(tmp_path: Path) -> None:
     assert (work / "cache" / "inputs").is_symlink()
     assert not (work / "cache" / "runs").is_symlink()
     assert list((work / "cache" / "runs").iterdir()) == []
+    other = tmp_path / "other"
+    executors.link_data(real, other, exclude=("cache/inputs",))
+    assert not (other / "cache" / "inputs").exists()
 
 
 def test_runner_in_a_subprocess_with_overrides_and_record(tmp_path: Path) -> None:

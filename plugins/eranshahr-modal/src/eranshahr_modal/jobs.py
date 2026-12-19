@@ -24,12 +24,19 @@ def p7_window(
     return ScriptJob(P7_WINDOW_SCRIPT, argv, (f"runs/{out}",))
 
 
-def drift_stage1(months: tuple[int, ...], *, share: float | None = None) -> ScriptJob:
-    """``p7_sea.py stage1 --months ...`` (the registered stage 1 when ``share`` is None).
-    ``share``: a smaller share of the pairs than §17.1's 10 % (smoke jobs only), drawn
-    by the script's own ``stage1_pairs``."""
+def drift_stage1(
+    months: tuple[int, ...], *, share: float | None = None, chunk: int | None = None
+) -> ScriptJob:
+    """``p7_sea.py stage1 --months ...`` (the registered stage 1 when ``share`` and
+    ``chunk`` are None). Smoke jobs only: ``share``, a smaller share of the pairs than
+    §17.1's 10 % (drawn by the script's own ``stage1_pairs``); ``chunk``, the tasks run
+    together (``STAGE1_CHUNK``; the tables do not depend on it, §17.6)."""
     argv = ("stage1", "--months", *(str(m) for m in months))
-    overrides = () if share is None else (("p7_sea.STAGE1_SHARE", float(share)),)
+    overrides: tuple[tuple[str, object], ...] = ()
+    if share is not None:
+        overrides += (("p7_sea.STAGE1_SHARE", float(share)),)
+    if chunk is not None:
+        overrides += (("p7_sea.STAGE1_CHUNK", int(chunk)),)
     return ScriptJob(DRIFT_SCRIPT, argv, (DRIFT_STAGE1_REPORTS,), overrides)
 
 

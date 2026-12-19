@@ -27,7 +27,7 @@ def _job(args: argparse.Namespace) -> ScriptJob:
         return jobs.p7_window(args.out or args.name, args.variant, seed=args.seed,
                               t0=args.t0, t1=args.t1)  # fmt: skip
     if args.kind == "drift-stage1":
-        return jobs.drift_stage1(tuple(args.months), share=args.share)
+        return jobs.drift_stage1(tuple(args.months), share=args.share, chunk=args.chunk)
     return jobs.script(args.script, tuple(args.arg), tuple(args.output))
 
 
@@ -35,7 +35,12 @@ def _executor(args: argparse.Namespace) -> Any:
     if args.backend == "modal":
         from eranshahr_modal.backend import ModalExecutor
 
-        return ModalExecutor(cpu=args.cpu, memory_mib=args.memory, timeout_s=args.timeout)
+        return ModalExecutor(cpu=args.cpu, memory_mib=args.memory, timeout_s=args.timeout,
+                             inputs=not args.no_inputs)  # fmt: skip
+    if args.backend == "local":
+        from eranshahr.executors import LocalExecutor
+
+        return LocalExecutor(exclude=tuple(args.exclude))
     return plugins.create(plugins.EXECUTORS, args.backend)
 
 
@@ -50,6 +55,9 @@ def main() -> None:
         r.add_argument("--cpu", type=float, default=1.0)
         r.add_argument("--memory", type=int, default=4096, help="MiB")
         r.add_argument("--timeout", type=int, default=6 * 3600, help="seconds")
+        r.add_argument("--no-inputs", action="store_true", help="a job that reads no data")
+        r.add_argument("--exclude", action="append", default=[],
+                       help="local: leave a data entry out (e.g. cache/reba2016)")  # fmt: skip
         k = r.add_subparsers(dest="kind", required=True)
         w = k.add_parser("p7-window")
         w.add_argument("--variant", required=True)
@@ -60,6 +68,7 @@ def main() -> None:
         d = k.add_parser("drift-stage1")
         d.add_argument("--months", type=int, nargs="+", required=True)
         d.add_argument("--share", type=float, default=None, help="smoke: share of pairs")
+        d.add_argument("--chunk", type=int, default=None, help="smoke: tasks run together")
         s = k.add_parser("script")
         s.add_argument("--script", required=True)
         s.add_argument("--output", action="append", required=True)
@@ -72,7 +81,9 @@ def main() -> None:
     p = sub.add_parser("plan-upload")
     p.add_argument("reads", nargs="+", help="reads.json of local runs of the jobs")
     p.add_argument("--upload", action="store_true", help="upload after the checks pass")
-    p.add_argument("--limit-gb", type=float, default=5.0)
+    p.add_argument("--skip", action="append", default=[],
+                   help="leave out paths with this prefix (e.g. cache/hydrorivers)")  # fmt: skip
+    p.add_argument("--limit-gb", type=float, default=50.0)
     cmp = sub.add_parser("compare")
     cmp.add_argument("a")
     cmp.add_argument("b")
@@ -100,7 +111,7 @@ def main() -> None:
     elif args.cmd == "plan-upload":
         from eranshahr_modal.volume import plan_upload, print_plan, upload
 
-        plan = plan_upload([Path(r) for r in args.reads], DataPaths.default())
+        plan = plan_upload([Path(r) for r in args.reads], DataPaths.default(), tuple(args.skip))
         print_plan(plan)
         if not plan["ok"]:
             sys.exit("not uploading: " + "; ".join(plan["problems"]))

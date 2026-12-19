@@ -180,9 +180,16 @@ class LocalExecutor:
 
     name = "local"
 
-    def __init__(self, repo: Path | None = None, data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        repo: Path | None = None,
+        data_dir: Path | None = None,
+        exclude: tuple[str, ...] = (),
+    ) -> None:
         self.repo = Path(repo or Path(__file__).resolve().parents[2])
         self.data_dir = Path(data_dir or os.environ.get(DATA_DIR_ENV) or self.repo / "data")
+        self.exclude = tuple(exclude)
+        """Data entries left out of the job's data directory (``cache/<source>``)."""
 
     def run(self, job: ScriptJob, source: str, run_dir: Path) -> dict[str, Any]:
         src = resolve_source(source, self.repo)
@@ -194,7 +201,7 @@ class LocalExecutor:
         subprocess.run(["uv", "sync", "--frozen", "--no-dev", "--quiet"], cwd=tree, env=env,
                        check=True)  # fmt: skip
         work = run_dir / "work" / "data"
-        link_data(Path(self.data_dir).resolve(), work)
+        link_data(Path(self.data_dir).resolve(), work, self.exclude)
         env[DATA_DIR_ENV] = str(work)
         env["GIT_CEILING_DIRECTORIES"] = str(tree.parent)  # no git commit of this checkout
         (run_dir / "job.json").write_text(json.dumps(job.to_json(), indent=1) + "\n")
@@ -219,6 +226,7 @@ class LocalExecutor:
             "image": {"python": _venv_python(python), "uv_lock_sha256": _sha(tree / "uv.lock")},
             "machine": machine_info(),
             "env": dict(FIXED_ENV),
+            "excluded": list(self.exclude),
             "returncode": proc.returncode,
             "wall_s": wall,
             "cpu_s": ru.ru_utime + ru.ru_stime,
@@ -285,9 +293,10 @@ def machine_info() -> dict[str, Any]:
     return out
 
 
-def link_data(real: Path, work: Path) -> None:
+def link_data(real: Path, work: Path, exclude: tuple[str, ...] = ()) -> None:
     """``work/{cache,raw}/<entry>`` -> ``real/{cache,raw}/<entry>`` for every entry,
-    except ``cache/runs``, which is a new empty directory."""
+    except ``cache/runs``, which is a new empty directory, and the ``exclude`` entries
+    (``"cache/reba2016"``: a job runs as it would where those are absent)."""
     for part in ("cache", "raw"):
         (work / part).mkdir(parents=True, exist_ok=True)
         src = real / part
@@ -295,6 +304,8 @@ def link_data(real: Path, work: Path) -> None:
             continue
         for entry in sorted(src.iterdir()):
             if part == "cache" and entry.name == "runs":
+                continue
+            if f"{part}/{entry.name}" in exclude:
                 continue
             (work / part / entry.name).symlink_to(entry)
     (work / "cache" / "runs").mkdir(exist_ok=True)
@@ -328,10 +339,12 @@ def file_digests(root: Path) -> dict[str, dict[str, Any]]:
 
 
 @contextlib.contextmanager
-def _recording(data_dir: Path, record: Path | None) -> Iterator[None]:
-    """Record every file under ``data_dir`` opened for reading (``record``: JSON, a sorted
-    list of paths relative to ``data_dir`` with the symbolic links of the private data
-    directory resolved to the real files)."""
+def _recording(data_dir: Path, record: Path | None, tree: Path) -> Iterator[None]:
+    """Record every file under ``data_dir`` opened for reading (``record``: JSON,
+    ``path relative to data_dir -> real path``, the symbolic links of the private data
+    directory resolved to the real files). Files read outside the data directory, the
+    source ``tree`` and Python's installation (a script's fixed absolute path, e.g. an
+    external drive) are recorded as ``"abs:<real path>"``."""
     if record is None:
         yield
         return
@@ -391,6 +404,29 @@ def _recording(data_dir: Path, record: Path | None) -> Iterator[None]:
                 for e in d.iterdir():
                     entries.append((f"{part}/{e.name}", os.path.realpath(e)))
         entries.sort(key=lambda x: -len(x[1]))
+        skip = tuple(
+            os.path.realpath(x) + os.sep
+            for x in {
+                str(tree),
+                sys.prefix,
+                sys.base_prefix,
+                sys.exec_prefix,
+                "/dev",
+                "/proc",
+                "/sys",
+                "/etc",
+                "/usr",
+                "/System",
+                "/Library",
+                "/private/etc",
+                "/private/var",
+                "/var",
+                "/tmp",
+                "/opt",
+                "/lib",
+                "/bin",
+            }
+        )
         rel: dict[str, str] = {}
         for p in sorted(seen):
             real = os.path.realpath(p.rstrip(os.sep))
@@ -399,6 +435,10 @@ def _recording(data_dir: Path, record: Path | None) -> Iterator[None]:
                     key = name + real[len(target) :] + (os.sep if p.endswith(os.sep) else "")
                     rel[key] = real
                     break
+            else:
+                own = os.path.realpath(data_dir) + os.sep
+                if not (real + os.sep).startswith((*skip, own)) and not p.endswith(os.sep):
+                    rel["abs:" + real] = real
         record.write_text(json.dumps(rel, indent=1, sort_keys=True) + "\n")
 
 
@@ -414,7 +454,7 @@ def run_script_job(job: ScriptJob, tree: Path, record: Path | None = None) -> No
     for p in (str(tree), str(script.parent)):
         if p not in sys.path:
             sys.path.insert(0, p)
-    with _recording(data_dir, record):
+    with _recording(data_dir, record, tree):
         module = importlib.import_module(script.stem)
         for target, value in job.overrides:
             mod_name, attr = target.rsplit(".", 1)
