@@ -86,6 +86,13 @@ from eranshahr.sealevel.runtime import (
     SeaLevelSystem,
     coast_layers,
 )
+from eranshahr.sealevel.voyages import (
+    ArcOutcomes,
+    SeaVoyages,
+    VoyageCrossings,
+    VoyageOutcomes,
+    VoyageParams,
+)
 from eranshahr.state.world import World
 from eranshahr.systems import (
     DemographyParams,
@@ -163,6 +170,11 @@ class P7Options:
     cropland: Any = None
     """The cropland from farm labour (``docs/p7-crop.md``): a
     :class:`~eranshahr.systems.cropland.CroplandParams` (``None``: the cropland layer, 0)."""
+    voyages: VoyageParams | None = None
+    """Option E (``docs/p7-seafaring.md`` §10.1; ``None``, the default: off): the crossing
+    arcs between land components leave the routing and crossings become discrete voyages
+    (:class:`~eranshahr.sealevel.voyages.SeaVoyages`, outcomes from
+    :meth:`P7Foragers.voyage_outcomes`)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -289,7 +301,15 @@ class P7Foragers(Scenario):
         choice = CrossingChoice(
             sea_risk=o.sea_risk, undetermined=o.undetermined, arcs=o.crossing_arcs
         )
+        if o.voyages is not None:
+            return (VoyageCrossings(self.inputs.coast, choice),)
         return (SeaCrossings(self.inputs.coast, choice),)
+
+    def voyage_outcomes(self) -> VoyageOutcomes:
+        """Option E's outcome table: the upper-bound version (c), the scenario's own
+        passable crossing arcs reach their target (a subclass may give drift tables)."""
+        o = type(self).options
+        return ArcOutcomes(self.inputs.coast, CrossingChoice(undetermined=o.undetermined))
 
     def system_params(self, p: Params) -> dict[str, Any]:
         o = type(self).options
@@ -328,6 +348,11 @@ class P7Foragers(Scenario):
         sp = self.system_params(p)
         inp = self.inputs
         coast = inp.coast
+        o = type(self).options
+        voyages: tuple[System, ...] = ()
+        if o.voyages is not None:
+            vp = dataclasses.replace(o.voyages, demography=sp["demography"])
+            voyages = (SeaVoyages(coast, self.voyage_outcomes(), vp),)
         farming: tuple[System, ...] = ()
         if type(self).options.agriculture:
             from eranshahr.systems import CropKnowledge, CropKnowledgeParams
@@ -340,6 +365,7 @@ class P7Foragers(Scenario):
             LocalExchange(sp["local_exchange"]),
             Migration(sp["migration"]),
             *farming,
+            *voyages,
             ArrivalSystem(
                 self._regions,
                 table_land=lambda t: coast.land_fraction(coast.step(t)),

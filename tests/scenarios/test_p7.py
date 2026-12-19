@@ -16,6 +16,7 @@ from eranshahr.mesh.fields import MeshFieldLayer
 from eranshahr.mesh.sphere import icosphere
 from eranshahr.sealevel.runtime import EraCoast
 from eranshahr.sealevel.tables import SeaLevelTable
+from eranshahr.sealevel.voyages import VoyageParams
 from eranshahr.space.sphere import unit_to_lonlat
 from eranshahr.systems.arrival import region_nodes
 from scenarios.p7 import P7Farmers, P7Foragers, P7Inputs, P7Options, simulate
@@ -88,8 +89,8 @@ class FarmersNoArcs(P7Farmers):
 
 def test_p7_farmers_assembly() -> None:
     """The farming window (``docs/p7-crop.md``): every land node starts at the foragers'
-    ``K*``; wheat known from its centre's date grows cropland only where known and never
-    on the ice; P7-Z4 holds."""
+    ``K*``; wheat known from its centre's date grows cropland; cropland only where a crop
+    is known and never on the ice; P7-Z4 holds."""
     inputs = _inputs()
     sim = simulate(inputs, FarmersNoArcs, t0=-7060.0, t1=-6960.0)
     pop0 = np.asarray(sim.state["population"].value).copy()
@@ -98,13 +99,54 @@ def test_p7_farmers_assembly() -> None:
     sim.run()
     known = sim.state["known_crops"].value
     wheat = known.known[:, known.index("winter_cereals")]
+    # cassava (roots, 9,000 BP = -7050) also becomes known inside this window
+    keys = ("winter_cereals", "qanat", "rice", "millet", "roots", "maize", "potato", "date_palm")
+    any_crop = np.zeros_like(wheat)
+    for k in keys:
+        any_crop |= known.known[:, known.index(k)]
     crop = np.asarray(sim.state["cropland"].value)
     assert wheat.any()
     assert crop[wheat].max() > 0.0
-    assert (crop[~wheat] == 0.0).all()
+    assert (crop[~any_crop] == 0.0).all()
     assert (crop[ICE > 0] == 0.0).all()
     assert not crop[OCEAN].any()
     for r in sim.recorder.rows("crop_knowledge_z4"):
         assert r["labour"] == 0.0
         assert r["early"] == 0
     assert P7Farmers.fingerprint() != P7Foragers.fingerprint()
+
+
+class EmptyOutcomes:
+    def candidates(self, step: int) -> tuple[np.ndarray, np.ndarray]:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+
+    def outcome(self, step: int, src: int, dst: int) -> object:
+        raise AssertionError("no candidates")
+
+
+class WithVoyages(P7Foragers):
+    options = P7Options(crossing_arcs=False, voyages=VoyageParams())
+
+    def voyage_outcomes(self) -> EmptyOutcomes:  # type: ignore[override]
+        return EmptyOutcomes()
+
+
+def test_option_e_is_off_by_default_and_assembles_when_on() -> None:
+    from eranshahr.sealevel.runtime import SeaCrossings
+    from eranshahr.sealevel.voyages import VoyageCrossings
+
+    assert P7Options().voyages is None
+    inputs = _inputs()
+    off = NoArcs(inputs)
+    p: dict[str, float] = {}
+    names_off = [getattr(s, "name", s) for s in off.systems(p)]
+    assert "sea_voyages" not in names_off
+    assert [type(e) for e in off.effects(p)] == [SeaCrossings]
+    on = WithVoyages(inputs)
+    names_on = [getattr(s, "name", s) for s in on.systems(p)]
+    assert names_on == [*names_off[:-1], "sea_voyages", names_off[-1]]
+    assert [type(e) for e in on.effects(p)] == [VoyageCrossings]
+    sim = simulate(inputs, WithVoyages, t0=0.0, t1=3.0).run()
+    rows = sim.recorder.rows("sea_voyages")
+    assert len(rows) == 3
+    assert all(r["launches"] == 0.0 for r in rows)
