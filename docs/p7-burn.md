@@ -153,6 +153,13 @@
 - 確かめ（登録の前、結果に使わない）：`p7burn-smoke-both`（−7,200 → −7,100、動くか）、`p7burn-sanity-both`（−7,200 → −6,600、
   指標の計算が通るか）。
 
+**ずれ（2026-12-20）：再開**。1 回目の 3 本（`p7burn-base`・`-fallow`・`-both`）は、00:56 に macOS が落ちて（カーネルの
+watchdog、記憶の圧迫がもっとも疑わしい；3 本と別の段の 2 本が同時に動いていた）止まった。その三つの名の場所は空のまま
+残す（消さない）。同じコード（46155d2）・同じ値で、8 本を新しい名 `p7burn-r2-<variant>` に回し直す。結果は何も見ていない。
+記憶の予算は p7-burn で同時に 2 本まで（最初の 2 本の最大 RSS を `/usr/bin/time -l` で測り、合わせて約 8 GB を越えるなら 1 本）。
+順：`base`・`fallow` → `both`・`burn` → `both-e01`・`both-e10` → `both-h`・`fallow-const`。ログは `data/cache/runs/p7burn-r2-logs/`
+（commit しない）。§2–§6 の値・指標・予想は変えない。
+
 ## 5. 指標（`scripts/p7_burn.py metrics`）
 
 - B1：`p7_win.py` の指標（W1–W9）と、`p7_win_extra.py` の地域 × 作物 × 時の表（−4,200・−2,200・−700 年、0 年は `series.json`）。
