@@ -397,6 +397,7 @@ def build_drift_tables(
     wind: Callable[[int], VectorField] | None = None,
     noise: Callable[[int, int], ParticleField] | None = None,
     batch_tasks: int = 1000,
+    chunk_tasks: int | None = None,
     order_deg: float | None = None,
     progress: Callable[[str], None] | None = None,
     specs: Sequence[Mapping[str, Any] | None] | None = None,
@@ -411,7 +412,9 @@ def build_drift_tables(
     ``noise(month, batch)``: a turbulence added to the month's current, read as
     ``f(lon, lat, t, k)`` with ``k`` each particle's index within its task (0 ..
     ``n_particles`` - 1): an ensemble with one realization per particle of a task (§17),
-    the same for every task of the batch and every setting."""
+    the same for every task of the batch and every setting. ``chunk_tasks``: drift a
+    batch in chunks of this many tasks, every setting per chunk (fewer field tiles held at
+    once; the tables do not change)."""
     for prm, _key in settings:
         if prm.t_store_s < BINS_S[-1] - 1e-6:
             raise ValueError("the table needs drifts of at least 7 days")
@@ -434,52 +437,55 @@ def build_drift_tables(
         cur = current(m)
         wnd = wind(m) if wind is not None else None
         for b, a in enumerate(range(0, len(pairs), batch_tasks)):
-            sel = pairs[a : a + batch_tasks]
-            nt = len(sel)
-            group = np.repeat(np.arange(nt), n_particles)
-            turb: ParticleField | None = None
-            if noise is not None:
-                nz = noise(m, b)
-                within = np.tile(np.arange(n_particles, dtype=np.int64), nt)
+            batch = pairs[a : a + batch_tasks]
+            nz: ParticleField | None = noise(m, b) if noise is not None else None
+            step = len(batch) if chunk_tasks is None else max(1, int(chunk_tasks))
+            for c in range(0, len(batch), step):
+                sel = batch[c : c + step]
+                nt = len(sel)
+                group = np.repeat(np.arange(nt), n_particles)
+                turb: ParticleField | None = None
+                if nz is not None:
+                    within = np.tile(np.arange(n_particles, dtype=np.int64), nt)
 
-                def turb(
-                    x: FloatArray, y: FloatArray, t: float, k: NDArray[np.int64],
-                    nz: ParticleField = nz, within: NDArray[np.int64] = within,
-                ) -> tuple[FloatArray, FloatArray]:  # fmt: skip
-                    return nz(x, y, t, within[k])
+                    def turb(
+                        x: FloatArray, y: FloatArray, t: float, k: NDArray[np.int64],
+                        nz: ParticleField = nz, within: NDArray[np.int64] = within,
+                    ) -> tuple[FloatArray, FloatArray]:  # fmt: skip
+                        return nz(x, y, t, within[k])
 
-            q = sel[group]
-            for s_i, (prm, key) in enumerate(settings):
-                rngs = [
-                    streams.stream(*key, str(level), str(int(src[r])), str(int(dst[r])), str(m))
-                    for r in sel
-                ]
-                res = drift(
-                    plan.lon[q], plan.lat[q], (lon_n[dst[q]], lat_n[dst[q]]), cur, water, prm,
-                    rngs, group=group, wind=wnd, turbulence=turb,
-                )  # fmt: skip
-                steps_done[s_i] += nt * n_particles
-                land = res.landed & (res.t_land <= BINS_S[-1] + 1e-6)
-                if land.any():
-                    k = landing_nodes(res.lon[land], res.lat[land], tree, land_nodes)
-                    pr = q[land].astype(np.int64)
-                    tl = res.t_land[land]
-                    code = pr * nnode + k
-                    uniq, inv = np.unique(code, return_inverse=True)
-                    n2 = np.bincount(inv, weights=(tl <= BINS_S[0] + 1e-6).astype(float))
-                    n4 = np.bincount(inv, weights=(tl <= BINS_S[1] + 1e-6).astype(float))
-                    n7 = np.bincount(inv)
-                    h4 = np.bincount(
-                        inv, weights=np.where(tl <= BINS_S[1] + 1e-6, tl / 3600.0, 0.0)
+                q = sel[group]
+                for s_i, (prm, key) in enumerate(settings):
+                    rngs = [
+                        streams.stream(*key, str(level), str(int(src[r])), str(int(dst[r])), str(m))
+                        for r in sel
+                    ]
+                    res = drift(
+                        plan.lon[q], plan.lat[q], (lon_n[dst[q]], lat_n[dst[q]]), cur, water,
+                        prm, rngs, group=group, wind=wnd, turbulence=turb,
+                    )  # fmt: skip
+                    steps_done[s_i] += nt * n_particles
+                    land = res.landed & (res.t_land <= BINS_S[-1] + 1e-6)
+                    if land.any():
+                        k = landing_nodes(res.lon[land], res.lat[land], tree, land_nodes)
+                        pr = q[land].astype(np.int64)
+                        tl = res.t_land[land]
+                        code = pr * nnode + k
+                        uniq, inv = np.unique(code, return_inverse=True)
+                        n2 = np.bincount(inv, weights=(tl <= BINS_S[0] + 1e-6).astype(float))
+                        n4 = np.bincount(inv, weights=(tl <= BINS_S[1] + 1e-6).astype(float))
+                        n7 = np.bincount(inv)
+                        h4 = np.bincount(
+                            inv, weights=np.where(tl <= BINS_S[1] + 1e-6, tl / 3600.0, 0.0)
+                        )
+                        up, un = np.divmod(uniq, nnode)
+                        rows[s_i].append((up, np.full(len(up), m), un, n2, n4, n7, h4))
+                if progress is not None:
+                    el = time.perf_counter() - t_start
+                    progress(
+                        f"level {level} month {m} batch {b} tasks {a + c + nt}/{len(pairs)}: "
+                        f"{sum(steps_done):,} particles in {el:.0f} s"
                     )
-                    up, un = np.divmod(uniq, nnode)
-                    rows[s_i].append((up, np.full(len(up), m), un, n2, n4, n7, h4))
-            if progress is not None:
-                el = time.perf_counter() - t_start
-                progress(
-                    f"level {level} month {m} batch {b} tasks {a + nt}/{len(pairs)}: "
-                    f"{sum(steps_done):,} particles in {el:.0f} s"
-                )
     out: list[tuple[DriftTable, dict[str, Any]]] = []
     for s_i, _setting in enumerate(settings):
         rs = rows[s_i]

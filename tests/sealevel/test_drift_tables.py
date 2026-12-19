@@ -97,3 +97,43 @@ def test_one_noise_per_month_and_batch_read_per_particle() -> None:
     # without K, the particles of a task differ only by their realizations
     tab = out[0][0]
     assert np.any((tab.n7 > 0) & (tab.n7 < 10))
+
+
+def test_chunks_do_not_change_the_tables() -> None:
+    src, dst, nodes, land, mask = world()
+
+    def noise(month: int, batch: int):  # type: ignore[no-untyped-def]
+        def f(
+            lon: np.ndarray, lat: np.ndarray, t: float, k: np.ndarray
+        ) -> tuple[np.ndarray, np.ndarray]:
+            return 0.02 * (k - 4.5) * np.cos(lat + batch), 0.01 * (k % 3) * np.sin(lon + t)
+
+        return f
+
+    settings = [
+        (DriftParams(t_store_s=7 * DAY, radius_m=R, midpoint=True), ("a",)),
+        (DriftParams(t_store_s=7 * DAY, radius_m=R, paddle_speed=0.25, midpoint=True), ("b",)),
+    ]
+    whole, chunked = (
+        build_drift_tables(
+            0,
+            src,
+            dst,
+            nodes,
+            land,
+            mask,
+            current,
+            settings,
+            n_particles=10,
+            months=(2,),
+            noise=noise,
+            batch_tasks=20,
+            chunk_tasks=ch,
+            order_deg=1.0,
+        )
+        for ch in (None, 3)
+    )
+    for (a, _sa), (b, _sb) in zip(whole, chunked, strict=True):
+        for name in ("pair", "month", "node", "n2", "n4", "n7", "hours4"):
+            assert np.array_equal(getattr(a, name), getattr(b, name)), name
+        assert len(a.pair) > 0

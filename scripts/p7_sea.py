@@ -458,6 +458,7 @@ STAGE1_ALPHA = (0.0, 0.02, 0.04)
 STAGE1_VP = (0.0, 0.25, 0.5)
 STAGE1_SHARE = 0.1
 STAGE1_BATCH = 1000
+STAGE1_CHUNK = 100
 STAGE1_ORDER_DEG = 5.0
 STAGE1_REPORTS = "runs/p7-drift-stage1"
 
@@ -517,7 +518,7 @@ def cmd_stage1(paths: DataPaths, months: list[int], tag: str, verbose: bool) -> 
     res = build_drift_tables(
         level, src, dst, inp["lonlat"], inp["land"], water, current, settings,
         n_particles=N_PARTICLES, months=tuple(months), wind=wind, noise=noise,
-        batch_tasks=STAGE1_BATCH, order_deg=STAGE1_ORDER_DEG,
+        batch_tasks=STAGE1_BATCH, chunk_tasks=STAGE1_CHUNK, order_deg=STAGE1_ORDER_DEG,
         progress=(lambda s: print(s, flush=True)) if verbose else None,
     )  # fmt: skip
     rep: dict[str, Any] = {
@@ -525,6 +526,7 @@ def cmd_stage1(paths: DataPaths, months: list[int], tag: str, verbose: bool) -> 
         "noise": {"sigma_u": sig, "L_m": ell_m, "T_days": t_days},
         "era_level": info["era_level"], "tiles_built": len(info["tile_s"]),
         "tile_s": float(np.sum(info["tile_s"])), "ramp_tiles_built": ramp.builds,
+        "chunk_tasks": STAGE1_CHUNK,
         "rss_gb": _rss(), "total_s": time.perf_counter() - t0, "settings": [],
     }  # fmt: skip
     for i, ((_prm, key), (table, stats)) in enumerate(zip(settings, res, strict=True)):
