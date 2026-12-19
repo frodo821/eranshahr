@@ -1096,6 +1096,35 @@ Lee & Anderson 2002 の本文で読んだ。Wrigley & Schofield 1981 は本を�
 - Chamberlain, A. T. (2006). *Demography in Archaeology*. Cambridge University Press. https://doi.org/10.1017/CBO9780511607165
   — 本文 pp. 71–74（Watkins & Menken 1985、Maharatna 1996 の要約）。
 
+### P7 の組み合わせの窓：焼畑の密度・収量・初期のトウモロコシ（`docs/p7-win.md` §8、2026-12-19 に Crossref で照合して足したもの）
+
+読んだ所は `docs/p7-win.md` §8.2・§8.5。値はどれもモデルに入れていない（比べるためだけ）。
+
+- Pingali, P., Bigot, Y., & Binswanger, H. P. (1987). *Agricultural Mechanization and the Evolution of Farming Systems in
+  Sub-Saharan Africa*. Johns Hopkins University Press for the World Bank. （DOI なし。世界銀行の文書 487111468202161680）
+  — 本文：Table 2-1（p. 27）。森の休閑 0–4、藪の休閑 4–64、短い休閑 16–64、毎年の耕作 64–256 人/km²。≥ 256 の行（多毛作）は
+  読めていない。
+- Boserup, E. (1981). *Population and Technology*. Blackwell. （DOI なし）— 読めず。密度の区分は Nakano 1985 の再述で（二次）。
+  なお『農業成長の諸条件』（1965）の再版の DOI は 10.4324/9781315070360（Crossref で一致）。10.4324/9781315016375 は別の本。
+- Ruthenberg, H. (1980). *Farming Systems in the Tropics* (3rd ed.). Clarendon Press. （DOI なし）— 読めず。p. 62 の
+  「移動耕作は ≤ 56 人/km²」を FAO (1985) *Unasylva* 150 の引用で読んだ（二次）。同じ所に Lassailly-Jacob の 83–123（二次）。
+- Johnston, K. J. (2003). The intensification of pre-industrial cereal agriculture in the tropics: Boserup, cultivation
+  lengthening, and the Classic Maya. *Journal of Anthropological Archaeology*, 22(2), 126–161.
+  https://doi.org/10.1016/s0278-4165(03)00013-8 — 本文：Sanders の藪の休閑 約 50–100、草の休閑 約 75–154 人/km²、Turner の
+  25–75（二次）；マヤ後古典期の農村 約 180（集約を含む）；Table 3（p. 144）の Steggerda のチチェン・イツァのトウモロコシの
+  1–4 年目 約 794・683・402・168 kg/ha（4 年目は 1 年目の約 20 %、一つの場所、二次）。
+- Lambert, J. D. H., & Arnason, J. T. (1986). Nutrient dynamics in milpa agriculture and the role of weeds in initial
+  stages of secondary succession in Belize, C.A. *Plant and Soil*, 93(3), 303–322. https://doi.org/10.1007/bf02374282
+  — 読めず。3 年目の収量 約 25 % を Johnston 2003 の引用で（二次）。
+- Piperno, D. R., & Flannery, K. V. (2001). The earliest archaeological maize (*Zea mays* L.) from highland Mexico: new
+  accelerator dates and their implications. *PNAS*, 98(4), 2101–2103. https://doi.org/10.1073/pnas.98.4.2101
+  — 本文：ギラ・ナキッツの穂軸 約 6,250 cal BP、長さ 約 2.5 cm。
+- Benz, B. F. (2001). Archaeological evidence of teosinte domestication from Guilá Naquitz, Oaxaca. *PNAS*, 98(4),
+  2104–2106. https://doi.org/10.1073/pnas.98.4.2104 — 本文：穂軸は 2–4 列。
+- Kennett, D. J., Prufer, K. M., Culleton, B. J., et al. (2020). Early isotopic evidence for maize as a staple grain in
+  the Americas. *Science Advances*, 6(23), eaba3245. https://doi.org/10.1126/sciadv.aba3245 — 本文：4,700 cal BP より前は
+  食べ物にトウモロコシが見えない；4,000 cal BP より後に主食；多列の穂軸 約 4,300 cal BP。初期の kg/ha は無い。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
