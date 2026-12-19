@@ -64,6 +64,27 @@ def test_authalic_latitude_round_trip(lat: float) -> None:
     assert float(back) == pytest.approx(lat, abs=1e-9)
 
 
+def test_authalic_latitude_near_the_poles() -> None:
+    """The conversions work in colatitude near the poles: the round trip holds to
+    round-off up to 90° (the latitude form lost ~2e-7° at 89.999999°), β is strictly
+    inside (-90, 90) for every latitude that is."""
+    lat = np.concatenate([90.0 - np.logspace(-13, 0, 2000), [89.999999, 89.9999999]])
+    for sign in (1.0, -1.0):
+        x = sign * lat
+        beta = authalic_latitude(x)
+        assert np.all(np.abs(beta) < 90.0)
+        assert np.abs(geodetic_latitude(beta) - x).max() < 1e-12
+    assert authalic_latitude(90.0) == 90.0
+    assert geodetic_latitude(-90.0) == -90.0
+
+
+def test_authalic_latitude_unchanged_below_45() -> None:
+    """Below 45° the original latitude form is kept bit for bit (values recorded from it)."""
+    assert float(authalic_latitude(30.0)) == 29.888997034459564
+    assert float(geodetic_latitude(29.888997034459564)) == pytest.approx(30.0, abs=1e-12)
+    assert float(authalic_latitude(-44.0)) == -43.87178954435672
+
+
 def test_authalic_latitude_fixed_points() -> None:
     assert np.allclose(authalic_latitude([-90.0, 0.0, 90.0]), [-90.0, 0.0, 90.0], atol=1e-12)
 

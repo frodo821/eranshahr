@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 __all__ = [
+    "LATITUDE_VERSION",
     "R_Q",
     "WGS84_A",
     "WGS84_F",
@@ -39,6 +40,14 @@ __all__ = [
 
 type SpherePoints = NDArray[np.float64]
 """Points on the unit sphere, shape ``(n, 3)``."""
+
+LATITUDE_VERSION: Final = 2
+"""Version of the authalic/geodetic latitude conversion (:func:`authalic_latitude`,
+:func:`geodetic_latitude`, hence :func:`lonlat_to_unit` and :func:`unit_to_lonlat`).
+1: Snyder's series and a Newton step on ``q`` (to 894651c); 2: the colatitude form
+poleward of 45 degrees (``docs/p7-fix.md`` §1.2; bit-identical at or below 45 degrees).
+The cache keys of the global fields whose content depends on it record it
+(``docs/p7-fix.md`` §9)."""
 
 WGS84_A: Final = 6_378_137.0
 """WGS 84 semi-major axis (m)."""
@@ -65,19 +74,102 @@ R_Q: Final = WGS84_A * math.sqrt(_QP / 2.0)
 area equals the ellipsoid's."""
 
 
+_POLAR: Final = 45.0
+"""Latitude (degrees) above which the conversions work in **colatitude** (see
+:func:`_qp_minus_q`). Below it ``sin`` is the well-conditioned variable (``d β / d sin β =
+1 / cos β`` ≤ √2) and the original formulas are kept bit for bit; above it the
+complement ``1 - sin`` is. 45° is where the two condition numbers cross (the usual
+asin/acos switch), not a fitted value."""
+
+
+def _qp_minus_q(chi: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``q_p - q(φ)`` from the colatitude ``χ = π/2 - φ`` (radians, ``0 ≤ χ ≤ π/2``),
+    without cancellation: with ``s = sin φ = cos χ`` and ``1 - s = 2 sin²(χ/2)``,
+    ``q_p - q = (1 - s)(1 + e² s) / (1 - e² s²) + (1 - e²) atanh(e (1 - s) / (1 - e² s)) / e``
+    (from ``q = (1 - e²)(s / (1 - e² s²) + atanh(e s) / e)`` and the subtraction
+    formula of ``atanh``). It is ~``χ²`` near the pole, with relative accuracy."""
+    s = np.cos(chi)
+    one_minus_s = 2.0 * np.sin(chi / 2.0) ** 2
+    out: NDArray[np.float64] = (
+        one_minus_s * (1.0 + _E2 * s) / (1.0 - _E2 * s * s)
+        + (1.0 - _E2) * np.arctanh(_E * one_minus_s / (1.0 - _E2 * s)) / _E
+    )
+    return out
+
+
+def _beta_colatitude(chi: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Authalic colatitude (radians) of the geodetic colatitude ``chi`` (radians):
+    ``sin β = 1 - d / q_p`` and ``cos β = sqrt(d (2 q_p - d)) / q_p`` with ``d = q_p - q``,
+    so ``π/2 - β = atan2(sqrt(d (2 q_p - d)), q_p - d)``: no ``arcsin`` near 1."""
+    d = _qp_minus_q(chi)
+    out: NDArray[np.float64] = np.arctan2(np.sqrt(d * (2.0 * _QP - d)), _QP - d)
+    return out
+
+
 def authalic_latitude(lat: ArrayLike) -> NDArray[np.float64]:
     """Authalic latitude ``β`` (degrees) of geodetic latitude ``φ`` (degrees):
-    ``sin β = q(φ) / q_p``. Odd, monotonic, ``β(±90) = ±90``."""
-    phi = np.radians(np.asarray(lat, dtype=np.float64))
+    ``sin β = q(φ) / q_p``. Odd, monotonic, ``β(±90) = ±90``. Above :data:`_POLAR` it is
+    computed in colatitude (:func:`_beta_colatitude`), accurate to round-off up to the
+    poles (``arcsin`` of ``q / q_p`` loses half the digits there)."""
+    lat_arr = np.asarray(lat, dtype=np.float64)
+    phi = np.radians(lat_arr)
     ratio = np.clip(_q(np.sin(phi)) / _QP, -1.0, 1.0)
     out: NDArray[np.float64] = np.degrees(np.arcsin(ratio))
+    polar = np.abs(lat_arr) > _POLAR
+    if np.any(polar):
+        a = np.abs(lat_arr[polar])
+        chi = np.radians(90.0 - a)  # exact in degrees (Sterbenz: 45 < a <= 90)
+        out = np.array(out, dtype=np.float64)  # (a 0-d result is read-only)
+        out[polar] = np.copysign(90.0 - np.degrees(_beta_colatitude(chi)), lat_arr[polar])
+        out = out[()] if out.ndim == 0 else out  # (a scalar stays a scalar)
     return out
 
 
 def geodetic_latitude(beta: ArrayLike) -> NDArray[np.float64]:
     """Inverse of :func:`authalic_latitude` (degrees in, degrees out): the series of
-    Snyder (1987, eq. 3-18) refined by Newton steps on ``q(φ) = q_p sin β`` to round-off."""
-    b = np.radians(np.asarray(beta, dtype=np.float64))
+    Snyder (1987, eq. 3-18) refined by Newton steps on ``q(φ) = q_p sin β`` to round-off.
+    Above :data:`_POLAR` the same series and Newton steps are taken in **colatitude** on
+    ``q_p - q(φ) = q_p (1 - sin β)`` (:func:`_geodetic_colatitude`): the latitude form's
+    step divides a residual of absolute error ~``q_p ε`` by ``dq/dφ ∝ cos φ`` and is
+    ill-conditioned near the poles."""
+    beta_arr = np.asarray(beta, dtype=np.float64)
+    out = _geodetic_latitude_low(beta_arr)
+    polar = np.abs(beta_arr) > _POLAR
+    if np.any(polar):
+        a = np.abs(beta_arr[polar])
+        chi_b = np.radians(90.0 - a)  # exact in degrees (Sterbenz: 45 < a <= 90)
+        out = np.array(out, dtype=np.float64)
+        out[polar] = np.copysign(90.0 - np.degrees(_geodetic_colatitude(chi_b)), beta_arr[polar])
+        out = out[()] if out.ndim == 0 else out
+    return out
+
+
+def _geodetic_colatitude(chi_b: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Geodetic colatitude ``χ`` (radians) of the authalic colatitude ``chi_b`` (radians,
+    ``0 ≤ chi_b < π/4``). Snyder's series in colatitude (``sin 2kβ = ±sin 2kχ_β``), then
+    Newton steps on ``f(χ) = (q_p - q)(χ) - q_p (1 - cos χ_β)`` with
+    ``f'(χ) = 2 (1 - e²) sin χ / (1 - e² cos² χ)²``. Every term is proportional to ``χ``
+    or ``χ²``, so the relative accuracy holds down to ``χ = 0``."""
+    e2, e4, e6 = _E2, _E2**2, _E2**3
+    chi = (
+        chi_b
+        - (e2 / 3.0 + 31.0 * e4 / 180.0 + 517.0 * e6 / 5040.0) * np.sin(2.0 * chi_b)
+        + (23.0 * e4 / 360.0 + 251.0 * e6 / 3780.0) * np.sin(4.0 * chi_b)
+        - (761.0 * e6 / 45360.0) * np.sin(6.0 * chi_b)
+    )
+    target = _QP * 2.0 * np.sin(chi_b / 2.0) ** 2
+    for _ in range(3):
+        s = np.cos(chi)
+        dfd = 2.0 * (1.0 - _E2) * np.sin(chi) / (1.0 - _E2 * s * s) ** 2
+        resid = _qp_minus_q(chi) - target
+        chi = chi - np.where(dfd > 0.0, resid / np.where(dfd > 0.0, dfd, 1.0), 0.0)
+    out: NDArray[np.float64] = np.clip(chi, 0.0, np.pi / 2)
+    return out
+
+
+def _geodetic_latitude_low(beta: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The latitude form of :func:`geodetic_latitude` (exact original code path)."""
+    b = np.radians(beta)
     e2, e4, e6 = _E2, _E2**2, _E2**3
     phi = (
         b

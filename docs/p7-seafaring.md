@@ -1,0 +1,771 @@
+# 渡海の推進：更新世の人は自力で海を渡れたか（文献の見直しと設計の案）
+
+2026-12-18。P7（−120 kyr → 0 年）の渡海の弧（`docs/p7-land.md` §9）の前提を見直す。**文書だけ**で、モデルのコード・実行・
+データの取得は無い。所有者の問い（原文）：
+
+> 「そもそも船って自力航行できるかどうかかなり怪しくないか」
+
+今のモデルは、櫂で漕ぐ舟が対水 0.5・1.0・1.5 m/s（主は 1.0）を休まず保ち、時代の月別の海流の中を向首角を取ってまっすぐ進み、
+航海の時間 `T` ≤ 48 h（帯 24・96 h）の弧だけを通す（`p7-land` §9.1・§9.7）。この文書は (1) その前提を文献で確かめ、(2) 代わりの
+設計を式と言葉で並べ、(3) 推奨と所有者の判断を挙げる。
+
+- **凡例**（読んだ範囲）：**全文**＝本文を読んで確かめた数・文。**要旨**＝要旨だけから読んだもの。**二次**＝他の論文の本文の引用
+  から読んだもの（原典は未読）。**書誌のみ**＝Crossref で書誌を確かめたが中身を読めていない。**要確認**＝確かめられなかった事実。
+  **派生**＝読んだ数からこの文書で計算したもの。【仮置】＝出典の無い値。**証拠**＝遺物・実験・観測で直接示されたこと。
+  **推論**＝証拠から著者が導いた解釈。
+- DOI は全て Crossref API（`api.crossref.org/works/<doi>`）で著者・年・題・誌を照合した（2026-12-18）。要旨は Crossref・OpenAlex・
+  Semantic Scholar の API、全文は出版社・PMC・機関リポジトリの公開版（Bradshaw 2019 は受理稿）から読んだ。
+- 守ること（`p7-design` 冒頭、所有者の方針）：**到達年代は目標にしない**（P7-E は目安、基準は結果に合わせて動かさない）。値は文献
+  の桁から置き、結果を見て変えない。新しい仕組みはどれも既定で切の param にし、既存の基準の実行はビット単位で同じに保つ。
+
+## 0. 要約
+
+| 問い | 答え |
+|---|---|
+| 更新世の舟の**遺物**はあるか | **無い**。最古の丸木舟の遺物は東アジアで 8000–7500 cal BC（Kaifu 2019、全文・二次）、帆の最古の図像は約 5000 BP のエジプト（同、全文・二次）。更新世の舟・櫂・帆は一つも見つかっていない |
+| では何が証拠か | **渡った結果**：一度も陸続きにならなかった島（スラウェシ、ウォレシアの島々、サフル、琉球、神津島など）に人が居たこと。サフルは 65 ka（Clarkson 2017）か ≤50 ka（O'Connell 2018）かで両論。スラウェシの洞窟画 ≥51.2 ka（Oktaviana 2024、要旨）。琉球の連続した居住 35–30 ka（Fujita 2016、要旨）。外洋魚の漁 42 ka（O'Connor 2011、要旨） |
+| 意図した航海か漂流か | **琉球とサフルについては、漂流だけでは説明しにくい**というのが近年の模型の結論（推論）。漂流ブイ 114 個のうち黒潮を横切ったのは 5 個（4 %）、中・南琉球の 20 km 以内に近づいたのは 3 個（3 %）（Kaifu 2020、全文）。ウォレシアの「隘路」の渡りの偶然の到着は ≤5.4 %（北の道）・≤6.5 %（南の道）（Bird 2019、全文）。人口の模型では、偶然の流れ着きでサフルに住みつくには「非現実的に多くの人が非現実的に頻繁に」流される必要がある（同）。**反論**：ウォレシアは漂流だけで渡れる地理で、天然の竹の筏があった（Anderson 2018、要旨）。少人数（10 人以下）の創始も出生・死亡の率によっては成り立ち、偶然の移住は「完全には除けない」（Ihara 2020、要旨） |
+| 漕いで進めたか | **実験では進めた**：旧石器の道具で作った 7.5 m の丸木舟が静かな水で **1.08 m/s**、黒潮を横切って 225 km・45.2 h で与那国へ（Kaifu 2025、全文）。竹の筏は **0.83・0.79 m/s** で黒潮を渡れず（Kaifu 2019、全文）、葦の筏は「速さ・機動性・耐久性が足りない」（Kaifu 2021、要旨）。**ただし実験は「できた」ことを示すだけで、「そうした」ことの証拠ではない** |
+| モデルの 1.0 m/s・48 h は | **楽観の上端**（`p7-land` §9.8 と同じ結論）。1.0 m/s は旧石器型の舟の実測の上端で、静かな水・訓練された漕ぎ手の値。実際の航海は 45 h のうち約 8.6 h が漂流（Kaifu 2025、全文）。Bird 2019 は「最小限の」進みとして **0.25 m/s** を置いた（全文）。1.5 m/s を対水で保つ旧石器型の舟の測定は無い |
+| 風は | 漂う筏には効く。Bird 2019 は筏・丸木舟の風圧流（leeway）を 10 m の風速の **4 %** と置いた（全文、仮定）。重い漂流物の実測は 0.8–2 %（Breivik 2011、全文）。風速 10 m/s なら 0.08–0.4 m/s で、弱い漕ぎと同じ桁。今の海流の場（GLORYS 15.81 m）は 15 m の抵抗体を付けた漂流ブイと同じ深さの流れで、**水面の物に風が直接かける分は入っていない**（`ocean-currents` C-7） |
+| 設計の案 | (a) 純粋な漂流（ラグランジュの粒子の追跡、風あり・なし、生存時間内の着岸の確率）、(b) 漂流＋弱い漕ぎ（0.2–0.5 m/s、目標へ向かう）、(c) 今の弧、(d) 時代で変わる技術 |
+| 推奨 | **第一に、推進の仮定より先に「海の弧を拡散で漏らさない」**：今は局所交換（後退オイラー）が海の弧の向こうにごく少ない人を即座に置き、そこから育つので、弧がつながっていれば渡れる（P7-3 の試しで `r_sea` を 3 → 10 にしてもサフルは 544 年遅れるだけ）。渡海を**離散の出来事**（人の組・成功の確率・海での損失）にし、小さな創始集団の絶滅を入れる。**第二に**、(a) と (b) を一つの粒子の追跡（漕ぐ速さ `v_p` = 0 が (a)）で作り、成功の確率の弧の表にする。(c) は楽観の上界の版として残す。(d) の年代の切り替えは**入れない**：渡海の能力の年代の証拠はどれも「島への到達の年代」そのもので、それで切り替えると到達年代に合わせるのと同じになる |
+| 所有者に決めてほしいこと | §8 の 9 項目（文献の読み、主の推進の仮定、拡散の扱い、創始の規則、風のデータ、漂流の値の帯、技術の時代変化、検証の規則、作業の順） |
+
+## 1. 今のモデルの前提（実装の性質と観測事実、既存の文書から）
+
+- **弧の時間**（`ocean/voyage.py`、`p7-land` §9.1）：舟は対水の速さ `v` を一定に保ち、区間ごとに測地線の航路を守る。対地の速さは
+  `v_g = Q_∥ + √(v² − |Q_⊥|²)`。どこかで `|Q_⊥| > v` なら `cross_current`（航路を保てない）、`v_g ≤ 0` なら `adverse`（進めない）
+  で、その向きの弧は無い。**流されながら渡ること・休むこと・失敗すること・風は無い**。
+- **上限**：12 か月の出航の最小の `T` に `T_max` = 48 h（帯 24・96 h）。`v` は 0.5・1.0・1.5 m/s で、主は 1.0（所有者の決定
+  2026-12-18）。文献の判定は「上下の界だけ」「楽観側」（`p7-land` §9.8）。
+- **移住と局所交換での使われ方**：弧の重さは `r_sea × v_walk × T`（`r_sea` = 3）。移住の打ち切り（3λ = 450 km）の内側の弧
+  （`T ≤ 29.8 h`）は移住に、全ての弧は局所交換に使われる（`p7-land` §9.1 の 7）。局所交換は後退オイラーの陰解法で、「前線の先に
+  ごく小さい正の人数が置かれる」（`p7-forage` §3.2、実装の性質）。
+- **P7-3 の試し**（`p7-forage` §4・§5、1 シード、判定しない、弧は暫定の旧表）：出発から 7,982 年でサフルに 1,000 人。`r_sea` を
+  10 にしても 544 年遅れるだけ、未判定の弧を閉じると −111,001 年まで届かない。**つまり今のモデルでは、渡海の難しさは主に「弧が
+  あるか無いか」で効き、弧の重さ（危険）はほとんど効かない**（観測事実からの読み）。この点は推進の仮定を変えても残る（§6.0）。
+
+## 2. 更新世の渡海の証拠
+
+### 2.1 何が「証拠」になっているか
+
+更新世の舟は一つも見つかっていない（Kaifu 2019：「the lack of physical evidence of Pleistocene watercraft」、全文）。証拠は
+(i) 陸続きにならなかった島に人が居た年代、(ii) 島で海の資源を使った跡、(iii) 島の外から運ばれた石材、(iv) 実験と模型、の 4 種類で、
+(i)–(iii) が**証拠**、そこから「舟があった」「意図して渡った」は**推論**。
+
+| 地域 | 何が分かっているか | 出典（DOI） | 読んだ範囲 | 種類 |
+|---|---|---|---|---|
+| サフル（豪・ニューギニア） | マジェドベベの居住 65.0 ± 5.7 ka | Clarkson et al. 2017, *Nature* 547:306–310（10.1038/nature22968） | 書誌のみ（値は Bradshaw 2019 の本文で二次） | 証拠（年代は議論あり） |
+| | 65 ka は「unlikely to be valid」、到達は 50–55 ka 以降と読む | O'Connell et al. 2018, *PNAS* 115:8482–8490（10.1073/pnas.1808385115） | 要旨 | 証拠の再評価 |
+| | サフルへは約 100 km の渡りが少なくとも 1 回と 20–30 km の渡りが数回要る | Bird et al. 2019, *Sci. Rep.* 9:8220（10.1038/s41598-019-42946-9） | 全文 | 古地理の推論 |
+| | 北の道（スラウェシ→ミソール）を最小費用の経路で支持 | Kealy et al. 2018, *J. Hum. Evol.* 125:59–70（10.1016/j.jhevol.2018.10.003） | 要旨 | 模型の推論 |
+| | ティモール・ロティから北西オーストラリアの沖の島々（70–10 ka に陸）へ：見えるのは岸近くの高所から、最短 87 km。偶然の到着の確率はどの時期も低く、夏のモンスーンの意図した航海なら 4–7 日で成功しやすい。遺伝から創始集団 >72–100 人 | Bird et al. 2018, *Quat. Sci. Rev.* 191:431–439（10.1016/j.quascirev.2018.04.027） | 要旨 | 模型の推論 |
+| | 70–60 ka の北西オーストラリアへの道 | Norman et al. 2018, *Quat. Sci. Rev.* 180:229–239（10.1016/j.quascirev.2017.11.023） | 書誌のみ | — |
+| ウォレシア | スラウェシの洞窟画：最小年代 50.2 ± 2.2 ka（レアン・ブル・シポン 4）、≥51.2 ka（レアン・カランプアン） | Oktaviana et al. 2024, *Nature* 631:814–818（10.1038/s41586-024-07541-7） | 要旨 | 証拠（スラウェシはスンダと陸続きにならなかったので渡海の下限：推論） |
+| | ティモールのジェリマライで 42,000 年前の外洋魚（マグロなど）と最古の釣り針 | O'Connor et al. 2011, *Science* 334:1117–1121（10.1126/science.1207703） | 要旨 | 証拠（海の技術の高さは推論） |
+| 琉球・日本 | 沖縄のサキタリ洞で 35–30 ka からの連続した居住、貝の道具・ビーズ・最古の釣り針 | Fujita et al. 2016, *PNAS* 113:11184–11189（10.1073/pnas.1607857113） | 要旨 | 証拠 |
+| | 琉球の 1,200 km の島の列はほぼ全体が 30,000 cal BP までに住まれた。朝鮮海峡の渡り約 38,000 cal BP。神津島（当時本州から約 38 km）の黒曜石が本州の遺跡に：「the world's oldest secure evidence of a planned maritime voyage」（Ikeya 2015 の引用） | Kaifu et al. 2019, *Antiquity* 93:1424–1441（10.15184/aqy.2019.90） | 全文（Ikeya 2015 は二次、書籍の章で DOI なし） | 証拠（計画は推論） |
+| 地中海 | 下部・中部旧石器の資料は「inconclusive」。上部旧石器の海の活動は控えめで、外洋の道への飛躍はキプロスとエーゲ海でヤンガードリアスの頃 | Broodbank 2006, *J. Mediterr. Archaeol.* 19:199–230（10.1558/jmea.2006.v19i2.199。Crossref の発行年は 2007） | 要旨 | 総説の推論 |
+| | クレタ南西岸の石器を地質から ≥130 ka とし、海を渡ったとする | Strasser et al. 2010, *Hesperia* 79:145–190（10.2972/hesp.79.2.145） | 要旨 | 議論あり（年代は地質の文脈からで、Broodbank の「inconclusive」と対立） |
+| | 東地中海の中期更新世の渡り、ペロポネソス・イオニア諸島の早い渡り、メロス島の黒曜石の水和年代 | Howitt-Marshall & Runnels 2016（10.1016/j.jaa.2016.04.005）、Ferentinos et al. 2012（10.1016/j.jas.2012.01.032）、Laskaris et al. 2011（10.1016/j.jas.2011.05.019） | 書誌のみ（年代の数は**要確認**） | — |
+| | 「人は地中海の島に思っていたより早く着いた」 | Simmons 2012, *Science* 338:895–897（10.1126/science.1228880） | 要旨（1 文） | 総説 |
+| | 更新世の拡散は陸のものとする通説に、島の石器が挑んでいる（論争の整理） | Leppard & Runnels 2017, *Antiquity* 91:510–519（10.15184/aqy.2017.16） | 要旨 | 総説 |
+| アメリカ | 約 16,000 年前までに北太平洋の海岸は、海面の高さのまま途切れない海の道（「kelp highway」）になりえた | Erlandson et al. 2007, *J. Isl. Coast. Archaeol.* 2:161–174（10.1080/15564890701628612） | 要旨 | 仮説（著者も「may have provided」） |
+| 他の人類（P7 の範囲の外） | フローレス島に約 100 万年前、ルソン島に 709 ka、スラウェシにも早い居住 | Brumm et al. 2010（10.1038/nature08844）、Ingicco et al. 2018（10.1038/s41586-018-0072-8）、van den Bergh et al. 2016（10.1038/nature16448） | 書誌のみ（数は題から。スラウェシの年代は**要確認**） | 証拠（渡り方は不明。漂流説の根拠によく使われる） |
+
+### 2.2 舟の技術の証拠（直接）
+
+| 事柄 | 値 | 出典 | 読んだ範囲 |
+|---|---|---|---|
+| 最古の丸木舟の遺物（東アジア） | 8000–7500 cal BC（中国・朝鮮・日本） | Kaifu 2019（Jiang & Liu 2005 ほかの引用） | 全文・二次 |
+| 縄文の舟 | 160 以上が出て全て丸木舟。櫂は片刃の櫂で、櫓・帆の証拠は無い | Kaifu 2019 | 全文・二次 |
+| 帆 | 「Globally, sailing is regarded as a Holocene invention」、最古の図像は約 5000 BP のエジプト、東アジアは約 3000 BP | Kaifu 2019、Kaifu 2025 | 全文・二次 |
+| 刃部磨製石斧（丸木舟を作れる道具） | 日本で約 38,000 cal BP から | Kaifu 2019、Kaifu 2025 | 全文・二次 |
+| 筏 | 「simpler watercrafts, such as floats and rafts, may also have been used … there is currently no evidence for them」（東アジア） | Kaifu 2019 | 全文 |
+| 繊維の技術 | サフルに来た人は縄・網などの繊維の技術を持っていたはずで、その役割は見落とされがち | Balme 2013, *Quat. Int.* 285:68–75（10.1016/j.quaint.2011.02.029） | 書誌と機械の要約だけ（**要確認**） |
+
+**まとめ**：更新世の舟の形・材料・推進は**何も直接は分かっていない**。「帆は無かった」は完新世まで証拠が無いことからの推論で、
+「櫂はあった」も縄文の遺物からの類推（Kaifu 2019：「Palaeolithic crafts were propelled most probably by single-blade paddles」、
+全文、推論）。
+
+## 3. 意図した航海か、偶然の漂流か
+
+### 3.1 漂流説
+
+- 植物の筏・軽石の筏で、洪水・噴火・津波の後に偶然着いたとする説がある（Bird 2019 の本文がその文献 4 本を挙げて整理、全文）。
+  フローレスの他の人類について津波などによる漂流を論じたもの：Dennell et al. 2014, *Quat. Sci. Rev.* 96:98–107
+  （10.1016/j.quascirev.2013.06.031、書誌のみ。津波の議論の中身は**要確認**）。
+- 動物では漂流の観測がある：ハリケーンの後に流木でトカゲが島へ渡った（Censky et al. 1998, *Nature* 395:556、
+  10.1038/26886、書誌のみ）。2011 年の津波の漂流物で 289 種の沿岸の生物が 6 年かけて北米・ハワイへ渡った。大半は生分解しない物の
+  上（Carlton et al. 2017, *Science* 357:1402–1406、10.1126/science.aao1498、要旨）。**人ではない**：人は水が無ければ数日で死ぬ。
+- ウォレシアは漂流だけで渡れる地理で、太い竹が天然の筏として浮かび、温かい海と組み合わさって西太平洋の早い渡海を有利にした。
+  竹の乏しいサフルの東ではずっと遅れた（Anderson 2018, *J. Isl. Coast. Archaeol.* 13:224–234、10.1080/15564894.2016.1277286、
+  要旨、推論）。
+- 帆を付けた竹の筏で、追い風と海流に乗ってティモールからオーストラリアへ 800 km 以上流れた実験（Nale Tasih 2：Bednarik et al.
+  1999, *IJNA* 28:25–33、10.1111/j.1095-9270.1999.tb00819.x。内容は Kaifu 2019 の本文から二次）。Kaifu 2019 は、このような
+  片道の漂流（「gambling」）でスンダからサフルの全行程を説明できるかを疑う（全文）。帆を使った点は更新世の推進としては時代に
+  合わない（§2.2）。Bednarik の他の実験（1998、*IJNA* 27:139–149、10.1111/j.1095-9270.1998.tb00797.x；2001、*Human Evolution*
+  16:229–242、10.1007/BF02437414；総説 2003、*Camb. Archaeol. J.* 13:41–66、10.1017/S0959774303000039）は書誌（2003 は要旨）
+  だけ読んだ。2003 の要旨は、海の旅は前期更新世に始まり、人類の認知が「severely misjudged」されてきたと主張する（推論）。
+
+### 3.2 漂流の模型と観測
+
+| 出典 | 方法 | 結果（数） | 読んだ範囲 |
+|---|---|---|---|
+| Kaifu et al. 2020, *Sci. Rep.* 10:19785（10.1038/s41598-020-76831-7） | NOAA の衛星追跡の漂流ブイ（SVP、15 m に抵抗体、風の滑りを抑える設計）で、台湾・ルソンの東岸 10 km 以内から 3–20 日の航跡 138 本（1989–2017） | 台湾から 122 本のうち 114 本が黒潮（0.5 m/s 超）に運ばれ、**横切ったのは 5 本（4 %）**、中・南琉球の 20 km 以内に近づいたのは 3 本（3 %）、北琉球には 14–20 日で 8 本（7 %）。横切った 5 本のうち 4 本は強い冬の北東季節風の下（その時期に人は海に出ないだろう、と著者）。ルソンから 13 本のうち琉球へ向かったのは台風の 1 本。結論：漂流では琉球への移住を説明できない | 全文 |
+| Bird et al. 2018 | 0.1° の海流と風の粒子の模型（Kaifu 2020 の引用では成功 <5 %） | 偶然の到着は「low at any time」、意図した夏の航海は 4–7 日で成功しやすい | 要旨（<5 % は Kaifu 2020 の本文で二次） |
+| Bird et al. 2019 | 0.1° の海流と気象（1993–2007）の粒子の模型。1 回の出航で 100 隻を 24 時間・10 km 以内に放す。**風圧流は 10 m の風速の 4 %（筏・丸木舟に適当として仮定）**。3 つの場合：(i) 偶然：全ての日・月・年、4 日の漂流（1 地点 541,500 回）；(ii) 意図：好適な週・全ての年、指定の向きに 0.25 m/s の進みを足し 2–5 日；(iii) 最適：最適の月の最適の週、0.25 m/s、成功 50 % 以上になるよう 2–7 日 | 偶然の到着：サフルへのどの道も、成功 0–6.5 % の渡りを少なくとも一つ含む（隘路は北 ≤5.4 %、南 ≤6.5 %）。地点 8（約 90 km）：一年を通した偶然 25.1 %（4 日）、**最適の時期を選べば漕がずに 82.6 %（4 日）**、0.125 m/s で >90 %・3 日、0.25 m/s で 2 日、0.5 m/s で 1.5 日。意図の場合：北の道の最後の渡り 12.9–89.0 %。最初の渡り（地点 1、スラウェシへ）は偶然 25.5 %（4 日）、最適 99.6 %（1 日）。バリ–ロンボク（約 30 km）は 3 月に 12–48 時間で 50 % 超がロンボクの隣のセルを通る | 全文 |
+| Avis, Montenegro & Weaver 2007, *J. Isl. Coast. Archaeol.* 2:197–209（10.1080/15564890701518557） | 漂流と追い風の帆走の模型（ラピタ、完新世） | ニア・オセアニアからサモアまでの主な渡りは漂流でも追い風の帆走でも説明できる。トンガ・サモアは異常な風と海流のときだけ | 要旨 |
+| Montenegro, Callaghan & Fitzpatrick 2016, *PNAS* 113:12685–12690（10.1073/pnas.1612426113） | 帆走の模型（Seascape）。海流と風は US Navy Marine Climatic Atlas の月別の頻度から**24 時間ごとに無作為に選び直す**。風は ERA-Interim（1°、6 時間、1979–2012） | 季節と ENSO で成功率が大きく変わる（例：マルク諸島からパラオ 5–35 %） | 全文（完新世の帆走で、方法の雛形として） |
+| Montenegro et al. 2008, *J. Archaeol. Sci.* 35:355–367（10.1016/j.jas.2007.04.004） | 漂流の模型（サツマイモの伝播） | — | 書誌のみ |
+| Callaghan 2003, *Antiquity* 77:796–804（10.1017/S0003598X00061731） | 帆の筏の性能を入れた海岸の航海の模型 | 北向き 2 か月、南向き 5 か月以上 | 要旨 |
+
+**読み**：
+- 漂流の到着の確率は**渡りごとに桁で違う**（25 % の渡りも 4 % の渡りもある）。「漂流では渡れない」は全体ではなく、強い海流の
+  横断（黒潮）や長い隘路の渡りについての結論（推論）。
+- **出航の時を選ぶだけで、漕がなくても成功が大きく上がる**（地点 8 で 25.1 % → 82.6 %、Bird 2019、全文）。意図と推進は別の量で、
+  「時を選ぶ」「向きを少し保つ」が「速く漕ぐ」と同じくらい効く。
+- 実際の漂流の成功は、月平均の場には無い出来事（台風、季節風の強い日、渦が黒潮を乱した日）に左右された（Kaifu 2020、全文）。
+  **月平均の場で漂流を計算すると、この変動を失う**（§5.3）。
+
+### 3.3 創始集団の大きさ（人口の議論）
+
+| 出典 | 主張 | 読んだ範囲 |
+|---|---|---|
+| Bradshaw et al. 2019, *Nat. Ecol. Evol.* 3:1057–1063（10.1038/s41559-019-0902-6） | 擬似絶滅の確率 ≲0.1 を保つには創始の総数 1,300–1,550 人。一度に、または「multiple voyages ≥ 130 people over ≳ 700 years」（本文：約 130 人ずつ 700–900 年） | 全文（受理稿） |
+| Bird et al. 2019 | 偶然の漂流と人口の模型（10–100 人の大人が年 0.01–0.25 の確率で流される）：北の道は ≥40 人が ≥0.05/年（20 年に一度）で流されるまで成功の確率が低い。サフルで絶滅を避ける確率が 0.8 を超えるのは平均 50 人が 0.15/年（約 7 年に一度）から。擬似絶滅の閾値は女性 10 人（総数 20 人）。結論：偶然の到着は「implausible」 | 全文 |
+| Allen & O'Connell 2020, *Archaeol. Oceania* 55:1–14（10.1002/arco.5207） | 遺伝の研究から、最初の波は数百人か千の桁の下の方。最小の仮定（最も簡単な舟、最短の道、最小の集団）を見直すべき | 要旨 |
+| Bradshaw et al. 2021, *Nat. Commun.* 12:2440（10.1038/s41467-021-21551-3） | 確率的な生態の模型で、北西サフル陸棚からの入りが主。大陸全体に 4,368–5,599 年、0.71–0.92 km/年 | 要旨（P7 では比較の材料にもしない：到達の年代と速さそのものなので） |
+| Ihara et al. 2020, *J. Hum. Evol.* 145:102839（10.1016/j.jhevol.2020.102839） | 血縁の無い若い男女 10 人以下でも、現代の狩猟採集民の出生・死亡の範囲で定着しうる。偶然の流れ着き（世帯が流される）は成功しにくいが、出生・死亡の組み合わせによっては無視できない見込みがあり、「完全には除けない」。最小の創始集団は出生・死亡の率で大きく変わる | 要旨 |
+| Kaifu 2020（Ihara の議論の紹介） | 狩猟採集民の移動は世帯の単位。漁の舟が男女別なら、漁の舟の漂流は移住にならない。偶然の移住が成り立つのは、2 つ以上の家族がほぼ同時に同じ島に着くとき | 全文 |
+| Davidson & Noble 1992, *Archaeol. Oceania* 27:135–142（10.1002/j.1834-4453.1992.tb00297.x） | オーストラリアの最初の植民は「現代的な行動」の最古の証拠 | 書誌のみ |
+
+**読み**：創始に要る人数は**数人〜千人以上で 2 桁以上の幅**があり、仮定（出生・死亡の率、擬似絶滅の定義）で決まる。モデルに入れる
+なら値は【仮置】の帯で、到達年代を見て選ばない。
+
+## 4. 推進：中期・上部旧石器の技術で何ができたか
+
+### 4.1 速さの実測と模型
+
+| 舟・場合 | 速さ（対水、特記を除く） | 条件 | 出典 | 読んだ範囲 |
+|---|---|---|---|---|
+| 丸木舟（7.55 m、241 kg、5 人） | **1.08 m/s** | 静かな岸近く、GPS | Kaifu 2025, *Sci. Adv.* 11:eadv5507（10.1126/sciadv.adv5507） | 全文 |
+| 同、黒潮の中 | 対地 2 m/s 超 | 海流込み | 同 | 全文 |
+| 同、全行程 | 225 km・45 h 10 min（平均の対地 約 1.38 m/s：派生）。29.8 h で疲れ切り漂流、38.4 h に漕ぎ直す（約 8.6 h の漂流）。漕いだ割合 ≈ 0.81（派生、短い休みを含む） | 伴走船から水を少し補給、現代の地図の知識 | 同（値は `p7-land` §9.8 で全文から引いたもの） | 全文 |
+| 丸木舟の模型 | 0.6–1.08 m/s の一定の漕ぎで 3 日以内。1.0 m/s の模型は実際の航跡と重なるが、模型 52 h は実際 44 h より 8 h 長い（漕がない時間のため）。模型は最大の漕ぐ速さを保ち続けると仮定 | 3 つの海洋模型、現代と更新世の海 | Chang et al. 2025, *Sci. Adv.* 11:eadv5508（10.1126/sciadv.adv5508） | 全文（`p7-land` §9.8） |
+| 竹の筏 IRA 1・IRA 2 | **0.83・0.79 m/s** | 静かな水。黒潮（1.5 m/s）の中で制御を失う。「After 14 hours and 80km of paddling, we gave up」 | Kaifu 2019 | 全文 |
+| 竹の筏（伝統） | 3 km/h（0.83 m/s）を超えない | 漕ぐ竹の筏 | Kaifu 2020 の引用（文献 59） | 二次 |
+| 葦の束の筏（2 艘） | 安定と浮力は優れるが、機動性・速さ・耐久性が足りない（数は読めていない：**要確認**） | 琉球 | Kaifu et al. 2021, *J. Isl. Coast. Archaeol.* 17:571–584（10.1080/15564894.2021.1872120） | 要旨 |
+| 漕ぐ進みの模型 | 0.125・0.25・0.5 m/s（0.25 を「minimal (but arbitrary)」として主） | 風 4 % ＋ 0.1° の海流 | Bird 2019 | 全文 |
+| 帆 | 更新世の証拠なし。Nale Tasih 2 は帆の筏 | — | Kaifu 2019、Bednarik 1999 | 全文・二次 |
+
+### 4.2 所有者の問いへの答え（推論の段階を分けて）
+
+1. **証拠として言えること**：更新世の人は、少なくとも 5 万年前ごろから西太平洋で、一度も陸続きにならなかった島に住んだ。
+   約 38–30 ka には朝鮮海峡・神津島・琉球の島々に住んだ（神津島は島の外から石を運んだ）。舟そのものは見つかっていない。
+2. **実験として言えること**：上部旧石器の道具で作れる丸木舟は、訓練された漕ぎ手なら 1 m/s 前後で数十時間進み、黒潮を横切れた。
+   竹・葦の筏は 0.8 m/s 前後かそれ以下で、強い海流は渡れなかった。**これは「できた」ことで、「そうした」証拠ではない**。
+3. **推論として言えること**：琉球（黒潮）とサフル（隘路の渡り、創始の人数）は、漂流だけでは説明しにくい、と近年の模型の多くが
+   結論する。反論（ウォレシアは漂流で渡れる、少人数でも定着しうる）もあり、決着してはいない。
+4. **分からないこと**：120–60 ka（P7 の最初の半分）に現生人類がどれだけ海を渡れたか。サフルの 65 ka を認めるかで変わり、
+   それより前の現生人類の渡海の証拠は読んだ範囲に無い。地中海の更新世の渡海は議論が続く。
+5. **モデルへの含意**：「自力で漕ぐ舟」は**ありうるが、証拠のある期間・地域は限られ、モデルの 1.0 m/s・休まず・全期間・全球は
+   楽観の上端**。所有者の疑いは、「全く進めなかった」ではなく「今の仮定が強すぎる」という形で文献に支持される。
+
+## 5. 風と海流：漂う筏に何が効くか
+
+### 5.1 風圧流（leeway）
+
+- 定義：漂う物の、周りの水（表層の流れ）に対する滑りで、風と波で生じる。10 m の風速に比例する下風の成分と横風の成分で表す
+  （Breivik et al. 2011, *Appl. Ocean Res.* 33:100–109、10.1016/j.apor.2011.01.005、全文：arXiv 1111.0750）。
+- 実測（重く深く沈む物）：コンテナの模型 約 1.4 %、ドラム缶 0.8 %（横風 0.4–0.6 %）、機雷 2 %（Breivik 2011、全文）。
+  救命筏・人の乗った小舟の係数は米国沿岸警備隊の報告（Allen & Plourde 1999 ほか、DOI なし）にあるが読めていない（**要確認**）。
+- 考古の模型の仮定：筏・丸木舟に 4 %（Bird 2019、全文、仮定で出典の明示なし）。
+- **桁**（派生）：風速 5–10 m/s で 4 % なら 0.2–0.4 m/s、1 % なら 0.05–0.1 m/s。漕ぐ進み 0.25 m/s（Bird 2019）や多くの海の表層流と
+  同じ桁で、**漂流と弱い漕ぎの場合には無視できない**。1.0 m/s で漕ぐ今の弧では相対的に小さい。
+
+### 5.2 今の海流の場との関係
+
+- 今の場は GLORYS12V1 の月別の気候値（1993–2016）の **15.81 m の層**を時代の海域に補正したもの（`ocean-currents` §5 ②）。
+  深さは漂流ブイの抵抗体（15 m）に合わせてある。漂流ブイは「15 m の上層の平均の流れと風による表層の流れ（エクマン流）の
+  合わさった動き」をし、風の滑りを抑える設計（Kaifu 2020 の方法、全文）。
+- したがって**今の場は、現代の風が水を動かす分（エクマン流）の 15 m での値を含むが、水面に浮く物に風が直接かける分（leeway）と
+  波によるストークスの流れは含まない**（`ocean-currents` C-7 の読みと同じ）。筏の漂流には leeway を足す必要がある。
+- Kaifu 2020 は、漂流ブイは舟より風を受けにくいので、琉球の季節風（夏は南西、冬は北東：島から離す向き）の下では、ブイの到着の
+  割合は舟の上限に近いとした（全文、推論）。Kaifu 2025 の漂流の 8.6 h は、模型（JCOPE-T）に無い南からのうねりで島へ近づいた
+  （全文）。風・うねりは両向きに効く。
+
+### 5.3 時間の変動
+
+- Bird 2019 は 1993–2007 の実際の日々の海流と気象で 15 年分の出航を数えた（全文）。Montenegro 2016 は月別の頻度から 24 時間ごとに
+  風と海流を選び直した（全文）。Kaifu 2020 の黒潮の横断は、渦と季節風が黒潮を弱めた日に起きた（全文）。
+- 今の場は**月平均の気候値だけ**（日々の変動・渦・台風が無い）。月平均の場で粒子を流すと、軌跡はほぼ決定的になり、稀な横断を
+  過小に（あるいは平均の流れが岸へ向く所では過大に）見積もる（**仮説**）。補う方法は (i) 渦の拡散を表す乱歩 `K`【仮置】、
+  (ii) 風を日々の分布から無作為に選ぶ（Montenegro 2016 の方式）、(iii) 日々の海流を取る（GLORYS の日別は全球 1 層でも月別の
+  約 30 倍の大きさになり、**今は勧めない**：月別 1 層の転送は約 5 GB、`ocean-currents` §5 ②）。
+
+### 5.4 風のデータの候補
+
+| 候補 | 中身 | 期間・解像度 | 使える形 | 入手（**要確認**を含む） |
+|---|---|---|---|---|
+| **ERA5**（Hersbach et al. 2020, *Q. J. R. Meteorol. Soc.* 146:1999–2049、10.1002/qj.3803） | 10 m の風 u10・v10（海の上も） | 要旨：1950 年から（論文の時点で 1979 年から公開）、時間ごと、31 km | GLORYS と同じ 1993–2016 の月別の気候値（平均と、日々の風の分布の統計）を作る | Copernicus Climate Data Store（アカウントが要る。ライセンスの文言は**要確認**）。月平均の u10・v10 の全球 0.25°・24 年 × 12 か月なら、float32 で約 2.4 GB（派生：1440 × 721 × 4 B × 576 枚。配布の圧縮後の大きさは**要確認**）。日別の全期間は数十 GB の見込みで、地域の窓に限る |
+| PMIP4 の LGM など（Kageyama et al. 2021, *Clim. Past* 17:1065–1089、10.5194/cp-17-1065-2021） | 多数の気候模型の 21 ka の実験。風の変数（uas・vas）は ESGF にある見込み（**要確認**） | 21 ka の一枚（他に 6 ka・127 ka・産業革命前の実験：**要確認**） | 現代と LGM の差（風の型の変わり方）を感度として | 模型ごとに違い、要旨は「Differences in simulated climate between individual models remain large」 |
+| HadCM3 の 120 kyr のスナップショット（Singarayer & Valdes 2010, *Quat. Sci. Rev.* 29:43–55、10.1016/j.quascirev.2009.10.011） | Beyer 2020 の元の模型 | 120 ka から 1–2 kyr ごと（Beyer 2020 の要旨から） | 時代の風の場（粗い 3.75° × 2.5°、`p7-design` §3.1） | 風の出力が公開されているかは**要確認** |
+| Beyer et al. 2020（10.1038/s41597-020-0552-1、プロジェクトに既にある） | 月別の**風速**（向きの無いスカラー） | 120 ka–0、0.5° | **使えない**：向きが無く、海は欠測（`p7-design` §3.1） | 手元にある |
+| TraCE-21ka（Liu et al. 2009, *Science* 325:310–314、10.1126/science.1171041） | 連続の実験、風を含む見込み（**要確認**） | 22 ka から | 完新世の前後だけ | 大きい（**要確認**） |
+
+**推奨**：ERA5 の現代の気候値（1993–2016）を使い、海流と同じ「現代の風の型を仮定した」結果として書く（C-7 と同じ扱い）。
+時代の風（PMIP4・HadCM3）は感度にとどめる（取得の前に所有者に報告）。
+
+## 6. 設計の案
+
+### 6.0 どの案にも共通の問題：海の弧を拡散で漏らさない
+
+- **今の性質**（実装の性質、§1）：局所交換は後退オイラーの陰解法で、弧の向こうの空のノードにごく少ない正の人数を置く。人口の
+  式は連続で、空のノードに少しでも人が置かれれば、収容力の下で指数的に育つ。だから**どれほど難しい（重い）弧でも、つながって
+  いれば時間の問題で渡れる**。P7-3 の試しで `r_sea` を 3 倍にしてもサフルが 544 年しか遅れないのはこの形と合う（観測事実からの
+  読み、**仮説**）。
+- 渡海の文献の量は「**一回の航海の成功の確率**」「**一度に着く人数**」「**着いた小さな集団が生き残る確率**」の 3 つで（§3）、
+  連続の拡散の流束ではない。推進の仮定をどう変えても、拡散で漏れる限りこの 3 つは効かない。
+- **案 E（出来事としての渡海）**：渡海の弧を局所交換と移住の Dijkstra から外し（新しい param、既定は切）、新しい系
+  `SeaVoyages`（既定は切）で年ごとに離散の出来事として扱う：
+
+  - 出航の数：海岸のノード `i`（人口 `N_i`）から年 `t` に出る航海の数 `A_i ~ Poisson(λ_i)`。意図した航海は
+    `λ_i = a × N_i / N_ref × π_i(t)`（`π_i` は移住の圧力：既存の飢饉の圧力か `P/K`）、偶然の漂流は `λ_i = λ_acc × N_i / N_ref`。
+    `a`、`λ_acc`、`N_ref` は【仮置】（Bird 2019 は 0.01–0.25/年を**探った範囲**として置いた：値の根拠ではない）。
+  - 一航海の人数 `g`【仮置】：帯 5–50 人（Ihara 2020 の 10 人以下〜Bird 2019 の 10–100 人の大人、Bradshaw 2019 の 130 人は複数の
+    舟の合計と読む）。人数は出航のノードから引く。
+  - 行き先と成功：行き先 `j` を確率 `p_ij(m)` で選び（§6.1–6.3 の表）、`1 − Σ_j p_ij` は海で失われる（死ぬか元の岸へ戻る：
+    戻る割合 `q_ret`【仮置】。Kaifu 2020 は台湾から流れたブイの少なくない数が戻ったと記す、全文）。
+  - 小さな集団の生き残り：着いた先の成分が空なら、`g` 人の集団の擬似絶滅を確率で決める。線形の出生・死亡の過程（年の出生率
+    `b`、死亡率 `d`、`b > d`）で、`g` 人の系統がいつか絶える確率は `(d/b)^g`。よって定着の確率は
+    `P_est(g) = 1 − (d/b)^g`。`b`、`d` は既存の人口動態の値から（`r = b − d`。分け方は【仮置】）。代わりに Bird 2019 の擬似絶滅の
+    閾値（総数 20 人）を「空の成分の人口が `N_q` 未満なら 0」に置く決定的な規則もある（単純だが、`g ≥ N_q` の一回の到着で必ず
+    定着する）。
+  - 乱数：別の乱数の流れ（シードから導く）を使い、切のときは既存の実行がビット単位で同じ（`p7-design` 冒頭の規則）。
+  - 移住の打ち切りとの関係（`p7-land` §9.1 の 7 の問い）はこの案では消える：渡海は Dijkstra の外の出来事になる。
+
+### 6.1 案 (a)：純粋な漂流
+
+**式**（粒子 `k`、位置 `x_k(t)`、時代の場の海面 `L`、月 `m`、ℓ）：
+
+```
+dx_k = [ Q_{L,m,ℓ}(x_k) + α W_m(x_k, t) ] dt + √(2K) dB_k
+```
+
+- `Q`：今の補正済みの時代の月別の表層流。細格子の面の流れ（`face_flow`、`window_flow`）と RT0 の再構成（`voyage.py`）をそのまま
+  使えば、セルの中の流れは面の流束を正確に保ち、海岸の法線の流れは 0（`ocean-currents` ④、実装の性質）。
+- `W`：10 m の風（ERA5 の現代の気候値、§5.4）。`α`：風圧流の係数【仮置】、帯 {0, 0.02, 0.04}（0：風なし。0.02：重い漂流物の
+  実測の上端、Breivik 2011。0.04：Bird 2019 の仮定）。風の時間の変動は、月 `m` の ERA5 の日々の風から 24 時間ごとに一つ選び直す
+  （Montenegro 2016 の方式）か、月平均だけ（変動なし）。
+- `K`：月平均の場に無い渦と日々の変動を表す水平拡散【仮置】（値は漂流ブイの統計の文献から置く：**要確認**。§7 の検証で桁を
+  確かめる）。
+- 時間の刻み `Δt` = 1 h【仮置】（RT0 のセルの通過時間より短いことを試験で確かめる）。
+- **着岸**：`T_s` 以内に、出発の成分と違う陸の成分の海岸のノード `j` から `r_land` 以内に入った最初の時。`T_s` = 4 日（主、
+  Bird 2019 の 3–4 日：その元の出典は軍の技術報告で**未確認**、`p7-land` §9.8）、帯 {2, 7} 日（Bird 2019 の模型の 2–7 日）
+  【仮置】。`r_land`【仮置】：帯 {10, 20} km（Kaifu 2020 は 20 km 以内に近づくことを数えた）。RT0 の流れは海岸を横切らないので、
+  風なし（`α` = 0）では粒子は岸に「乗り上げ」ず、距離で判定する必要がある。
+- **出航**：海岸のノード `i` ごと、月ごとに `N_p` 粒子（Bird 2019 は 100 隻 × 多数の日）を海岸から `r_0` 以内【仮置】（Kaifu 2020・
+  Bird 2019 は 10 km）に置く。
+- **出力**：`p_ij(m, L)` = `N_ij / N_p`、着くまでの時間の分布。偶然の漂流では月は選べない（`p̄_ij = (1/12) Σ_m p_ij(m)`）。
+
+**モデルへの入れ方**：案 E の偶然の漂流（`λ_acc`）の行き先の確率として。経路グラフの弧にはしない（拡散で漏らさないため）。
+
+**要るもの**：
+- データ：今の時代の場（4 海面 × 12 か月 × 3 ℓ、15′ の全球と細格子の窓、外付けドライブの約 2.0 GB）と、ERA5（風を入れるなら）。
+- 計算（見込み、未測定）：出航のノードが 10⁴ の桁（**要確認**：今の弧の表の出発のノードの数から数える）× 12 か月 × `N_p` = 100
+  × 4 海面 → 約 5 × 10⁷ 本、4 日を 1 h ごとで約 10¹⁰ 粒子・刻み未満。numpy でセルの添字と RT0 の補間を束ねて、1 台で数時間の桁
+  （**仮説**）。Modal の CPU にも分けられる（所有者の方針）。海岸の形は段ごとに違うので、着岸の判定は 151 段のうち 10 m ごとの
+  16 段程度に絞る案【仮置】（場は 4 海面しかないので、今の弧と同じ割り当て）。日付変更線をまたぐ窓は今の `window_flow` が
+  拒む（`ocean-currents` の次の段階の 3）。
+- **到達年代に合わせる危険**：`λ_acc`、`g`、`α`、`K`、`T_s` は帯が広く、どれもサフルの到達を数千年動かしうる。**防ぎ方**：値と帯を
+  実行の前にこの文書（か後継の設計の文書）にコミットし、`p_ij` の表は漂流ブイの統計で物理として検証し（§7）、考古の年代では
+  検証しない。到達は P7-E の目安として報告するだけ。
+
+### 6.2 案 (b)：漂流＋弱い漕ぎ
+
+**式**：
+
+```
+dx_k = [ Q + α W + χ_k(t) v_p ĥ_k(x, t) ] dt + √(2K) dB_k
+ĥ_k = (x_j − x_k) / |x_j − x_k|   （目標の陸のノード j へ向かう向き：測地線の向き）
+χ_k(t) ∈ {0, 1}                   （漕ぐ・休む。漕ぐ割合 D）
+```
+
+- `v_p`：対水の漕ぐ速さ【仮置】、帯 {0.25, 0.5} m/s（主 0.25：Bird 2019 の「最小限の」進み。0.5：Bird 2019 の上の感度で、筏の
+  実測 0.79–0.83 m/s の下。0 は案 (a)）。
+- `D`：漕ぐ割合【仮置】、主 0.8（Kaifu 2025 の 45.2 h のうち約 8.6 h が漂流：派生 0.81）。休む時間の置き方（昼だけ漕ぐ、
+  連続 `t_p` 時間漕いで `t_r` 休む）は【仮置】。
+- 目標 `j`：**見える・知っている目標だけ**に向かう版と、全ての候補に向かう版。見えるかは ETOPO の地形で島どうしの見通しを
+  計算する（Kealy et al. 2017, *Archaeol. Prospect.* 24:259–272、10.1002/arp.1570 の手法：書誌のみ。Bird 2018 は「岸近くの高所から
+  見える」を論じた：要旨）。見通しの計算は追加の仕事で、最初の版では「全ての候補」の版だけにする案。
+- 出航の月は選べる（意図した航海）：`p_ij^* = max_m p_ij(m)`（今の弧の「12 か月の最小の `T`」と同じ考え方：所有者の決定 3）。
+  Bird 2019 の「最適の週」は月平均の場では表せない（§5.3）。
+- **今の `voyage.py` の決定的な弧を `v` = 0.25 m/s で作る**のとの違い：決定的な弧は `|Q_⊥| > v` か `v_g ≤ 0` の区間があるとその
+  向きを通さない。0.25 m/s では多くの海峡が「逆行不可」になるが、実際には流されながら斜めに渡れる（Kaifu 2025 の丸木舟も黒潮で
+  北へ流されつつ東へ進んだ）。粒子の追跡なら流された分も数え、成功の確率と時間の分布が出る。
+- **既にある近い版（新しい計算なし）**：今の弧の表は 0.5 m/s の列を持つ（`p7-land` §9.9：48 h・0.5 m/s ではサフルは −60 m 以下の
+  6 段、沖縄は届かない、ティモールは 15 段）。これを主にする版は弧の表の選び方だけで作れる。ただし休み・流され・失敗は無いまま。
+
+**モデルへの入れ方**：案 E の意図した航海（`a`、`π_i`）の行き先と成功の確率として。失敗は海での損失（`q_ret` の分は戻る）。
+
+**要るもの**：(a) と同じ場と風。粒子は（出発、目標、月）ごとなので (a) より 1–2 桁多い（目標の数：候補の弧の数、段あたり 2–6 万本
+の桁、`p7-land` §9.9）。目標を「今の 96 h の表の弧の行き先」に限れば同じ表の行に `p_ij` と時間を足す形になる。
+
+**到達年代に合わせる危険**：(a) と同じ。加えて `v_p` と `D` の 2 つ。帯は文献の桁で固定し、帯の中の値を結果で選ばない。
+
+### 6.3 案 (c)：今の漕ぐ舟の弧
+
+- 今の表（`crossings-e611f45d90d4ba37cb1c`、`p7-land` §9.9）と `CrossingChoice`。対水 0.5・1.0・1.5 m/s、`T_max` 24・48・96 h。
+- 文献の位置（§4）：**楽観の上界**。1.0 m/s は丸木舟の静かな水での実測（1.08）に合うが、休み・疲れ・流され・失敗が無く、全期間・
+  全球で同じ。0.5 m/s は筏の実測（0.79–0.83）より遅いが、休みを含めた平均の進みの桁としては文献と食い違わない（推論）。
+- **残し方の推奨**：上界の版として残す。案 E と組み合わせるなら、`p_ij = 1`（`T ≤ T_max` の弧）・`0`（それ以外）の特別な場合として
+  同じ出来事の系に載せられる（成功の確率だけが違う）。
+- 到達年代に合わせる危険：今と同じ（`v`、`T_max`、`r_sea` は既に固定済み、`p7-land` §9.7）。
+
+### 6.4 案 (d)：時代で変わる技術
+
+**式**（例）：推進の様式 `M(t)` ∈ {漂流, 弱い漕ぎ, 漕ぐ舟} を年 `t` の関数として切り替え、`p_ij(t) = p_ij^{M(t)}`。
+
+**年代の証拠として使えるもの**（§2）：
+
+| 年代 | 事柄 | 種類 |
+|---|---|---|
+| ≥51.2 ka | スラウェシに現生人類（洞窟画） | 島への到達の年代 |
+| 65 ka か ≤50 ka | サフル | 島への到達の年代（両論） |
+| 42 ka | ティモールの外洋魚と釣り針 | 海の技術（ただし島の上での証拠で、それ自体が到達の後） |
+| 約 38 ka | 朝鮮海峡、神津島の黒曜石 | 到達の年代と、往復の証拠 |
+| 35–30 ka | 琉球 | 到達の年代 |
+| 8000–7500 cal BC | 東アジアの最古の丸木舟の遺物 | 舟の直接の証拠 |
+| 約 5000 BP | 帆の最古の図像（エジプト） | 帆の直接の証拠 |
+
+- **問題**：完新世より前の「技術の年代」は**全て島への到達の年代**そのもの（舟が無いので、到達から能力を推す）。それで切り替えの
+  年を決めると、モデルの到達はその年の近くに来るように作られる。これは P7-E（サフル 47–65 ka など）に**合わせる**のと同じで、
+  所有者の規則に反する（循環）。
+- 到達と独立な年代は完新世の舟（丸木舟 ≥ 8000 cal BC）と帆（約 5000 BP）だけ。これで切り替えても P7-E の目安（ヨーロッパ・
+  サフル・アメリカ）より後なので、更新世の到達には効かない（推論）。
+- **代わりの形**（推奨しないが記録）：技術を内生にする（海岸で暮らす人口と時間で「知られている」状態が育つ、農耕の作物と同じ
+  形、`p7-design` §7.2）。ただし速さの式と値の根拠が文献に無く、【仮置】ばかりになる。Kaifu 2020 の「漂流して戻った経験で海流の
+  知識が貯まった」は推測（全文、著者も「We speculate」）。
+- **推奨**：年代の切り替えは入れない。技術は全期間で一定とし、**(a)・(b)・(c) をアンサンブルの版の次元として並べ**、どの版でも
+  到達の分布を報告する（どれが歴史に合うかで版を選ばない）。
+
+## 7. 検証（到達年代を使わない）
+
+- **漂流の物理の検証**（案 (a)・(b) の表を作ったら、実行の前に）：`α` = 0・`v_p` = 0 の粒子は抵抗体付きの漂流ブイと同じ量なので、
+  漂流ブイの統計と比べられる。Kaifu 2020（全文）の台湾の東岸 10 km 以内からの出発で「黒潮（0.5 m/s 超）を横切る割合 4 %
+  （5/114）、中・南琉球の 20 km 以内 3 %（3/114）、北琉球 7 %（8/114、14–20 日）」。月平均の場＋`K` でこの桁（例：倍率 3 以内
+  【仮置】の許容、**実行の前に固定**）を出せるかを確かめる。`K` はこの検査で桁を確かめるが、**到達年代で選ばない**。NOAA GDP の
+  データは今は取得できていない（ERDDAP に届かない、`ocean-currents` §5）ので、まずは Kaifu 2020 の数との比較。
+- **漕ぐ場合**：Chang 2025 の模型（0.6–1.08 m/s で 3 日以内に与那国）と Kaifu 2025 の航跡（45.2 h）を、0 m の現代の場で台湾 →
+  与那国の粒子が再現するか（`v_p` = 1.0 で）。これは `voyage.py` の検証で、P7 の値（`v_p` 0.25–0.5）の根拠ではない。
+- 到達（P7-E）は目安として報告するだけ（`docs/evaluation-criteria.md`、`p7-design` §10）。版の間の違いは「推進の仮定がどれだけ効くか」
+  の感度として読む。
+
+## 8. 推奨と所有者に決めてほしいこと
+
+### 8.1 推奨（理由つき）
+
+1. **文献の読み**（§4.2）：「自力で漕ぐ舟」は、遺物の証拠は無いが、実験では可能で、琉球・サフルの到達は漂流だけでは説明しにくい
+   というのが近年の多数の推論。ただしモデルの 1.0 m/s・休まず・全期間・全球は楽観の上端で、120–60 ka については分からない。
+2. **最初にすること：案 E（拡散で漏らさない、出来事としての渡海と創始の生き残り）**。理由：今のモデルでは弧がつながっていれば
+   拡散で渡れるので、推進の仮定（速さ・漂流）を変えても効きが小さい（§6.0、P7-3 の `r_sea` の感度）。文献の量（成功の確率、
+   一度の人数、小集団の生き残り）を入れられるのはこの形だけ。
+3. **次に：案 (a) と (b) を一つの粒子の追跡で作る**（`v_p` ∈ {0, 0.25, 0.5} m/s、`α` ∈ {0, 0.02, 0.04}）。理由：(a) は (b) の
+   `v_p` = 0 で、コードは一つ。今の海流の場の RT0 の流れをそのまま使え、風は ERA5 の現代の気候値で足せる。Bird 2019 と同じ形の
+   模型で、文献の数（漂流の割合、0.25 m/s の進み、4 日）と直接比べられる。
+4. **(c) は上界の版として残す**（`p_ij` = 0/1 の特別な場合として案 E に載せる）。主の版をどれにするかは 3 の表を作ってから所有者が
+   決める（結果の到達年代を見てではなく、§7 の物理の検証が通った版の中から、事前に決めた主で）。
+5. **(d) の年代の切り替えは入れない**（§6.4：循環）。技術はアンサンブルの版の次元にする。
+6. 新しい仕組みは全て既定で切の param・系で、既存の基準の実行はビット単位で同じに保つ。`data/cache/hyde35` と
+   `PROCESSING_VERSION` には触れない。大きなデータ（ERA5、粒子の表）は `/Volumes/Transcend/eranshahr-data/` に置き、5 GB を超える
+   取得の前に報告する。
+
+### 8.2 所有者に決めてほしいこと
+
+1. **文献の読み**（§4.2 の 1–5）をこの形で受け入れるか。特に「120–60 ka の現生人類の渡海能力は分からない」を、モデルの限界として
+   記すか。
+2. **主の推進の仮定**：(i) 今の 1.0 m/s のまま（上界）、(ii) 今の表の 0.5 m/s の列を主にする（新しい計算なし、`p7-land` §9.9 で
+   サフル・沖縄への届き方が大きく変わる）、(iii) 案 (a)・(b) の確率の弧を作ってから決める（推奨）。
+3. **案 E**（渡海を局所交換・移住から外し、出来事にする）を入れるか。入れるなら `g`（帯 5–50 人）、出航の率（`a`、`λ_acc`）、
+   海での損失と戻る割合 `q_ret`、創始の規則（`1 − (d/b)^g` の確率か `N_q` = 20 人の閾値か）の帯を、この文書の【仮置】から選ぶ。
+4. **風**：ERA5 の現代の気候値（1993–2016、u10・v10 の月平均と日々の分布）を取得してよいか（CDS のアカウントとライセンスの確認、
+   月平均だけなら約 2.4 GB の見込み）。時代の風（PMIP4・HadCM3）は感度として後回しでよいか。
+5. **漂流の値の帯**：`α` {0, 0.02, 0.04}、`T_s` 4 日（帯 2・7 日）、`r_land` {10, 20} km、`K`（§7 の検査で桁を確かめる）、
+   `v_p` {0.25, 0.5} m/s、`D` 0.8。どれも【仮置】で、実行の前に固定する。
+6. **技術の時代変化（案 (d)）**：入れない（推奨）か、完新世の舟の年代（≥ 8000 cal BC、帆 約 5000 BP）だけで切り替えるか。
+7. **検証の規則**（§7）：漂流ブイの統計（Kaifu 2020 の 4 %・3 %・7 %）との比較の許容（例：倍率 3 以内）を実行の前に固定する
+   ことと、到達年代を検証に使わないこと。
+8. **作業の順**：案 E → (a)/(b) の表 → 版の比較（推奨）か、別の順か。案 E は P7-3 の試しの到達を大きく変えうる（拡散の前線が海を
+   越えなくなる）ので、P7-3 の他の作業との順も決めてほしい。
+9. 未読の文献（Norman 2018、Dennell 2014、Bednarik 1998・1999・2001 の本文、Laskaris 2011、Kaifu 2021 の数、沿岸警備隊の
+   leeway の報告、PMIP4・HadCM3 の風の公開）をさらに読むか、今の読みで進めるか。
+
+## 9. まとめ（区別）
+
+- **証拠**（遺物・実験・観測）：更新世の舟の遺物は無い。陸続きにならなかった島への到達（スラウェシ ≥51.2 ka、サフル 65 ka か
+  ≤50 ka、琉球 35–30 ka、神津島の黒曜石 約 38 ka）。旧石器型の丸木舟 1.08 m/s・45.2 h の渡り、竹の筏 0.79–0.83 m/s で失敗、葦の筏
+  も不足（実験）。漂流ブイの黒潮の横断 4 %（観測）。重い漂流物の leeway 0.8–2 %（観測）。
+- **推論**（文献の著者による）：琉球とサフルは意図した航海。創始は数百〜千人以上（または 10 人以下でも可：両論）。櫂で漕ぐ
+  舟（帆は完新世）。
+- **この文書の推論**：今のモデルの渡海は拡散で漏れるので、推進の仮定より先に出来事の形にすべき。(d) の年代の切り替えは到達年代
+  への合わせと同じ。
+- **【仮置】**：`g`、`a`、`λ_acc`、`q_ret`、`N_q`、`α`、`K`、`T_s`、`r_land`、`r_0`、`v_p`、`D`、`Δt`、着岸の段の間引き、検証の許容。
+- **要確認**：Norman 2018・Dennell 2014・Bednarik の実験の本文、地中海の年代の数、葦の筏の速さ、救命筏の leeway の係数、
+  ERA5 のライセンスと配布の大きさ、PMIP4・HadCM3・TraCE の風の公開、出航のノードの数、粒子の追跡の計算時間。
+
+## 参考文献（この文書で使ったもの、DOI は全て Crossref で確認）
+
+- Allen, J., & O'Connell, J. F. (2020). A different paradigm for the initial colonisation of Sahul. *Archaeology in Oceania*,
+  55, 1–14. https://doi.org/10.1002/arco.5207 — 要旨。
+- Anderson, A. (2018). Ecological contingency accounts for earliest seagoing in the western Pacific Ocean. *Journal of Island and
+  Coastal Archaeology*, 13, 224–234. https://doi.org/10.1080/15564894.2016.1277286 — 要旨。
+- Avis, C., Montenegro, Á., & Weaver, A. (2007). The discovery of Western Oceania: a new perspective. *Journal of Island and
+  Coastal Archaeology*, 2, 197–209. https://doi.org/10.1080/15564890701518557 — 要旨。
+- Balme, J. (2013). Of boats and string: the maritime colonisation of Australia. *Quaternary International*, 285, 68–75.
+  https://doi.org/10.1016/j.quaint.2011.02.029 — 書誌のみ。
+- Bednarik, R. G. (1998). An experiment in Pleistocene seafaring. *International Journal of Nautical Archaeology*, 27, 139–149.
+  https://doi.org/10.1111/j.1095-9270.1998.tb00797.x — 書誌のみ。
+- Bednarik, R. G., Hobman, B., & Rogers, P. (1999). Nale Tasih 2: journey of a Middle Palaeolithic raft. *International Journal of Nautical
+  Archaeology*, 28, 25–33. https://doi.org/10.1111/j.1095-9270.1999.tb00819.x — 書誌のみ（内容は Kaifu 2019 から二次）。
+- Bednarik, R. G. (2001). Replicating the first known sea travel by humans: the Lower Pleistocene crossing of Lombok Strait.
+  *Human Evolution*, 16, 229–242. https://doi.org/10.1007/BF02437414 — 書誌のみ。
+- Bednarik, R. G. (2003). Seafaring in the Pleistocene. *Cambridge Archaeological Journal*, 13, 41–66.
+  https://doi.org/10.1017/S0959774303000039 — 要旨。
+- Beyer, R. M., Krapp, M., & Manica, A. (2020). High-resolution terrestrial climate, bioclimate and vegetation for the last
+  120,000 years. *Scientific Data*, 7, 236. https://doi.org/10.1038/s41597-020-0552-1 — 要旨。
+- Bird, M. I., et al. (2018). Palaeogeography and voyage modeling indicates early human colonization of Australia was likely from
+  Timor-Roti. *Quaternary Science Reviews*, 191, 431–439. https://doi.org/10.1016/j.quascirev.2018.04.027 — 要旨。
+- Bird, M. I., et al. (2019). Early human settlement of Sahul was not an accident. *Scientific Reports*, 9, 8220.
+  https://doi.org/10.1038/s41598-019-42946-9 — 全文。
+- Bradshaw, C. J. A., et al. (2019). Minimum founding populations for the first peopling of Sahul. *Nature Ecology & Evolution*,
+  3, 1057–1063. https://doi.org/10.1038/s41559-019-0902-6 — 全文（受理稿、JCU ResearchOnline）。
+- Bradshaw, C. J. A., et al. (2021). Stochastic models support rapid peopling of Late Pleistocene Sahul. *Nature Communications*,
+  12, 2440. https://doi.org/10.1038/s41467-021-21551-3 — 要旨。
+- Breivik, Ø., Allen, A. A., Maisondieu, C., & Roth, J. C. (2011). Wind-induced drift of objects at sea: the leeway field method.
+  *Applied Ocean Research*, 33, 100–109. https://doi.org/10.1016/j.apor.2011.01.005 — 全文（arXiv:1111.0750）。
+- Breivik, Ø., & Allen, A. A. (2008). An operational search and rescue model for the Norwegian Sea and the North Sea. *Journal of
+  Marine Systems*, 69, 99–113. https://doi.org/10.1016/j.jmarsys.2007.02.010 — 書誌のみ（leeway を粒子の模型に入れる例）。
+- Broodbank, C. (2006). The origins and early development of Mediterranean maritime activity. *Journal of Mediterranean
+  Archaeology*, 19, 199–230. https://doi.org/10.1558/jmea.2006.v19i2.199 — 要旨（Crossref の発行年は 2007）。
+- Brumm, A., et al. (2010). Hominins on Flores, Indonesia, by one million years ago. *Nature*, 464, 748–752.
+  https://doi.org/10.1038/nature08844 — 書誌のみ。
+- Callaghan, R. T. (2003). Prehistoric trade between Ecuador and West Mexico: a computer simulation of coastal voyages.
+  *Antiquity*, 77, 796–804. https://doi.org/10.1017/S0003598X00061731 — 要旨。
+- Carlton, J. T., et al. (2017). Tsunami-driven rafting: transoceanic species dispersal and implications for marine biogeography.
+  *Science*, 357, 1402–1406. https://doi.org/10.1126/science.aao1498 — 要旨。
+- Censky, E. J., Hodge, K., & Dudley, J. (1998). Over-water dispersal of lizards due to hurricanes. *Nature*, 395, 556.
+  https://doi.org/10.1038/26886 — 書誌のみ。
+- Chang, Y.-L., et al. (2025). Traversing the Kuroshio: Paleolithic migration across one of the world's strongest ocean currents.
+  *Science Advances*, 11, eadv5508. https://doi.org/10.1126/sciadv.adv5508 — 全文（`p7-land` §9.8）。
+- Clarkson, C., et al. (2017). Human occupation of northern Australia by 65,000 years ago. *Nature*, 547, 306–310.
+  https://doi.org/10.1038/nature22968 — 書誌のみ（値は Bradshaw 2019 から二次）。
+- Davidson, I., & Noble, W. (1992). Why the first colonisation of the Australian region is the earliest evidence of modern human
+  behaviour. *Archaeology in Oceania*, 27, 135–142. https://doi.org/10.1002/j.1834-4453.1992.tb00297.x — 書誌のみ。
+- Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes.
+  *Geoscientific Model Development*, 12, 3571–3584. https://doi.org/10.5194/gmd-12-3571-2019 — 書誌のみ（粒子の追跡の道具の候補。
+  ただし今の RT0 の流れをそのまま使うなら自前の追跡で足りる見込み）。
+- Dennell, R. W., Louys, J., O'Regan, H. J., & Wilkinson, D. M. (2014). The origins and persistence of *Homo floresiensis* on
+  Flores: biogeographical and ecological perspectives. *Quaternary Science Reviews*, 96, 98–107.
+  https://doi.org/10.1016/j.quascirev.2013.06.031 — 書誌のみ。
+- Erlandson, J. M., et al. (2007). The kelp highway hypothesis: marine ecology, the coastal migration theory, and the peopling of
+  the Americas. *Journal of Island and Coastal Archaeology*, 2, 161–174. https://doi.org/10.1080/15564890701628612 — 要旨。
+- Ferentinos, G., Gkioni, M., Geraga, M., & Papatheodorou, G. (2012). Early seafaring activity in the southern Ionian Islands,
+  Mediterranean Sea. *Journal of Archaeological Science*, 39, 2167–2176. https://doi.org/10.1016/j.jas.2012.01.032 — 書誌のみ。
+- Fujita, M., et al. (2016). Advanced maritime adaptation in the western Pacific coastal region extends back to 35,000–30,000 years
+  before present. *PNAS*, 113, 11184–11189. https://doi.org/10.1073/pnas.1607857113 — 要旨。
+- Hersbach, H., et al. (2020). The ERA5 global reanalysis. *Quarterly Journal of the Royal Meteorological Society*, 146,
+  1999–2049. https://doi.org/10.1002/qj.3803 — 要旨。
+- Howitt-Marshall, D., & Runnels, C. (2016). Middle Pleistocene sea-crossings in the eastern Mediterranean? *Journal of
+  Anthropological Archaeology*, 42, 140–153. https://doi.org/10.1016/j.jaa.2016.04.005 — 書誌のみ。
+- Ihara, Y., Ikeya, K., Nobayashi, A., & Kaifu, Y. (2020). A demographic test of accidental versus intentional island
+  colonization by Pleistocene humans. *Journal of Human Evolution*, 145, 102839. https://doi.org/10.1016/j.jhevol.2020.102839 —
+  要旨。
+- Ingicco, T., et al. (2018). Earliest known hominin activity in the Philippines by 709 thousand years ago. *Nature*, 557,
+  233–237. https://doi.org/10.1038/s41586-018-0072-8 — 書誌のみ。
+- Kageyama, M., et al. (2021). The PMIP4 Last Glacial Maximum experiments: preliminary results and comparison with the PMIP3
+  simulations. *Climate of the Past*, 17, 1065–1089. https://doi.org/10.5194/cp-17-1065-2021 — 要旨。
+- Kaifu, Y., et al. (2019). Palaeolithic seafaring in East Asia: testing the bamboo raft hypothesis. *Antiquity*, 93, 1424–1441.
+  https://doi.org/10.15184/aqy.2019.90 — 全文。
+- Kaifu, Y., et al. (2020). Palaeolithic voyage for invisible islands beyond the horizon. *Scientific Reports*, 10, 19785.
+  https://doi.org/10.1038/s41598-020-76831-7 — 全文。
+- Kaifu, Y., Ishikawa, J., Muramatsu, M., Kokubugata, G., & Goto, A. (2021). Establishing the efficacy of reed-bundle rafts in the
+  Paleolithic colonization of the Ryukyu Islands. *Journal of Island and Coastal Archaeology*, 17, 571–584.
+  https://doi.org/10.1080/15564894.2021.1872120 — 要旨。
+- Kaifu, Y., et al. (2025). Paleolithic seafaring in East Asia: an experimental test of the dugout canoe hypothesis. *Science
+  Advances*, 11, eadv5507. https://doi.org/10.1126/sciadv.adv5507 — 全文（PMC12189942）。
+- Kealy, S., Louys, J., & O'Connor, S. (2017). Reconstructing palaeogeography and inter-island visibility in the Wallacean
+  Archipelago during the likely period of Sahul colonization, 65–45 000 years ago. *Archaeological Prospection*, 24, 259–272.
+  https://doi.org/10.1002/arp.1570 — 書誌のみ。
+- Kealy, S., Louys, J., & O'Connor, S. (2018). Least-cost pathway models indicate northern human dispersal from Sunda to Sahul.
+  *Journal of Human Evolution*, 125, 59–70. https://doi.org/10.1016/j.jhevol.2018.10.003 — 要旨。
+- Krapp, M., Beyer, R. M., Edmundson, S. L., Valdes, P. J., & Manica, A. (2021). A statistics-based reconstruction of
+  high-resolution global terrestrial climate for the last 800,000 years. *Scientific Data*, 8, 228.
+  https://doi.org/10.1038/s41597-021-01009-3 — 要旨（風は含まない：変数は気温・降水・雲量・bioclim）。
+- Laskaris, N., et al. (2011). Late Pleistocene/Early Holocene seafaring in the Aegean: new obsidian hydration dates with the
+  SIMS-SS method. *Journal of Archaeological Science*, 38, 2475–2479. https://doi.org/10.1016/j.jas.2011.05.019 — 書誌のみ。
+- Leppard, T. P., & Runnels, C. (2017). Maritime hominin dispersals in the Pleistocene: advancing the debate. *Antiquity*, 91,
+  510–519. https://doi.org/10.15184/aqy.2017.16 — 要旨。
+- Liu, Z., et al. (2009). Transient simulation of last deglaciation with a new mechanism for Bølling-Allerød warming. *Science*,
+  325, 310–314. https://doi.org/10.1126/science.1171041 — 書誌のみ（TraCE-21ka）。
+- Montenegro, Á., Avis, C., & Weaver, A. (2008). Modeling the prehistoric arrival of the sweet potato in Polynesia. *Journal of
+  Archaeological Science*, 35, 355–367. https://doi.org/10.1016/j.jas.2007.04.004 — 書誌のみ。
+- Montenegro, Á., Callaghan, R. T., & Fitzpatrick, S. M. (2016). Using seafaring simulations and shortest-hop trajectories to
+  model the prehistoric colonization of Remote Oceania. *PNAS*, 113, 12685–12690. https://doi.org/10.1073/pnas.1612426113 — 全文
+  （PMC5111695）。
+- Norman, K., et al. (2018). An early colonisation pathway into northwest Australia 70–60,000 years ago. *Quaternary Science
+  Reviews*, 180, 229–239. https://doi.org/10.1016/j.quascirev.2017.11.023 — 書誌のみ。
+- O'Connell, J. F., et al. (2018). When did *Homo sapiens* first reach Southeast Asia and Sahul? *PNAS*, 115, 8482–8490.
+  https://doi.org/10.1073/pnas.1808385115 — 要旨。
+- O'Connor, S., Ono, R., & Clarkson, C. (2011). Pelagic fishing at 42,000 years before the present and the maritime skills of
+  modern humans. *Science*, 334, 1117–1121. https://doi.org/10.1126/science.1207703 — 要旨。
+- Oktaviana, A. A., et al. (2024). Narrative cave art in Indonesia by 51,200 years ago. *Nature*, 631, 814–818.
+  https://doi.org/10.1038/s41586-024-07541-7 — 要旨。
+- Simmons, A. (2012). Mediterranean island voyages. *Science*, 338, 895–897. https://doi.org/10.1126/science.1228880 — 要旨。
+- Singarayer, J. S., & Valdes, P. J. (2010). High-latitude climate sensitivity to ice-sheet forcing over the last 120 kyr.
+  *Quaternary Science Reviews*, 29, 43–55. https://doi.org/10.1016/j.quascirev.2009.10.011 — 書誌のみ。
+- Strasser, T. F., et al. (2010). Stone Age seafaring in the Mediterranean: evidence from the Plakias region for Lower
+  Palaeolithic and Mesolithic habitation of Crete. *Hesperia*, 79, 145–190. https://doi.org/10.2972/hesp.79.2.145 — 要旨。
+- van den Bergh, G. D., et al. (2016). Earliest hominin occupation of Sulawesi, Indonesia. *Nature*, 529, 208–211.
+  https://doi.org/10.1038/nature16448 — 書誌のみ。
+- van Sebille, E., et al. (2018). Lagrangian ocean analysis: fundamentals and practices. *Ocean Modelling*, 121, 49–75.
+  https://doi.org/10.1016/j.ocemod.2017.11.008 — 書誌のみ（粒子の追跡の方法の総説）。
+- 引用のみ・DOI なし（**要確認**）：Ikeya 2015（Kaifu et al. eds., *Emergence and Diversity of Modern Human Behavior in
+  Paleolithic Asia*, Texas A&M Univ. Press, 345–361 の章と見られる）、Xu, Amin & Santee 2008（USARIEM T08-05）、Allen & Plourde 1999（USCG の
+  leeway の報告）。
+
+## 10. 事前登録（2026-12-18、実装の実行の前にコミット）
+
+所有者の決定（2026-12-18、渡海の文献の調査の後）：§8.2 の推奨をすべて採用。案 E を入れ、人数・出航の率・海で戻る割合・創始の
+規則の帯、漂流の値の帯、漂流ブイとの比較の許容を**実行の前に**文献から決めて固定する。ERA5 の取得を承認（Copernicus のデータは
+利用制限が実質無いものとして扱い、出典を明記）。技術の時代変化は入れず、今の舟の弧は上限の版として残す。
+
+この節の値は**結果を見て変えない**。到達年代は目標ではなく、どの値も到達年代を見て選んでいない。値の印：**支持**＝文献の値を
+そのまま使う、**桁**＝文献が範囲（上下の界）を与え、その中から置く、【仮置】＝文献の裏付けが無い。DOI は全て Crossref
+（ERA5 のデータセットは DataCite）で著者・年・題・誌を確かめた（2026-12-18）。読んだ範囲は §0 の凡例と同じ。
+
+### 10.1 案 E：出来事としての渡海（`SeaVoyages`、既定は切）
+
+**形**：渡海の弧のうち**違う陸の成分を結ぶもの**を経路グラフ（局所交換と移住）から外す。同じ成分の中の弧（湾を横切る弧）は
+今のまま残す（拡散で海を越える漏れにはならない）。渡海は年ごとの離散の出来事：
+
+1. 出航：海岸のノード `i`（違う成分への候補の行き先を持ち、人口 `N_i ≥ g`）から年に `A_i ~ Poisson(r × N_i / N_ref)` 回。
+2. 行き先：候補（その段の弧の表で `i` から違う成分へ向かう行）から**一様に**一つ選ぶ【仮置】（知っている・見える行き先だけに
+   向かう版は作らない：§6.2）。月は意図した航海なので、行き先 `j` に着く確率の最も高い月（同値は早い月）。
+3. 結果：漂流の表（§10.2）では、その（`i`、`j`、月）の粒子の着岸の分布から一つ引く：違う成分の陸のノード `k` に着く（到着）、
+   出発の成分の陸に着く（戻る）、`T_s` 以内にどこにも着かない（海で失われる、全員死ぬ）。今の舟の弧（上限の版 (c)）では、
+   上限の内側の弧は確率 1 で `j` に着く。
+4. 創始：着いた先の成分の人口が 1 人未満なら「空」で、創始の規則で生き残りを決める。空でなければそのまま加わる。
+5. 乱数：年ごとの鍵の付いた流れ（`ctx.substream(年)`）、出航のノードの番号の順。切のときは何も引かない。
+
+| 値 | 主 | 帯 | 印 | 根拠（読んだ範囲） |
+|---|---|---|---|---|
+| 一航海の人数 `g` | 10 人 | 5、50 人 | 桁 | Ihara et al. 2020（10.1016/j.jhevol.2020.102839、要旨）：「ten or fewer unrelated young men and women can be successful within the feasible range of fertility and mortality levels」。Bird et al. 2019（10.1038/s41598-019-42946-9、全文）：流される集団を「10 to 100 individuals」の大人で探った。Kaifu et al. 2025（10.1126/sciadv.adv5507、全文）：丸木舟 1 艘に 5 人（2 艘で 10 人）。Kaifu 2020（全文）：移住は世帯の単位で、2 つ以上の家族 |
+| 出航の率 `r` | 0.05 /年 | 0.01、0.25 /年 | 【仮置】（帯は Bird 2019 が**探った範囲**） | Bird 2019（全文）：「randomly washed off at the probabilities from 0.01 to 0.25 (1 in 100 years to 1 in 4 years)」。これは偶然の漂流の、一つの出発の集団あたりの率で、意図した航海の率の測定ではない。単位も違う（モデルは `N_ref` 人あたり） |
+| 率の人数の単位 `N_ref` | 1,000 人 | — | 【仮置】 | 出典なし（ノード 1 つの狩猟採集の人口の桁：数百〜数千人） |
+| 海で戻る割合 | 自由な値は**置かない** | — | 物理から | 漂流の表で、出発の成分の陸に `T_s` 以内に着いた粒子の割合がそのまま戻る割合。`T_s` 以内にどこにも着かなければ全員死ぬ（Bird 2019：「beyond 3–4 days without access to water … the chances of survival diminish rapidly」、全文）。上限の版 (c) は失敗が無い |
+| 創始の規則（主） | 分岐過程：`P_est = 1 − (d/b)^g` | — | 支持（式）・モデルの値 | 線形の出生・死亡の過程が `g` 人から始まって最終的に絶える確率は `(d/b)^g`（Kendall 1948, *Ann. Math. Stat.* 19:1–15、10.1214/aoms/1177730285、要旨：「an expression for the probability of the ultimate extinction of the population」）。`b`、`d` は**モデル自身の**人口動態の率を、空の土地（食料が飽和、`φ = φ_sat` = 1.5）で：`b = 0.04 × 1.5^0.3` = 0.0451、`d = 0.04 × 1.5^−0.5` = 0.0327、`d/b` = 0.724（`DemographyParams` の既定）。`g` = 10 で `P_est` = 0.960、5 で 0.801、50 で 1.000（派生）。決定的な人口の式が持たない「少人数の偶然の絶滅」を着いた時に一度だけ引く |
+| 創始の規則（帯） | 閾値：その年にその空の成分に着いた人の合計が `N_q` = 20 人未満なら全員絶える | — | 支持（Bird 2019 の値） | Bird 2019（全文）：「a quasi-extinction threshold … to 10 females (i.e., 20 individuals total in the population assuming equal sex ratios)」。`g` = 10 では同じ年に 2 組が着かないと創始しない（Kaifu 2020 の「2 つ以上の家族がほぼ同時に」と同じ形） |
+| 「空」の判定 | 成分の人口 < 1 人 | — | 【仮置】 | 出典なし。案 E では海の向こうに小さな人数が漏れないので、空の成分の人口はちょうど 0 になる（試験で確かめる） |
+| 偶然の漂流（`λ_acc`） | 0（入れない） | 0.01 /年・1,000 人（版） | 【仮置】 | 帯は Bird 2019 の範囲の下端。版では行き先を一様に、月を一様に選び、`v_p` = 0 の表を使う |
+
+**試験**（実装の性質として確かめる）：人の保存（後 = 前 − 海で失われた人 − 創始に失敗した人、丸めの誤差まで）、決定性（同じ
+シードで同じ結果、他の系の乱数に依らない）、海の向こうへの小さな人数の漏れが無いこと（局所交換・移住の後も、違う成分の空の
+ノードはちょうど 0）、規則の下の創始の失敗（閾値の規則で `N_q` 未満は絶える、分岐の規則で確率が式どおり）。切のときはビット単位で
+同じ（`P7Options` の既定は切、既存の系の並びも同じ）。
+
+### 10.2 漂流の追跡（案 (a)・(b)）
+
+**式**（§6.1–6.2）：`dx = [Q + αW + χ v_p ĥ] dt + √(2K) dB`。
+
+| 値 | 主 | 帯（表を作る格子） | 印 | 根拠（読んだ範囲） |
+|---|---|---|---|---|
+| 海流 `Q` | 時代の月別の場（ℓ = 200 km）、段の最も近い 4 海面（0・−50・−100・−120 m）の 15′ のセル値（支配的な成分の補正済みの流れ）をセルの中心の間で双一次に補間（値の無いセルは除いて重みを正規化） | — | 実装の決定 | 今の弧と同じ場（`sealevel/currents.py`）。細格子の RT0 の流れは全球の粒子には重すぎる |
+| 風圧流 `α` | 所有者が表を見て決める（推奨 0.02） | 0、0.02、0.04 | 桁 | Breivik et al. 2011（10.1016/j.apor.2011.01.005、全文 arXiv:1111.0750）：「The shipping container drifted at approximately 1.4% of the 10-m wind speed while the oil drum drifted at 0.8% and the mine at 2%」。Bird 2019（全文）：「We assumed windage to be 4% of wind speed at 10 m above the sea surface, appropriate for a raft or canoe」（仮定） |
+| 風 `W` | ERA5 の 10 m の風の月平均の気候値（1993–2016、GLORYS と同じ期間）、月の中は一定 | — | 実装の決定 | Hersbach et al. 2020（10.1002/qj.3803、要旨）。データは C3S「ERA5 monthly averaged data on single levels from 1940 to present」（10.24381/cds.f17050d7、DataCite）。leeway は風に線形なので、月平均の漂流は `α × 月平均の風` で表せる（日々の変動は `K` へ） |
+| 拡散 `K` | 5,000 m²/s | 0（診断）、2,000、15,000 m²/s | 桁 | Oh, Zhurbas & Park 2000（*JGR Oceans* 105:6483–6492、10.1029/2000JC900002、要旨）：漂流ブイ（WOCE/TOGA SVP、1991–1997）から、日本海で「(1.7–5.2)×10^7 cm2 s−1」、北西太平洋で「(2.3–15.1)×10^7 cm2 s−1」（= 1.7–15.1 × 10³ m²/s）、時間の尺度 0.7–3.7 日。主は範囲の幾何の中ほど（√(1,700 × 15,100) ≈ 5,070）、帯は範囲の両端の丸め。Zhurbas & Oh 2004（10.1029/2003JC002241、要旨）は数を要旨に書かない |
+| 漕ぐ速さ `v_p` | 所有者が表を見て決める | 0、0.25、0.5 m/s | 桁 | Bird 2019（全文）：「0.5 knots (0.25 m/s) of headway in a specified direction」。上の帯 0.5 は筏の実測 0.79–0.83 m/s（Kaifu 2019、全文）の下 |
+| 漕ぐ割合 `D` | 0.8（24 時間の周期の最初の 19.2 時間を漕ぎ、残りを休む） | — | 桁（周期の形は【仮置】） | Kaifu 2025（全文）：45 h 10 min のうち約 8.6 h が漂流（派生 0.81） |
+| 向き `ĥ` | 毎刻、粒子から目標のノードへの大円の初めの向き（流れに対して向首角を取らない） | — | 【仮置】 | 出典なし |
+| 生存時間 `T_s` | 4 日 | 2、7 日 | 支持 | Bird 2019（全文）：「We used a 4-day drift duration … beyond 3–4 days without access to water … the chances of survival diminish rapidly」、意図の場合は「2- to 5-day transits」、最適は 2–7 日。粒子は 7 日まで追い、着岸の時刻を残して `T_s` を使うときに切る |
+| 出航の点 | 線 `i → j`（ノードの中心の大円）の最初の水の点から 5 km 沖（最初の水の区間が 10 km より短ければその中点） | — | 桁 | Bird 2019（全文）：「within 10 km of the specified starting location」。Kaifu 2020（全文）：「within 10 km from the east coasts of Taiwan」 |
+| 粒子の数 `N_p` | 100（出発・目標・月ごと） | — | 支持 | Bird 2019（全文）：「we released 100 'vessels'」 |
+| 着岸 | 刻みの中点か終点が段の 60″ の表の陸のセル（外洋でも切り離された海でもない）に入った最初の時。その点に最も近い陸のノード（段の陸の割合 > 0）に着いたとする | — | 【仮置】 | `r_land`（10・20 km）は着岸には使わない（距離の変換が要る）。20 km は漂流ブイとの比較（§10.3）でだけ使う |
+| 時間の刻み `Δt` | 1 時間 | — | 【仮置】 | 1 m/s で 3.6 km、15′ のセル（約 28 km）より短い。60″ の陸（約 1.85 km）は中点と終点で調べる |
+| 出発と目標の組 | その段の渡海の弧の表（`crossings-e611f45d90d4ba37cb1c`、水の長さ ≤ 650 km の候補の線）のうち、違う陸の成分を結ぶ有向の組 | — | 実装の決定 | 修正の段が弧を作り直したら同じ手順で作り直す |
+| 段 | まず 0・−50・−100・−120 m（場のある 4 海面）。時間と大きさを測ってから残りを決める（50 GB を超える前に報告） | — | 計画 | — |
+
+`α`、`v_p` の主は所有者が表と §10.3 の検証を見て決める（推奨と所有者の決定、§8.2 の 2）。**到達年代では選ばない**。
+
+### 10.3 漂流ブイとの比較（物理の検証、到達年代を使わない）
+
+- **観測**（Kaifu et al. 2020, *Sci. Rep.* 10:19785、10.1038/s41598-020-76831-7、全文）：台湾の東岸 10 km 以内から出た SVP 漂流ブイ
+  （抵抗体の中心 15 m）122 本、1989–2017、航跡 3–20 日。「114 were transported northward by the Kuroshio (here defined as the
+  surface stream faster than 0.5 m/s)」。そのうち黒潮を横切って沖側へ 5 本（**4.4 %**）、中・南琉球の島の 20 km 以内へ 3 本
+  （**2.6 %**）、北琉球の島に 14–20 日で近づいた 8 本（**7.0 %**）。
+- **モデル**：0 m の時代の場（今の海岸、ℓ = 200 km）、`α` = 0（抵抗体付きのブイは風を受けにくく、15.81 m の層の流れはその深さ）、
+  `v_p` = 0、`K` ∈ {0, 2,000, 5,000, 15,000} m²/s。出発は 60″ の表の 0 m の水のセルのうち台湾の陸のセルから 10 km 以内で、台湾の
+  中心（120.97°E）より東のもの。12 か月それぞれ 500 粒子（出発のセルから一様に）、20 日。着岸した粒子はその点で止まる（ブイも
+  岸に打ち上げられる）。
+- **量の定義**（Kaifu 2020 は「横切る」の線を書いていないので、ここで置く操作的な定義【仮置】）：
+  - 「黒潮に運ばれた」：20 日のうちに、位置の流れの速さ（月の場）が 0.5 m/s を超えた粒子。分母はこれ。
+  - 「横切った」：黒潮に運ばれた後に、黒潮の沖側に出た粒子。沖側＝その月の場で、粒子の緯度の 15′ の行の中の 0.5 m/s を超える
+    セル（箱 119–135°E、20–35°N の中）の最も東の端より、さらに 1 セル（15′）以上東。
+  - 「中・南琉球の 20 km 以内」：箱 122.5–125.6°E・23.8–25.1°N（八重山・宮古）と 126.4–129.9°E・25.7–28.6°N（沖縄・奄美）の中の
+    陸のセル（0 m の表）から 20 km 以内に 20 日以内に入った粒子。
+  - 「北琉球」：箱 128.8–131.4°E・28.7–31.0°N（トカラ・大隅）の陸のセルから 20 km 以内に 20 日以内に入った粒子（Kaifu 2020 は
+    14–20 日と書くが閾値の距離を書いていないので、同じ 20 km）。箱の境は Kaifu 2020 の図 1 の地域分けに合わせた私の読み（**要確認**）。
+- **許容**：三つの割合がどれも観測の **1/3 倍から 3 倍**の中（4.4 % → 1.5–13.2 %、2.6 % → 0.9–7.9 %、7.0 % → 2.3–21.1 %）なら
+  その `K` は「合う」。主の `K` = 5,000 が合わなければ、そう報告し、`K` を黙って替えない（所有者が決める）。観測の割合そのものも
+  少数の数（5/114 など）で幅が大きいことを併記する。
+- **注意（仮説）**：`K` を一定の乱歩で入れると、ラグランジュの時間の尺度（0.7–3.7 日、Oh 2000）より短い時間では広がりを
+  過大に見積もる（実際の広がりは最初は時間の二乗で育つ）。
+
+### 10.4 ERA5
+
+C3S の Climate Data Store の API（`cdsapi`）で「reanalysis-era5-single-levels-monthly-means」、`monthly_averaged_reanalysis`、
+変数 `10m_u_component_of_wind`・`10m_v_component_of_wind`、1993–2016 の 288 か月、全球 0.25°（大きさの見込み：1440 × 721 × 2 変数
+× 288 か月、netCDF の 2 バイトの整数で約 1.2 GB：派生）。置き場は `/Volumes/Transcend/eranshahr-data/raw/era5/`（`data/raw/era5`
+から symlink）。月ごとに 24 年の平均を取り 12 か月の気候値にする。出典の表記：「Contains modified Copernicus Climate Change Service
+information [1993–2016]」、Hersbach et al. 2020、データセットの DOI 10.24381/cds.f17050d7。API の鍵（`~/.cdsapirc`）は所有者が作る。
+無ければ `α` = 0 と合成の風で追跡を作り、取得の手順を用意して報告する。鍵は表示も保存もしない。
+
+## 11. 実装と結果（2026-12-18、ブランチ `p7-sea`）
+
+§10 の事前登録（コミット b2143e9）の後に実装し、値はその後一つも変えていない。到達年代は見ていない（P7 の実行はしていない）。
+
+### 11.1 事実（文献・データから、この段で新しく読んだもの）
+
+- Kaifu 2020 の「黒潮を横切った」には操作的な定義（線・軸）が無い（全文：「Five drifters traversed the Kuroshio to reach
+  its offshore side」）。「運ばれた」の定義は「the surface stream faster than 0.5 m/s」。北琉球への「近づいた」の距離の閾値も
+  書いていない。地域（南・中・北琉球）は図 1 で分けるだけで、島の一覧は本文に無い（**要確認**のまま、§10.3 の箱は私の読み）。
+  図 2 の説明は 137 本、本文は 138 本（論文の中の食い違い）。
+- Bird 2019（全文）の人口の模型は「no mortality during the voyage」を仮定し、女性だけの Leslie 行列。
+- 今の時代の場（0 m、ℓ = 200 km、15′ のセル値）の黒潮は、台湾の東（22.6–24.6°N）で 1 月に最大 0.54–0.70 m/s、7 月に 0.86–1.03 m/s、
+  0.5 m/s を超える幅は 0.25–1°（観測事実、`scripts/p7_sea.py` の場から読んだ）。24 年の月平均なので、蛇行と渦で弱まり狭まった流れ
+  （ブイが見る瞬間の流れより弱い：仮説）。
+- ERA5 の月平均 10 m 風（`reanalysis-era5-single-levels-monthly-means`、1993–2016、0.25°、721 × 1440、緯度は北から、経度は 0 から）
+  を所有者の鍵で取得した（24 ファイル、1.0 GB、`/Volumes/Transcend/eranshahr-data/raw/era5/`、`data/raw/era5` はそこへの
+  リンク、鍵の中身は読んでいない）。12 か月の気候値の全球の平均の風速は 3.53 m/s。
+
+### 11.2 実装の性質
+
+**案 E**（`src/eranshahr/sealevel/voyages.py`、`scenarios/p7.py` の `P7Options.voyages`、既定 `None` で切）：
+- `VoyageCrossings`：`SeaCrossings` の経路から、違う陸の成分を結ぶ渡海の弧だけを外す（同じ成分の中の弧は残す）。局所交換・移住は
+  成分の間で道が無いので、海の向こうに人を置かない。
+- `SeaVoyages`（移住の後、到達の記録の前）：§10.1 のとおり。出航は Poisson、行き先は一様、結果は表から一つ引く、創始は分岐過程
+  （`1 − (d/b)^g`、`b`・`d` はシナリオの `DemographyParams` の `φ_sat` での率）か閾値（`N_q` = 20）。乱数は年ごとの鍵の付いた流れ
+  （`ctx.substream(年)`）で、出航のノードの番号の順。表 `sea_voyages`（出航・送った人・失われた人・戻った人・着いた人・加わった人・
+  創始の人・創始した成分の数・創始に失敗した人）と事象 `sea_founding`。
+- 結果の表は二つ：`ArcOutcomes`（上限の版 (c)：シナリオの渡海の弧のうち上限の内側で違う成分へ向かうものが確率 1 で着く）と
+  `DriftOutcomes`（漂流の表、最も近い計算済みの段、最も良い月、`T_s` 以内の着岸の分布）。
+- 実データでの候補の数（観測事実）：P7-3 が今読む `G_max` の表では 0・−50・−100・−120 m で違う成分への弧が 4,337・4,279・3,155・
+  2,767 本（出発のノード 2,132・2,060・1,536・1,429）、時間の表（1.0 m/s・48 h）では 11,593・10,817・8,306・7,741 本。
+- 着いた先のノードに住める陸が無い（表の段が違う）ときは失われたとする。海面の系の移し替え（沈んだノードの人を最も近い陸へ）は
+  今のまま成分を越えうる（本物の人の移動で、小さな漏れではない）。
+
+**漂流の追跡**（`src/eranshahr/ocean/drift.py`）：§10.2 の式を Euler–Maruyama（1 時間）で、変位を大円の一歩として進める。着岸は
+刻みの中点と終点で 60″ の表の陸を調べる。乱数はタスク（出発・目標・月の 100 粒子）ごとの流れから全ての刻みの分を一度に引くので、
+結果は束ね方に依らない（試験）。海流は `GridField`（15′ のセルの中心の間の双一次、値の無いセルを除いて正規化）、水は
+`MaskGrid`（60″）。
+
+**漂流の表**（`src/eranshahr/sealevel/drift_arcs.py`、`scripts/p7_sea.py`）：段ごとの 60″ の水の面（外洋＋切り離された海、表と同じ
+規則、1 枚 29 MB）、出発と目標の組（時間の表 `crossings-e611f45d90d4ba37cb1c` の、違う成分を結ぶ有向の組：0・−50・−100・−120 m で
+51,380・43,806・33,785・32,641 組）、出航の点（§10.2）、7 日まで追って 2・4・7 日以内の着岸を数える。行は（組・月・着いたノード）。
+
+**ERA5**（`src/eranshahr/data/sources/era5.py`、`scripts/era5_winds.py`）：年ごとの 24 ファイルの取得（`uv run --with cdsapi`、鍵が無ければ
+止まる、5 GB の見込み（上限 2.39 GB）を超えれば止まる、途中のファイルは `.part`）、12 か月の気候値、`GridField` の枠（中心が格子点）、出典の表記。`scripts/p7_sea.py table --alpha`
+は気候値が無ければ止まる。
+
+### 11.3 確かめた結果
+
+**試験**（合成の場、`tests/ocean/test_drift.py`、`tests/sealevel/test_voyages.py`、`tests/scenarios/test_p7.py`、
+`tests/data/test_era5.py`）：
+- 追跡：赤道に沿った一様な流れは厳密（相対 1e−12）、北向きの一様な流れ、ジェット（各粒子がその緯度の速さで進む、相対 2e−3）、
+  拡散だけの雲の分散が `2Kt`（1 万粒子で標準誤差の 4 倍以内）、束ね方に依らない、海岸への着岸の時刻（刻みの半分以内）、漕いで
+  目標へ（`D` = 1・0.8 の周期を含めて刻み以内）、風圧流 `α W` の加算、`GridField` の双一次と欠けたセルと経度の周期。
+- 案 E：弧が残ると移住が海の向こうの全てのノードに端数の人を置く（今の性質の再現）。`VoyageCrossings` では海の向こうはちょうど 0
+  のまま、湾の弧は残る。航海は人の組を動かし、後 + 失われた人 + 創始に失敗した人 = 前（相対 1e−12）。同じシードで同じ結果。閾値の
+  規則で 1 組（10 人 < 20）は絶え、同じ年の 2 組は創始する。分岐の規則の生き残りの割合が `1 − (d/b)^g` に合う（4 標準誤差以内）。
+  戻る・失われる・加わる・住めない陸は失われる、`g` 未満のノードは出航しない。モデルの率で `d/b` = 0.7245、`g` = 10 で
+  `P_est` = 0.960。
+- P7 のシナリオ：既定（`voyages=None`）では系の並びも作用も今と同じ（`SeaCrossings`、`sea_voyages` 無し）。入れると
+  `VoyageCrossings` と、移住と到達の間に `sea_voyages`。
+
+**漂流ブイとの比較**（§10.3 の事前登録のとおり、`data/cache/runs/p7-sea/drifter.json`、6,000 粒子 × 4 つの `K`、29 秒）：
+
+| `K`（m²/s） | 黒潮に運ばれた | 横切った（観測 4.4 %、許容 1.5–13.2 %） | 中・南琉球 20 km（2.6 %、0.9–7.9 %） | 北琉球 20 km（7.0 %、2.3–21.1 %） | 合う |
+|---|---|---|---|---|---|
+| 0（診断） | 1,981（33 %） | 15.2 % ✗ | 4.8 % ✓ | 3.0 % ✓ | ✗ |
+| 2,000 | 2,477（41 %） | 28.1 % ✗ | 9.7 % ✗ | 4.6 % ✓ | ✗ |
+| **5,000（主）** | 2,581（43 %） | 33.0 % ✗ | 16.3 % ✗ | 2.0 % ✗ | ✗ |
+| 15,000 | 2,756（46 %） | 34.1 % ✗ | 21.0 % ✗ | 1.1 % ✗ | ✗ |
+
+- **主の `K` = 5,000 は合わない**（三つとも許容の外）。どの `K` も合わない。事前登録のとおり `K` は替えず、所有者に報告する（§11.5）。
+- 読み（観測事実）：モデルでは「横切る」が観測の 3.5–8 倍、中・南琉球への接近は `K` > 0 で多すぎ、北琉球は `K` が大きいほど少ない。
+  「運ばれた」は 33–46 %（観測 114/122 = 93 %）。20 日のうちに陸に着いた粒子は `K` = 0 で 49 %、5,000 で 84 %。
+- 漂流の表の小さな試し（0 m、`v_p` 0・0.25、1 月、300 組 × 50 粒子、診断）：出発の岸に戻る粒子は `K` = 0 で 1 時間以内 0.3 %・
+  6 時間 1.3 %・4 日 12.8 %、`K` = 5,000 で 10.8 %・25.9 %・54.5 %。
+
+**漂流の表**（`α` = 0、`K` = 5,000、`N_p` = 100、12 か月、7 日、`data/cache/p7-sea/drift-*.npz`、
+報告は `data/cache/runs/p7-sea/table-*.json`）：
+
+| 段（m） | `v_p`（m/s） | 出航できた組 / 組 | 粒子 | 分 | MB | 4 日：目標 / 出発 / 他 / 失われた（%） | 目標 2 日 / 7 日（%） | 最良の月の目標 4 日の中央値 / 90 % | 目標 > 0 / ≥ 0.5 の組 |
+|---|---|---|---|---|---|---|---|---|---|
+| -120 | 0 | 32,285/32,641 | 38.7 M | 18 | 26 | 2.3 / 60.1 / 3.9 / 33.7 | 1.3 / 3.4 | 0.00 / 0.11 | 11,988 / 220 |
+| -120 | 0.25 | 32,285/32,641 | 38.7 M | 19 | 26 | 4.6 / 51.3 / 4.8 / 39.3 | 2.2 / 7.7 | 0.00 / 0.23 | 15,270 / 700 |
+| -120 | 0.5 | 32,285/32,641 | 38.7 M | 16 | 26 | 9.0 / 41.7 / 6.5 / 42.8 | 3.9 / 16.0 | 0.01 / 0.44 | 18,776 / 2,634 |
+| 0 | 0 | 50,838/51,380 | 61.0 M | 45 | 45 | 2.4 / 56.1 / 4.9 / 36.6 | 1.3 / 3.5 | 0.00 / 0.13 | 18,054 / 291 |
+| 0 | 0.25 | 50,838/51,380 | 61.0 M | 51 | 45 | 4.6 / 48.1 / 5.6 / 41.7 | 2.2 / 7.7 | 0.00 / 0.23 | 23,406 / 1,247 |
+| 0 | 0.5 | 50,838/51,380 | 61.0 M | 40 | 44 | 8.5 / 39.4 / 7.5 / 44.6 | 3.8 / 15.3 | 0.01 / 0.41 | 29,127 / 3,786 |
+
+- 作ったのは 0・−120 m の 2 段 × `v_p` 3（6 枚、計 409 MB と水の面 117 MB）。−50・−100 m は時間のため止めた（§10.2 の「まず 4 段」の
+  うち 2 段）。
+- 組の 1 % ほど（0 m で 542 組）は出航の点に水が無い（線の上に 60″ の水のセルが無い、表に行無し、着く確率 0）。
+- 時間（観測事実）：1 枚 18–51 分（1 プロセス、他の 2–3 プロセスと並行）、0 m は約 6,100 万粒子。メモリは 0.7 GB。1 枚 26–45 MB。
+- 全段の外挿：151 段 × `v_p` 3 × `α` 3 = 1,359 枚 ≈ 50 GB 超・約 800–1,000 CPU 時間。**50 GB の線を超えるので作っていない**（§11.5 の 3）。
+- 推進は効く：`v_p` 0 → 0.25 → 0.5 で 4 日以内に目標の成分に着く粒子は 2.4 → 4.6 → 8.5 %（0 m）。最良の月で半分以上が着く組は
+  291 → 1,247 → 3,786。
+- 風（`α`）の効き（0 m、`v_p` 0.25、1 月、1,000 組の試し）：目標 4 日は `α` 0・0.02・0.04 で 4.4・4.4・4.6 %、ほぼ効かない。
+  `K` = 0・`v_p` 0 では `α` 0 → 0.04 で目標 0.3 → 0.5 %、失われた 87 → 70 %、出発の岸 12 → 28 %（風が岸へ押し戻す）。
+- `DriftOutcomes` は実の表を読める（0 m、5,000 組で 21 秒、1 組 4 ms、組ごとに覚える）。P7 の実行での使用は試していない。
+
+**同一性**：地域の 4 つ（`PYTHONHASHSEED=0 scripts/g4_identity.py`、`p7sea-id-regional` 対 `p7m-id-merged`）は IDENTICAL。
+WorldModelled のシード 0（`g6_run.py --variant default --n 1`、`p7sea-id-world` 対 `p7m-id-world`）も IDENTICAL。
+
+**`make check`**：`ruff check`・`ruff format --check`・`mypy`（343 ファイル）は通る。`pytest` は 1,446 通過（既定で除く 42）。
+`tests/space/test_sphere.py::test_authalic_latitude_round_trip` は main で落ちる既知のもの（触っていない）で、この作業木では今回は通った。
+
+### 11.4 仮説（確かめていない読み）
+
+- ブイとの不一致の主な理由は二つと読む：(1) 24 年の月平均の黒潮は弱く狭く（§11.1）、ブイが乗る強い流れが少ないので「運ばれた」が
+  少なく、流れの外へ出やすい；(2) 一定の `K` の乱歩は、ラグランジュの時間の尺度（0.7–3.7 日、Oh 2000）より短い時間で広がりを
+  過大にし（1 時間の刻みの乱れの標準偏差は `K` = 5,000 で 6 km、実効の速さ 1.7 m/s）、岸から 5 km の出航の点から多くを岸へ戻し、
+  流れを横切らせる。(2) は §10.3 の注意で事前に挙げた。加えて、「横切った」の操作的な定義（行の中の 0.5 m/s の端より東）が、
+  月平均の狭い流れでは緩すぎる可能性。
+- 15′ のセル値の場は海岸の法線の流れを 0 にしない（細格子の RT0 と違う）ので、岸へ向かう流れのある所では `K` = 0 でも着岸が
+  多い（`K` = 0 で 20 日に 49 %）。
+- これらは「漂流で渡れるか」の表を、戻る側・横切る側の両方に偏らせうる。表の数は「推進の仮定がどれだけ効くか」の比較の材料で、
+  絶対の確率としては読まない。
+
+### 11.5 所有者に決めてほしいこと
+
+1. **ブイとの比較が通らないこと**：事前登録の主（`K` = 5,000）を含め、どの `K` も許容に入らない。推奨：(a) この結果をそのまま
+   記録し、表は「物理の検証を通っていない」と印を付けて使う（到達年代の解釈はしない）；(b) 次の版として、ラグランジュの時間の
+   尺度を持つ確率の模型（速さの揺らぎを Ornstein–Uhlenbeck 過程にする「random flight」、`K = σ_u² T_L`、`T_L` 0.7–3.7 日は
+   Oh 2000）を、**新しい事前登録をコミットしてから**作り、同じ比較を同じ許容でやり直す；(c) 「横切った」の操作的な定義を所有者が
+   決める（今の定義は緩すぎる疑い：§11.4）。(a)+(b) を推奨。値を結果に合わせて替えることはしない。
+2. **主の推進の仮定**（§8.2 の 2、§10.2）：`v_p` ∈ {0, 0.25, 0.5}・`α` ∈ {0, 0.02, 0.04} の主。推奨：1 の (b) の検証が通るまで
+   決めない。決めるときも到達年代を見ない（表の「目標の成分に着く割合」と §7 の物理の検証だけ）。
+3. **全ての段の表**：1 枚 45 分（他の作業と並行、1 プロセス）・約 45 MB。全 151 段 × `v_p` 3 × `α` 3 = 1,359 枚は約 61 GB・約
+   1,000 CPU 時間で、**50 GB の線を超える**ので作っていない。推奨：段を 10 m ごとの 16 段に間引く（§6.1 の案、144 枚・約 6.5 GB・
+   約 110 CPU 時間）か、主の組（`v_p`・`α` 一つずつ）だけ全段（151 枚・約 6.8 GB）。Modal の CPU も使える（所有者の方針）。
+   1 の (b) の後に決めるのがよい。
+4. **案 E の主の結果の表**：上限の版 (c)（今の弧、確率 1）と漂流の表のどちらで P7 を流すか。推奨：まず (c) と、漂流の表の 2 段
+   （0・−120 m、最も近い段で引く）で短い試しを 1 シードずつ（判定しない、`docs/p7-forage.md` と同じ扱い）。
+5. **ERA5**：取得し気候値を作った（§11.1）。`α` > 0 の全 12 か月の表は作っていない（1 の後、試しでは `v_p` > 0 でほぼ効かない）。
+6. **漂流の表の読み方**：`DriftOutcomes` は最も近い計算済みの段を使う（0 と −120 m だけなら −60 m より上は 0 m の表）。
+   P7 で使うなら段を増やすか、段の間で弧を消す規則を決める。漂流の表は今の時間の表の組で作った：修正の段（`eranshahr-fix`）が
+   渡海の弧を作り直したら、組が変わるので作り直す。
+

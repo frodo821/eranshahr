@@ -14,8 +14,9 @@
    land**: meshed at sea size, as §2.8 asks. The mesh is cached in ``<cache>/meshes/`` as
    ``<name>-<key>.npz`` (the generator points and the triangles), keyed by every input of
    the generator and the land product's key;
-3. projects the layers onto it (cached in ``<cache>/fields/``, keyed by the mesh key and
-   the product key) with the centre rule (§3.2: the 5' cells are much smaller than the
+3. projects the layers onto it (cached in ``<cache>/fields/``, keyed by the mesh key,
+   the product key and :data:`~eranshahr.space.sphere.LATITUDE_VERSION`) with the centre
+   rule (§3.2: the 5' cells are much smaller than the
    nodes): ``elevation``, ``temperature``, ``precipitation`` and the seasonal
    precipitation (CHELSA has no data north of 84°N: the raster is **extended to the poles
    with each column's northernmost value** before projection, :func:`extend_to_poles`),
@@ -66,7 +67,7 @@ from eranshahr.mesh.scvt import mesh_quality, scvt_mesh
 from eranshahr.mesh.spec import Mesh
 from eranshahr.space.cost import TerrainCost
 from eranshahr.space.routing import RoutingGraph
-from eranshahr.space.sphere import R_Q, lonlat_to_unit, unit_to_lonlat
+from eranshahr.space.sphere import LATITUDE_VERSION, R_Q, lonlat_to_unit, unit_to_lonlat
 
 __all__ = [
     "GREENLAND",
@@ -429,6 +430,7 @@ class _Fields:
             "density": density,
             "fill": fill,
             "method": "centres",
+            "latitude": LATITUDE_VERSION,
         }
         if poles:
             spec["poles"] = "northernmost-value"

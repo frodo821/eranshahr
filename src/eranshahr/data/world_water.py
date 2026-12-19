@@ -29,7 +29,8 @@ nearest node: the centre rule, §3.2), and the bands are measured as **areas per
 
 Overlapping river bands (the two banks, confluences) are not deduplicated; the cap at
 the node's land handles the irrigation share. The layers are static and cached in
-``<cache>/fields/`` keyed by the mesh, the products and the parameters.
+``<cache>/fields/`` keyed by the mesh, the products, the parameters and the latitude
+conversion's version (:data:`~eranshahr.space.sphere.LATITUDE_VERSION`).
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from eranshahr.data.layers import HistoricalLayer
 from eranshahr.data.paths import DataPaths
 from eranshahr.data.sources.base import load_vector
 from eranshahr.mesh.spec import Mesh
-from eranshahr.space.sphere import central_angle, lonlat_to_unit
+from eranshahr.space.sphere import LATITUDE_VERSION, central_angle, lonlat_to_unit
 
 __all__ = [
     "FISH_DEEP_AREA",
@@ -140,6 +141,7 @@ def water_layers(
     n = mesh.n_nodes
     spec = {
         "version": VERSION,
+        "latitude": LATITUDE_VERSION,
         "mesh": mesh_key,
         "products": {
             k: products[k].key for k in ("rivers", "coastline", "lakes", "land") if k in products

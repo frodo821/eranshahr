@@ -42,6 +42,7 @@ stage does not build).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -62,7 +63,9 @@ from eranshahr.mesh.spec import Mesh
 from eranshahr.sealevel.crossings import FLAG_BITS, CrossingTable
 from eranshahr.sealevel.curve import level_step
 from eranshahr.sealevel.tables import SeaLevelTable
+from eranshahr.sealevel.walk import WalkTable
 from eranshahr.space.routing import RoutingGraph
+from eranshahr.space.sphere import arc_length
 from eranshahr.systems.common import POPULATION
 
 __all__ = [
@@ -103,6 +106,10 @@ class EraCoast:
     fishing: tuple[NDArray[np.int64], NDArray[np.float64]] | None = None
     ice: Layer | None = None
     provenance: str = "sea-level tables (S0)"
+    walk: WalkTable | None = None
+    """The 15" walk table (:mod:`eranshahr.sealevel.walk`): its walk components replace
+    the table's land components, its wet arcs are not walked and its strait arcs are
+    added (``None``: the S0 components, as before)."""
 
     def step(self, t: float) -> int:
         lo, hi = int(self.table.levels[0]), int(self.table.levels[-1])
@@ -112,6 +119,9 @@ class EraCoast:
         return self.table.land_fraction(step)
 
     def components(self, step: int) -> NDArray[np.int32]:
+        if self.walk is not None:
+            walked: NDArray[np.int32] = self.walk.component[self.walk.index(step)]
+            return walked
         out: NDArray[np.int32] = self.table.component[self.table.index(step)]
         return out
 
@@ -264,10 +274,15 @@ class SeaCrossings(Effect):
         head = np.where(mesh_arc, a[:, 1], 0)
         land = lf > 0
         bad = mesh_arc & (~land[tail] | ~land[head] | (comp[tail] != comp[head]))
+        walk = self.coast.walk
+        if walk is not None:
+            bad |= mesh_arc & walk.wet_lookup(k, tail, head)
         out = graph.without_arcs(np.flatnonzero(bad)) if bad.any() else graph
         c = self.choice
         if c.arcs and self.coast.crossings is not None:
             arcs = self.coast.crossings.at(k, c.ell_m, c.speed, c.time_max_s)
+            if walk is not None:
+                arcs = _with_strait_arcs(arcs, walk, k, land, self.coast, c)
             if c.undetermined == "closed":
                 keep = (arcs["flags"] & FLAG_BITS["undetermined"]) == 0
                 arcs = {name: v[keep] for name, v in arcs.items()}
@@ -280,6 +295,49 @@ class SeaCrossings(Effect):
                 w = np.maximum(w, 1e-9 * float(np.median(graph.weights)))
                 out = out.with_arcs(np.stack([src, dst], 1), w, label=CROSSING_LABEL)
         return out
+
+
+def _with_strait_arcs(
+    arcs: dict[str, NDArray[Any]],
+    walk: WalkTable,
+    k: int,
+    land: NDArray[np.bool_],
+    coast: EraCoast,
+    c: CrossingChoice,
+) -> dict[str, NDArray[Any]]:
+    """``arcs`` plus the walk table's strait arcs at ``k`` (both directions): wet pairs
+    with land ends and no crossing arc, the still-water time ``gap / v``, flagged
+    undetermined, within the table's voyage-time cap and its ``land_max_m`` if any."""
+    assert coast.crossings is not None
+    existing = np.stack([arcs["src"], arcs["dst"]], 1)
+    pairs, gap = walk.strait_arcs(k, land, existing)
+    if len(pairs) == 0:
+        return arcs
+    nodes = np.asarray(coast.mesh.nodes, dtype=np.float64)
+    a, b = nodes[pairs[:, 0]], nodes[pairs[:, 1]]
+    if coast.mesh.is_sphere:
+        length = arc_length(a, b, coast.mesh.radius)
+    else:
+        length = np.linalg.norm(b - a, axis=1)
+    on_land = np.maximum(length - gap, 0.0)
+    time_s = gap / c.speed
+    keep = time_s <= coast.crossings.time_cap(c.time_max_s)
+    prm = coast.crossings.spec.get("params", {})
+    land_max = float(prm.get("land_max_m", math.inf)) if isinstance(prm, dict) else math.inf
+    keep &= on_land <= land_max * (1 + 1e-12)
+    pairs, gap, on_land, time_s = pairs[keep], gap[keep], on_land[keep], time_s[keep]
+    m = len(pairs)
+    flag = np.full(2 * m, FLAG_BITS["undetermined"], dtype=arcs["flags"].dtype)
+    extra = {
+        "src": np.r_[pairs[:, 0], pairs[:, 1]].astype(np.int64),
+        "dst": np.r_[pairs[:, 1], pairs[:, 0]].astype(np.int64),
+        "time": np.r_[time_s, time_s],
+        "gap": np.r_[gap, gap],
+        "land": np.r_[on_land, on_land],
+        "flags": flag,
+        "month": np.full(2 * m, -1, dtype=arcs["month"].dtype),
+    }
+    return {name: np.concatenate([arcs[name], extra[name]]) for name in arcs}
 
 
 # ---------------------------------------------------------------------- the population
@@ -340,7 +398,9 @@ def relocate(
 
 
 def people_off_land(population: ArrayLike, habitable: ArrayLike) -> float:
-    """P7-Z1: the people on nodes with no habitable land (ice or water); must be 0."""
+    """The people on nodes with no habitable land (water, and ice when the coast has an
+    ice layer); must be 0 (P7-Z1 of criteria v1.3 is the water part: the P7 scenario gives
+    the coast no ice, ``docs/p7-forage.md`` §2)."""
     p = np.asarray(population, dtype=np.float64)
     h = np.asarray(habitable, dtype=np.float64)
     return float(p[h <= 0].sum())

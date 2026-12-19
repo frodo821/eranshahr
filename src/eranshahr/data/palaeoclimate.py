@@ -44,8 +44,9 @@ ice_fraction)``. The model does not use any of this yet (P7-2/P7-3 will).
 
 **Cache**: each projected layer is one file ``<cache>/fields/palaeo-<layer>-<key>.npz``
 (``times``, ``snapshots``, ``filled``: nodes filled per slice), keyed by the mesh file, the
-product key (source, version, variable) and :data:`FIELD_METHOD` (and ``south_ice`` for the
-ice). Deterministic.
+product key (source, version, variable), :data:`FIELD_METHOD` and the latitude conversion's
+version (:data:`~eranshahr.space.sphere.LATITUDE_VERSION`; and ``south_ice`` for the ice).
+Deterministic.
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ from eranshahr.layers.layerset import LayerSet
 from eranshahr.layers.names import ICE_FRACTION, PRECIPITATION, TEMPERATURE
 from eranshahr.mesh.assembly import lumped_mass_vector
 from eranshahr.mesh.spec import Mesh
-from eranshahr.space.sphere import lonlat_to_unit, unit_to_lonlat
+from eranshahr.space.sphere import LATITUDE_VERSION, lonlat_to_unit, unit_to_lonlat
 
 __all__ = [
     "BEYER_LAND",
@@ -249,7 +250,12 @@ def _field(
     make_projector: Callable[[GeoRaster], GridProjector],
     south_ice: bool,
 ) -> tuple[str, NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], GridProjector | None]:
-    spec: dict[str, object] = {"mesh": mesh_key, "product": product.key, "method": FIELD_METHOD}
+    spec: dict[str, object] = {
+        "mesh": mesh_key,
+        "product": product.key,
+        "method": FIELD_METHOD,
+        "latitude": LATITUDE_VERSION,
+    }
     south = None
     if name == ICE_FRACTION.name and south_ice:
         spec["south_ice"] = 1.0

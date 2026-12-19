@@ -698,3 +698,64 @@ def test_land_max_limits_the_land_on_a_line() -> None:
     assert len(drop.src) == 0
     with pytest.raises(ValueError, match="'time' mode"):
         CrossingParams(land_max_m=150e3)
+
+
+def _walk_table(coast: EraCoast) -> Any:
+    """A walk table on ``MESH``: every pair within two edges that straddles x = 52.5 km is
+    wet (gap 2 km) below 0 m, where the S0 table has one component (a strait the 60"
+    table does not see)."""
+    from eranshahr.sealevel.walk import WalkTable, hop_pairs, walk_components
+
+    n = MESH.n_nodes
+    pairs = hop_pairs(np.asarray(MESH.edges), n, 2)
+    lo = np.minimum(X[pairs[:, 0]], X[pairs[:, 1]])
+    hi = np.maximum(X[pairs[:, 0]], X[pairs[:, 1]])
+    straddle = (lo < 52_500) & (hi > 52_500)
+    e = np.sort(np.asarray(MESH.edges), axis=1)
+    is_edge = np.isin(pairs[:, 0] * n + pairs[:, 1], e[:, 0] * n + e[:, 1])
+    levels = coast.table.levels
+    gap = np.zeros((len(levels), len(pairs)), np.float32)
+    gap[levels < 0] = np.where(straddle, 2_000.0, 0.0)
+    comp = np.stack(
+        [
+            walk_components(
+                n, pairs[is_edge], gap[k, is_edge] <= 0, coast.table.land_fraction(int(lv)) > 0
+            )
+            for k, lv in enumerate(levels)
+        ]
+    )
+    return WalkTable(np.asarray(levels), pairs, is_edge, gap, comp)
+
+
+def test_walk_table_closes_the_narrow_strait_and_adds_its_arc() -> None:
+    """With a walk table, a strait narrower than the S0 grid is not walked: the walk
+    components split, no mesh arc crosses it (P7-Z2 on the walk components), and a strait
+    arc (undetermined, still water) joins the shores; without it the strait is walked."""
+    import dataclasses
+
+    old = _coast()
+    walk = _walk_table(old)
+    coast = dataclasses.replace(old, walk=walk)
+    w = int(np.flatnonzero(X < 10_000)[0])
+    e = int(np.flatnonzero(X > 90_000)[0])
+    assert old.components(-1)[w] == old.components(-1)[e]
+    assert coast.components(-1)[w] != coast.components(-1)[e]
+
+    def graph(c: EraCoast, choice: CrossingChoice | None = None) -> Any:
+        sim = Simulation(
+            _world(c, choice), [Probe()], t0=1.0, t1=2.0, seed=0,
+            initial={POPULATION: np.ones(MESH.n_nodes)},
+        ).run()  # fmt: skip
+        return sim.graph()  # level -1 (t = 1)
+
+    g_old = graph(old)
+    assert len(crossings_without_arcs(g_old, coast.components(-1))) > 0  # walked
+    g = graph(coast)
+    assert len(crossings_without_arcs(g, coast.components(-1))) == 0
+    strait = g.arcs_labelled(CROSSING_LABEL)
+    assert len(strait) > 0
+    assert np.isfinite(_cost(g, w, e))
+    # the closed variant drops the strait arcs (they are undetermined)
+    g_closed = graph(coast, CrossingChoice(undetermined="closed"))
+    assert len(g_closed.arcs_labelled(CROSSING_LABEL)) == 0
+    assert not np.isfinite(_cost(g_closed, w, e))
