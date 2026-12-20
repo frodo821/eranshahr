@@ -445,3 +445,86 @@ def test_infield_zero_fertility_follows_the_old_step() -> None:
         f_no, a_no, _ = infield_plant(*args, a_no, _stock(), ip)
         f_th, a_th, _ = infield_plant(*args, a_th, _stock(), ip, fertility=np.full(1, 0.01))
     assert f_th[0, 0] > f_no[0, 0]
+
+
+def test_burn_per_area_divides_by_the_system_land() -> None:
+    """docs/p7-theta.md: ``per_area`` stores ``θ/c`` with ``c`` the burned crops' system
+    land; in the first year the inputs are the same, so ``θ_area × c = θ``."""
+    from eranshahr.systems.cropland import InfieldParams, IntensityParams
+    from eranshahr.systems.fallow import (
+        CROPPED,
+        FALLOW,
+        FERTILITY,
+        BurnParams,
+        FallowParams,
+        RegrowthParams,
+    )
+
+    rho = RegrowthParams(rate=0.0666, dry=1.0, cold=1.0)
+    crops = [lv.name for lv in WORLD_LIVELIHOODS if lv.labour_days is not None]
+    fp = FallowParams(cropping_years=dict.fromkeys(crops, 2.0), chi=dict.fromkeys(crops, 1.79),
+                      regrowth=rho)  # fmt: skip
+    kw: dict[str, Any] = {"thresholds": {"paddy": 0.0}, "planting": "proportional",
+                          "workers": "farm", "infield": InfieldParams(), "fallow": fp}  # fmt: skip
+    out = []
+    for per_area in (False, True):
+        bp = BurnParams(conversion=1.0, burned=("roots", "milpa"), regrowth=rho, per_area=per_area)
+        ip = IntensityParams(**kw, burn=bp)
+        sim = run(years=1.0, density=50e-6, labour_shares=None,
+                  cropland=CroplandParams(intensity=ip))  # fmt: skip
+        out.append(sim)
+    th0 = np.asarray(out[0].state[FERTILITY].value)
+    th1 = np.asarray(out[1].state[FERTILITY].value)
+    sw = [crops.index("roots"), crops.index("milpa")]
+    c = (np.asarray(out[1].state[CROPPED].value) + np.asarray(out[1].state[FALLOW].value))[:, sw]
+    c = c.sum(axis=1)
+    assert np.allclose(th1 * c, np.where(c > 0, th0, 0.0), rtol=1e-12, atol=0.0)
+    assert (th1 >= th0 - 1e-15).all()
+
+
+def test_infield_diagnostics_change_nothing() -> None:
+    """docs/p7-theta.md: the edge and territory shares are diagnostics only."""
+    from eranshahr.systems.cropland import (
+        INFIELD_EDGE,
+        INFIELD_TERRITORY,
+        InfieldParams,
+        infield_plant,
+    )
+
+    ip = InfieldParams()
+    # node 0: few settlements on much land; node 1: many on little land (squeezed)
+    args = (np.array([300.0, 1e6]), np.array([1e4, 50.0]), np.ones((1, 2)), np.array([0.33]),
+            np.ones(2))  # fmt: skip
+    f0, a0, i0 = infield_plant(*args, np.array([0.5, 0.5]), _stock(), ip)
+    diag: dict[str, Any] = {}
+    f1, a1, i1 = infield_plant(*args, np.array([0.5, 0.5]), _stock(), ip, diagnostics=diag)
+    assert np.array_equal(f0, f1)
+    assert np.array_equal(a0, a1)
+    assert np.array_equal(i0, i1)
+    edge, terr = diag[INFIELD_EDGE], diag[INFIELD_TERRITORY]
+    assert ((edge > 0) & (edge <= 1)).all()
+    assert terr[0] == pytest.approx(1.0)
+    assert terr[1] < 1.0
+
+
+def test_infield_diagnostics_in_a_run() -> None:
+    from eranshahr.systems.common import FOOD
+    from eranshahr.systems.cropland import (
+        INFIELD_EDGE,
+        INFIELD_TERRITORY,
+        InfieldParams,
+        IntensityParams,
+    )
+
+    kw: dict[str, Any] = {"thresholds": {"paddy": 0.0}, "planting": "proportional",
+                          "workers": "farm", "infield": InfieldParams()}  # fmt: skip
+    plain = run(years=5.0, density=50e-6, labour_shares=None,
+                cropland=CroplandParams(intensity=IntensityParams(**kw)))  # fmt: skip
+    on = CroplandParams(intensity=IntensityParams(**kw, diagnostics=True))
+    diag = run(years=5.0, density=50e-6, labour_shares=None, cropland=on)
+    assert np.array_equal(np.asarray(plain.state[FOOD].value), np.asarray(diag.state[FOOD].value))
+    edge = np.asarray(diag.state[INFIELD_EDGE].value)
+    terr = np.asarray(diag.state[INFIELD_TERRITORY].value)
+    assert ((edge >= 0) & (edge <= 1)).all()
+    assert ((terr > 0) & (terr <= 1 + 1e-12)).all()
+    assert INFIELD_EDGE not in plain.state

@@ -43,6 +43,8 @@ from eranshahr.core.uncertain import Param
 __all__ = [
     "CROPLAND",
     "INFIELD",
+    "INFIELD_EDGE",
+    "INFIELD_TERRITORY",
     "INTENSITY",
     "CroplandParams",
     "InfieldParams",
@@ -82,6 +84,16 @@ class StockParams:
 INTENSITY: Final = "cultivation_intensity"
 """State: the cultivation intensity ``A`` per node, ``(N,)`` (:class:`IntensityParams`;
 dimensionless, how continuously the arable land is worked)."""
+
+
+INFIELD_EDGE: Final = "infield_edge"
+"""State (diagnostic, :attr:`IntensityParams.diagnostics`): the share of a settlement's
+territory inside the edge of its chosen disc, ``(N,)`` (1: the disc is the whole
+territory; 0 where no settlement farms), ``docs/p7-theta.md``."""
+INFIELD_TERRITORY: Final = "infield_territory"
+"""State (diagnostic): a settlement's territory over the walking disc ``π d_max²``,
+``(N,)`` (below 1: the node's land per settlement squeezes the territory; 1 where no
+settlement farms), ``docs/p7-theta.md``."""
 
 
 INFIELD: Final = "infield_cropland"
@@ -131,6 +143,7 @@ def infield_plant(
     dt: float = 1.0,
     width: bool = False,
     fertility: NDArray[np.float64] | None = None,
+    diagnostics: dict[str, NDArray[np.float64]] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
     ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
@@ -142,7 +155,8 @@ def infield_plant(
     ``A₀*² = k² m / J(s_e)``. ``width``: the per-crop width ``h_i`` (:func:`~eranshahr.
     systems.fallow.crop_sigma`); ``fertility`` ``θ`` ``(N,)`` (1/yr): ``A₀`` follows
     :func:`~eranshahr.systems.fallow.intensity_step` and the target is ``A₀*`` with ``θ``
-    (``None``: :func:`stock_step`, as before)."""
+    (``None``: :func:`stock_step`, as before). ``diagnostics``: a dict that receives
+    :data:`INFIELD_EDGE` and :data:`INFIELD_TERRITORY` (nothing else changes)."""
     w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
     om = np.asarray(omega_km2, dtype=np.float64)
     pot = np.asarray(potential, dtype=np.float64)
@@ -166,6 +180,9 @@ def infield_plant(
 
         return intensity_step(prev, target, eff, d_c, rev, theta, dt)
 
+    if diagnostics is not None:
+        diagnostics[INFIELD_EDGE] = np.zeros(n)
+        diagnostics[INFIELD_TERRITORY] = np.ones(n)
     if not len(act):
         target = np.zeros(n)
         a_out = step(target)
@@ -223,6 +240,9 @@ def infield_plant(
     planted[:, act] = area / om[act][None, :]
     inner = (a_loc >= infield.infield_intensity)[None, :, :]
     infield_share[act] = (share * ds[None, :, :] * inner).sum(axis=(0, 1)) * settlements / om[act]
+    if diagnostics is not None:
+        diagnostics[INFIELD_EDGE][act] = edges[best_e + 1]
+        diagnostics[INFIELD_TERRITORY][act] = territory / (np.pi * infield.territory_km**2)
     return planted, a_out, infield_share
 
 
@@ -274,6 +294,9 @@ class IntensityParams:
     width: bool = False
     """``h_i = |1 - g_i|`` (``docs/p7-notation.md``): crop ``i`` covers its share at
     ``σ((A - g_i)/h_i)`` (a step at ``g_i = 1``); ``False``: ``σ(A - g_i)``."""
+    diagnostics: bool = False
+    """Store :data:`INFIELD_EDGE` and :data:`INFIELD_TERRITORY` (with ``infield``; a
+    diagnostic only, ``docs/p7-theta.md``). Off by default."""
 
     def __post_init__(self) -> None:
         if self.workers not in ("crops", "farm"):

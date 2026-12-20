@@ -1446,6 +1446,10 @@ class ProductionSystem(System):
                 self.outputs = (*self.outputs, INTENSITY)
                 if self.params.cropland.intensity.infield is not None:  # §2n
                     self.outputs = (*self.outputs, INFIELD)
+                    if getattr(self.params.cropland.intensity, "diagnostics", False):
+                        from eranshahr.systems.cropland import INFIELD_EDGE, INFIELD_TERRITORY
+
+                        self.outputs = (*self.outputs, INFIELD_EDGE, INFIELD_TERRITORY)
                 ip = self.params.cropland.intensity
                 if getattr(ip, "fallow", None) is not None or getattr(ip, "burn", None) is not None:
                     from eranshahr.systems.fallow import (
@@ -1466,6 +1470,7 @@ class ProductionSystem(System):
         self._full_memo: _LandMemo | None = None  # the intensity's land on all arable
         self._gentle: NDArray[np.float64] = np.ones(0)  # the intensity over the land
         self._fallow_out: dict[str, NDArray[np.float64]] | None = None  # docs/p7-burn.md
+        self._infield_diag: dict[str, NDArray[np.float64]] | None = None  # docs/p7-theta.md
         self._omega: NDArray[np.float64] = np.ones(0)
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
@@ -2356,10 +2361,14 @@ class ProductionSystem(System):
         steep = np.broadcast_to(np.asarray(upkeep, dtype=np.float64) / d_c, (n,))
         big_l, big_r = lam[crops], ref[crops]
         pot = np.where((big_l > 0) & (big_r > 0), big_l, 0.0)
+        diag: dict[str, NDArray[np.float64]] | None = (
+            {} if getattr(ip, "diagnostics", False) else None
+        )
         f, a_now, inner = infield_plant(
             workers, arable_km2, pot, g, steep, prev, stock, ip.infield, ctx.dt,
-            width=ip.width, fertility=self._fertility(ctx, n),
+            width=ip.width, fertility=self._fertility(ctx, n), diagnostics=diag,
         )  # fmt: skip
+        self._infield_diag = diag  # docs/p7-theta.md
         known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
         seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
         seed = np.where(
@@ -2458,7 +2467,11 @@ class ProductionSystem(System):
                     x0 = xs
             x_cap = np.minimum(np.clip(x0, 0.0, None), unused)
             out[VEGETATION] = vegetation_step(x_cap, unused, rho_b, lam, dt)
-            out[FERTILITY] = float(bp.conversion) * lam * x_cap  # θ = ε Γ, Γ = λ V
+            theta = float(bp.conversion) * lam * x_cap  # θ = ε Γ, Γ = λ V
+            if getattr(bp, "per_area", False):  # docs/p7-theta.md: θ/c per system land
+                c_b = (system * burned[:, None]).sum(axis=0)
+                theta = np.where(c_b > 0, theta / np.where(c_b > 0, c_b, 1.0), 0.0)
+            out[FERTILITY] = theta
         else:
             out[VEGETATION] = np.zeros(n)
             out[FERTILITY] = np.zeros(n)
@@ -2897,6 +2910,10 @@ class ProductionSystem(System):
                 from eranshahr.systems.cropland import INFIELD
 
                 out[INFIELD] = Update(self._infield, land_prov)
+                diag = getattr(self, "_infield_diag", None)
+                if diag is not None:  # docs/p7-theta.md
+                    for key, val in diag.items():
+                        out[key] = Update(val, land_prov)
             fb = getattr(self, "_fallow_out", None)
             if fb is not None:  # docs/p7-burn.md
                 for key, val in fb.items():

@@ -154,6 +154,10 @@ class BurnParams:
     """The crop livelihoods whose new land and returning fallow are burned."""
     regrowth: RegrowthParams = field(default_factory=RegrowthParams)
     """``ρ`` of the vegetation (the same as the fallow's when both are on)."""
+    per_area: bool = False
+    """``Ȧ`` takes ``θ/c`` with ``c`` the burned crops' system land (``Σ P + F``, share of
+    ``Ω``): the fertility per hectare of the system instead of per hectare of the node
+    (``docs/p7-theta.md``). ``False``: ``θ`` as in ``docs/p7-burn.md``."""
 
     def __post_init__(self) -> None:
         if self.conversion < 0:
