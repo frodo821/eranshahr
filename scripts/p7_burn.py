@@ -68,9 +68,17 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "both-e01": {"fallow": True, "burn": EPSILON * 0.1},
     "both-e10": {"fallow": True, "burn": EPSILON * 10.0},
     "both-h": {"fallow": True, "burn": EPSILON, "width": True},
+    # docs/p7-theta.md: θ/c in Ȧ (per_area), with the infield diagnostics for the land limit
+    "base-diag": {"diagnostics": True},
+    "fallow-diag": {"fallow": True, "diagnostics": True},
+    "theta": {"fallow": True, "burn": EPSILON, "per_area": True, "diagnostics": True},
+    "theta-e01": {"fallow": True, "burn": EPSILON * 0.1, "per_area": True, "diagnostics": True},
+    "theta-e10": {"fallow": True, "burn": EPSILON * 10.0, "per_area": True, "diagnostics": True},
 }
-"""docs/p7-burn.md §2."""
+"""docs/p7-burn.md §2 and docs/p7-theta.md §2."""
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
+DIAG = ("infield_edge", "infield_territory")
+"""docs/p7-theta.md: the infield diagnostics (the variants with ``diagnostics``)."""
 
 
 def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
@@ -87,9 +95,12 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
             regrowth=rho,
         )
     if spec.get("burn") is not None:
-        out["burn"] = BurnParams(conversion=float(spec["burn"]), burned=BURNED, regrowth=rho)
+        kw = {"per_area": True} if spec.get("per_area") else {}
+        out["burn"] = BurnParams(conversion=float(spec["burn"]), burned=BURNED, regrowth=rho, **kw)
     if spec.get("width"):
         out["width"] = True
+    if spec.get("diagnostics"):
+        out["diagnostics"] = True
     return out
 
 
@@ -110,7 +121,9 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
     opts = intensity_options(spec)
     if not opts:
         return base, changes
-    changes = {**changes, "burn_variant": variant, "extra_snapshots": EXTRA}
+    extra = EXTRA if ("fallow" in opts or "burn" in opts) else ()
+    extra = (*extra, *(DIAG if spec.get("diagnostics") else ()))
+    changes = {**changes, "burn_variant": variant, "extra_snapshots": extra}
     o = base.options
     ip = dataclasses.replace(o.cropland.intensity, **opts)
     new_opts = dataclasses.replace(o, cropland=dataclasses.replace(o.cropland, intensity=ip))
