@@ -151,6 +151,38 @@ def test_window_flow_equals_the_whole_grid_flow(corrected: bool) -> None:
         )  # fmt: skip
 
 
+def test_window_flow_area_tolerance() -> None:
+    """Bit-equal areas by default; ``area_rtol`` accepts last-bit differences only
+    (``docs/p7-seafaring.md`` §18.2)."""
+    import dataclasses
+
+    c = _whole_and_tiled(120e3)
+    geo, shape, ref, tr, system = c["geo"], c["shape"], c["ref"], c["tr"], c["system"]
+    us, vs = ref.u[ref.index(8)].ravel(), ref.v[ref.index(8)].ravel()
+    cval = tr.fill(us, vs)
+
+    def run(sys: Any, rtol: float | None) -> Any:
+        return window_flow(
+            lambda r0, r1, c0, c1: c["era"][r0:r1, c0:c1],
+            lambda r0, r1, c0, c1: c["modern"][r0:r1, c0:c1],
+            shape, geo, 4, (2, 9, 1, 7), sys, tr.resolved, cval,
+            ReferenceSampler.of(ref, 1), us, vs, area_rtol=rtol,
+        )  # fmt: skip
+
+    base = run(system, None)
+    for shift, ok in ((1e-14, True), (1e-9, False)):
+        moved = dataclasses.replace(system, area=system.area * (1 + shift))
+        with pytest.raises(ValueError, match="areas differ"):
+            run(moved, None)
+        if ok:
+            got = run(moved, 1e-12)
+            np.testing.assert_array_equal(got.flow.ux, base.flow.ux)
+            np.testing.assert_array_equal(got.flow.vy, base.flow.vy)
+        else:
+            with pytest.raises(ValueError, match="areas differ"):
+                run(moved, 1e-12)
+
+
 def _runner(tmp: Path, case: dict[str, Any]) -> FieldRunner:
     from eranshahr.data.sources.glorys import GLORYS_LICENCE
 
