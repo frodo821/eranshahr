@@ -505,8 +505,9 @@ STAGE2_LEVELS = (0, -50, -100, -120)
 STAGE2_REPORTS = "runs/p7-drift-stage2"
 STAGE2_RAMP_TILES = 100
 """Coast-ramp tiles held at once (implementation setting, §18.3: memory)."""
-STAGE2_AREA_RTOL = 1e-12
-"""The windows' area check (§18.2): systems cached on arm64 read on x86_64."""
+STAGE2_AREA_RTOL = 1e-9
+"""The windows' area check (§18.2, §18.8): systems cached on arm64 read on x86_64 (the
+largest difference measured on Modal at 0 m: 9.2e-12, from the sin of the 15" rows)."""
 
 
 def stage2_settings() -> list[tuple[Any, tuple[str, ...]]]:
