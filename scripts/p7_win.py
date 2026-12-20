@@ -296,7 +296,7 @@ def run_metrics(run: Path) -> dict[str, Any]:
     by_crop = {k: v.get("by_crop_persons", {}) for k, v in series.items()}
     seasonal = {k: v.get("seasonal_nodes") for k, v in series.items()}
     first_seasonal = next((float(k) for k, v in seasonal.items() if v), None)
-    surv = window_metrics(run.name)
+    surv = window_metrics(str(run.resolve()))  # a full path also works (Modal out/runs/<name>)
     return {"run": run.name, "variant": meta["variant"], "seed": meta["seed"],
             "vital": meta["vital"], "w1": w1, "w9": w9, "w2": w2, "w3": w3, "longrun": longrun,
             "by_crop_persons": {k: by_crop[k] for k in by_crop if float(k) % 500 == 0},

@@ -1164,6 +1164,30 @@ Lee & Anderson 2002 の本文で読んだ。Wrigley & Schofield 1981 は本を�
   Juo & Manu 1996（10.1016/0167-8809(95)00656-7）、Kleinman et al. 1995（10.1016/0167-8809(94)00531-i）、Read & Lawrence 2003
   （10.1890/1051-0761(2003)013[0085:ROBFSC]2.0.CO;2）、Lawrence 2005（10.1890/03-0564）、Bray 1984（DOI なし）。
 
+### P7 の次の段の文献の一覧（`docs/p7-burn.md` §9.5、2026-12-20 に Crossref で照合して足したもの）
+
+一覧だけ。値はまだ取っていない（読む所は次の段で確かめる）。Araus 2014・Preece 2017・Styring 2017・Turchin 2021 は p7-win の節、
+Roder et al. 1995 *Agrofor. Syst.*・1997 *Weed Res.* は p7-cap の節にある。
+
+- 収量の時の傾き `y_i(t)`（p7-yield）：
+  - Fuller, D. Q. (2020). Transitions in productivity: rice intensification from domestication to urbanisation. *Archaeology
+    International*, 23. https://doi.org/10.14324/111.444.ai.2020.08
+  - Fuller, D. Q., & Qin, L. (2010). Declining oaks, increasing artistry, and cultivating rice: the environmental and social
+    context of the emergence of farming in the Lower Yangtze Region. *Environmental Archaeology*, 15, 139–159.
+    https://doi.org/10.1179/146141010x12640787648531
+  - Fuller, D. Q., Harvey, E., & Qin, L. (2007). Presumed domestication? Evidence for wild rice cultivation and domestication in
+    the fifth millennium BC of the Lower Yangtze region. *Antiquity*, 81, 316–331. https://doi.org/10.1017/s0003598x0009520x
+  - Stevens, C. J., & Fuller, D. Q. (2018). Sorghum and pearl millet. In *The Encyclopedia of Archaeological Sciences*, 1–4.
+    Wiley. https://doi.org/10.1002/9781119188230.saseas0542
+- 環境に依る `δ`（雑草の圧）：
+  - de Rouw, A. (1995). The fallow period as a weed-break in shifting cultivation (tropical wet forests). *Agriculture,
+    Ecosystems & Environment*, 54, 31–43. https://doi.org/10.1016/0167-8809(95)00590-o
+  - Roder, W., Phengchanh, S., & Keoboulapha, B. (1995). Relationships between soil, fallow period, weeds and rice yield in
+    slash-and-burn systems of Laos. *Plant and Soil*, 176, 27–36. https://doi.org/10.1007/bf00017672
+  - Lawrence, D., D'Odorico, P., Diekmann, L., DeLonge, M., et al. (2007). Ecological feedbacks following deforestation create the
+    potential for a catastrophic ecosystem shift in tropical dry forest. *PNAS*, 104, 20696–20701.
+    https://doi.org/10.1073/pnas.0705005104
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
