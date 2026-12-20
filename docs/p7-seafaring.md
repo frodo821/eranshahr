@@ -1901,3 +1901,13 @@ C は A の近似で、得が無い。D は通った模型を替えるので勧�
   理由は調べていない）、費用の下限 1 本 $0.04。
 - これで 18.7 の 1 が通った（18.2 の 1–3：§18.9・同一性、4：ここ。18.8 の probe：§18.11）。48 仕事を commit 02dd294 で出す
   （コードは 18.4 の事前登録と同じ。違いは 18.8 の許容の定数だけ）。見積もり：1 本約 2.3 時間、合計約 $13。
+
+### 18.13 段階 2 の投入（2026-12-20 18:36–19:22 JST）
+
+- 48 仕事を Modal（環境 `staging`、commit 02dd294、1 物理コア、8,192 MiB）に出した：`data/cache/runs/p7drift-s2-L<L>-m<MM>/`
+  （L ∈ {0, −50, −100, −120}、MM 01–12。`pending.json` に call の ID）。出した記録は `data/cache/runs/p7drift-s2-collector/spawn-log.txt`。
+- 自分で終わる集め手（`scripts/p7_stage2_collect.py`、`nohup` で切り離し）：10 分ごとに集め、48 が全て返り値 0 なら
+  `stage2-merge --reports runs/p7-drift-stage2-merged` を 1 回回して終わる。失敗が一つでもあれば合わせずに終わる。36 時間で終わる。
+  状態は `p7drift-s2-collector/status.json`、ログは `log.txt`・`merge-log.txt`・`nohup2.txt`（最初の起動は引数の渡し方の誤りで
+  すぐ落ちた：`nohup.txt`）。
+- 見積もり：1 仕事約 2.3 時間（全てが同時に走れば数時間で終わる）、合計約 $13。
