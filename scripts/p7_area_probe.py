@@ -28,9 +28,8 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--every", type=int, default=1, help="every n-th water tile")
     args = ap.parse_args()
-    from eranshahr.ocean.globalfield import _sub_geometry
     from eranshahr.ocean.tiles import read_window
-    from eranshahr.ocean.watergrid import Boundary, build_water_grid
+    from eranshahr.ocean.watergrid import Boundary, SphericalGeometry, build_water_grid
 
     paths = DataPaths.default()
     t0 = time.perf_counter()
@@ -54,7 +53,11 @@ def main() -> None:
             hc0, hc1 = max(c0 - 1, 0), min(c1 + 1, nxc)
             win = (hr0 * factor, hr1 * factor, hc0 * factor, hc1 * factor)
             sea = np.asarray(read_window(st["sea_m"], *win, nx), dtype=bool)
-            sub = _sub_geometry(geometry, win[0], win[2])
+            # the window's geometry as window_flow builds it
+            sub = SphericalGeometry(
+                geometry.west + win[2] * geometry.dlon, geometry.south, geometry.dlon,
+                geometry.dlat, geometry.radius, row0=geometry.row0 + win[0],
+            )  # fmt: skip
             g = build_water_grid(sea, sub, factor=factor, boundary=Boundary())
             lnxc = hc1 - hc0
             lr, lc = np.divmod(g.comp_cell, lnxc)
