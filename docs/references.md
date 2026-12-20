@@ -849,6 +849,345 @@ Gilpin 1981、Alesina & Spolaore 1997、Quinlivan 1995 は上の項。頁は特�
   https://doi.org/10.1525/9780520914933 ；Boserup, E. (2014 再刊). *The Conditions of Agricultural Growth*. Routledge.
   https://doi.org/10.4324/9781315070360 （休閑の段 pp. 15–16 は Kumar 1973 の引用で読んだ）。
 
+### P7 の環境収容力（2026-12-19 に Crossref で照合して足したもの）
+
+値と読んだ所は `docs/p7-cap.md` §4・§5。「二次」は引いた文献を名指しで読んだもの。既存の項目（Boserup 1965、Halstead 2014、
+Bogaard 2004、Clark & Haswell 1970、Ruthenberg 1980、FAO SB24、Kennett・Piperno など）は上の節のまま。
+
+- Piperno, D. R., & Flannery, K. V. (2001). The earliest archaeological maize (*Zea mays* L.) from highland Mexico. *PNAS*, 98,
+  2101–2103. https://doi.org/10.1073/pnas.98.4.2101 — Fig. 2 の説明・本文。
+- Benz, B. F. (2001). Archaeological evidence of teosinte domestication from Guilá Naquitz, Oaxaca. *PNAS*, 98, 2104–2106.
+  https://doi.org/10.1073/pnas.98.4.2104 — Fig. 2・Discussion。
+- Kennett, D. J., et al. (2017). High-precision chronology for Central American maize diversification from El Gigante rockshelter,
+  Honduras. *PNAS*, 114, 9026–9031. https://doi.org/10.1073/pnas.1705052114 — 本文。
+- Kennett, D. J., et al. (2020). Early isotopic evidence for maize as a staple grain in the Americas. *Science Advances*, 6,
+  eaba3245. https://doi.org/10.1126/sciadv.aba3245 — 要旨・Results。
+- Turchin, P., et al. (2021). An integrative approach to estimating productivity in past societies using Seshat: Global History
+  Databank. *The Holocene*, 31, 1055–1065. https://doi.org/10.1177/0959683621994644 — OSF の前刷の Fig. 1・2 と本文（Kirkby 1973
+  の穂軸長と収量のフィット）。Kirkby, A. V. T. (1973). *The Use of Land and Water Resources in the Past and Present Valley of
+  Oaxaca*. https://doi.org/10.3998/mpub.11396189 （DOI だけ、本文は読めず：Turchin の二次）
+- Araus, J. L., et al. (2014). Agronomic conditions and crop evolution in ancient Near East agriculture. *Nature Communications*,
+  5, 3953. https://doi.org/10.1038/ncomms4953 — Results・Discussion。
+- Preece, C., et al. (2017). How did the domestication of Fertile Crescent grain crops increase their yields? *Functional
+  Ecology*, 31, 387–397. https://doi.org/10.1111/1365-2435.12760 — 本文（PMC）。
+- Styring, A. K., et al. (2017). Isotope evidence for agricultural extensification reveals how the world's first cities were fed.
+  *Nature Plants*, 3, 17076. https://doi.org/10.1038/nplants.2017.76 — 本文。
+- Zheng, Y., et al. (2009). Events of reclaiming marshes for rice fields between 7000BP and 4500BP. *Nature Precedings*.
+  https://doi.org/10.1038/npre.2009.2853.1 — 本文（単位は要確認）。Qin, L., & Fuller, D. Q. (2019). Why rice farmers don't sail.
+  In *Prehistoric Maritime Cultures and Seafaring in East Asia*. Springer. https://doi.org/10.1007/978-981-32-9256-7_9 —
+  pp. 173–177、Table 9.2。
+- Halstead, P. (2018). Forage and fodder, cattle and draught… *Quaternary International*, 496, 42–50（題は要確認）.
+  https://doi.org/10.1016/j.quaint.2017.04.010 — §2・§3・§5（受理稿）。
+- Shukurov, A., et al. (2015). A physical model of the Neolithic spread… *Human Biology*, 87, 235（題は要確認）.
+  https://doi.org/10.13110/humanbiology.87.3.0235 — arXiv 1505.05121 の §8.1（労働の値は二次）。
+- Bogaard, A. (2004b). The nature of early farming in Central and South-east Europe. *Documenta Praehistorica*, 31, 49–58.
+  https://doi.org/10.4312/dp.31.4 — p. 50。Bogaard 2002 学位論文（Sheffield、DOI 無し）pp. 25–26・Table 1.3。
+- Pingali, P., Bigot, Y., & Binswanger, H. P. (1987). *Agricultural Mechanization and the Evolution of Farming Systems in
+  Sub-Saharan Africa*. Johns Hopkins / World Bank（DOI 無し）— Table 2-1 p. 27、Table 2-2 p. 30、Table 7-4 p. 107。
+- Hoki, M. (1977). 東南アジア研究 15, 457–471. https://doi.org/10.20495/tak.15.3_457 — Table 2・3。
+- Fonteyne, S., et al. (2023). *Frontiers in Agronomy*, 5, 1115490. https://doi.org/10.3389/fagro.2023.1115490 — Table 1（表の
+  出典は二次）。Nakano, K. (2012). *South Pacific Studies*, 32(2), 71–103（DOI 無し）— Table 2 p. 94。Powell 1986・Phillip &
+  Ogunbile 1993（ILCA の論集、DOI 無し）。
+- Fischer, G., van Velthuizen, H., Shah, M., & Nachtergaele, F. (2002). *Global Agro-ecological Assessment for Agriculture in the
+  21st Century*. IIASA RR-02-02（DOI 無し）— Table 5.1 p. 66、5.2、5.13、5.15、Summary p. 108。
+- Zabel, F., Putzenlechner, B., & Mauser, W. (2014). Global agricultural land resources… *PLoS ONE*, 9, e107522.
+  https://doi.org/10.1371/journal.pone.0107522 — Results・Table 3–6。
+- Ramankutty, N., Foley, J. A., Norman, J., & McSweeney, K. (2002). The global distribution of cultivable lands. *Global Ecology
+  and Biogeography*, 11, 377–392. https://doi.org/10.1046/j.1466-822x.2002.00294.x — 要旨。Galor, O., & Özak, Ö. (2015). SSRN.
+  https://doi.org/10.2139/ssrn.2625180 — §4.2（二次）。Eitelberg, D. A., et al. (2015). *Global Change Biology*, 21, 1236.
+  https://doi.org/10.1111/gcb.12733 — 要旨。
+- Rappaport, R. A. (1968/1984). *Pigs for the Ancestors*. Yale UP（DOI 無し）— p. 33、Table 10、付録 10。Sahlins, M. (1972).
+  *Stone Age Economics*, ch. 2. https://doi.org/10.4324/9781003058762-2 — 表 2.1・2.2（Carneiro、Conklin、Allan、Freeman、
+  Brookfield & Brown の二次）。Geertz, C. (1963). *Agricultural Involution*. https://doi.org/10.1525/9780520341821 — pp. 12–13、
+  26、33。
+- Zimmermann, A., Wendt, K. P., Frank, T., & Hilpert, J. (2009). Landscape archaeology in Central Europe. *Proceedings of the
+  Prehistoric Society*, 75, 1–53. https://doi.org/10.1017/S0079497X00000281 — p. 13、p. 42 注 4。Zimmermann, Hilpert & Wendt
+  (2009). *Human Biology*, 81, 357. https://doi.org/10.3378/027.081.0313 — 要旨。
+
+#### 維持・放棄・遷移と飢饉の頻度（p7-cap §4.6・§5、2026-12-19 に Crossref で照合）
+
+- Roder, W., Phengchanh, S., Keoboualapha, B., & Maniphone, S. (1995). Chromolaena odorata in slash-and-burn rice systems of
+  Northern Laos. *Agroforestry Systems*, 31, 79–92. https://doi.org/10.1007/bf00712056 — 序論・Table 2（本文）。
+- Roder, W., Phengchanh, S., & Keobulapha, B. (1997). Weeds in slash-and-burn rice fields in northern Laos. *Weed Research*, 37,
+  111–119. https://doi.org/10.1046/j.1365-3180.1996.d01-6.x — 要旨（除草 140–190 人日/ha）。
+- Roder, W. (1997). Slash-and-burn rice systems in transition: challenges for agricultural
+  development in the hills of northern Laos. *Mountain Research and Development*, 17(1). https://doi.org/10.2307/3673908 — 要旨。
+- Seidenberg, C., Mertz, O., & Kias, M. B. (2003). Fallow, labour and livelihood in shifting cultivation: implications for
+  deforestation in northern Lao PDR. *Geografisk Tidsskrift*, 103, 71–80. https://doi.org/10.1080/00167223.2003.10649493 — 要旨（食い違い）。
+- Saito, K., Linquist, B., Johnson, D. E., et al. (2008). Planted legume fallows reduce weeds and increase soil N and P
+  contents but not upland rice yields. *Agroforestry Systems*, 74, 63–72. https://doi.org/10.1007/s10457-008-9149-y — Table 3・4（本文）。
+- Rozendaal, D. M. A., et al. (2019). Biodiversity recovery of Neotropical secondary forests. *Science Advances*, 5, eaau3114.
+  https://doi.org/10.1126/sciadv.aau3114 — 要旨。
+- Fridley, J. D., & Wright, J. P. (2018). Temperature accelerates the rate fields become forests. *PNAS*, 115, 4702–4706.
+  https://doi.org/10.1073/pnas.1716665115 — 本文（序論は二次）。
+- Debussche, M., Lepart, J., & Dervieux, A. (1999). Mediterranean landscape changes: evidence from old postcards. *Global Ecology and
+  Biogeography*, 8, 3–15.
+  https://doi.org/10.1046/j.1365-2699.1999.00316.x — 要旨。
+- Bonet, A., & Pausas, J. G. (2004). Species richness and cover along a 60-year chronosequence in old-fields of southeastern
+  Spain. *Plant Ecology*, 174, 257–270. https://doi.org/10.1023/b:vege.0000049106.96330.9c — 本文。
+- Donfack, P., Floret, C., & Pontanier, R. (1995). Secondary succession in abandoned fields of dry tropical northern Cameroon.
+  *Journal of Vegetation Science*, 6, 499–508. https://doi.org/10.2307/3236348 — 要旨。
+- Cramer, V. A., Hobbs, R. J., & Standish, R. J. (2008). What's new about old fields? Land abandonment and ecosystem
+  assembly. *Trends in Ecology & Evolution*, 23, 104–112.
+  https://doi.org/10.1016/j.tree.2007.10.005 — 要旨。
+- Puleston, C. O., & Tuljapurkar, S. (2008). Population and prehistory II: Space-limited human populations in constant
+  environments. *Theoretical Population Biology*, 74, 147–160. https://doi.org/10.1016/j.tpb.2008.05.007 — 本文。Lemmen, C., Gronenborn, D., & Wirtz, K. W. (2011). A simulation of the Neolithic
+  transition in Western Eurasia. *Journal of Archaeological Science*, 38, 3459–3470. https://doi.org/10.1016/j.jas.2011.08.008 — §2.1–2.2。Dvořák, K. A. (1992). Resource management
+  by West African farmers and the economics of shifting cultivation. *American Journal of Agricultural Economics*, 74, 809–815.
+  https://doi.org/10.2307/1242600 — 冒頭だけ。
+- WOCAT 1411（シリアの石積みの段々畑、DOI 無し）— 本文、1 例。Conklin, H. C. (1957). Shifting cultivation. *Unasylva*, 11(4)
+  （DOI 無し）— 本文。
+- Sacks, W. J., Deryng, D., Foley, J. A., & Ramankutty, N. (2010). Crop planting dates: an analysis of global patterns.
+  *Global Ecology and Biogeography*, 19, 607–620. https://doi.org/10.1111/j.1466-8238.2010.00551.x — 要旨（作物暦、季節の労働）。
+- Portmann, F. T., Siebert, S., & Döll, P. (2010). MIRCA2000—Global monthly irrigated and rainfed crop areas around the year 2000.
+  *Global Biogeochemical Cycles*, 24. https://doi.org/10.1029/2008GB003435 — 要旨。
+- FAO (2019). *Soil erosion: the greatest challenge for sustainable soil management* (D. Pennock). FAO, Rome. ISBN
+  978-92-5-131426-5（DOI 無し）— 本文 p. 11 §1.4.1、p. 16 Table 4（Stocking 2003 の二次）、p. 65 §6.4。Stocking, M. A. (2003).
+  Tropical soils and food security: the next 50 years. *Science*, 302, 1356–1359. https://doi.org/10.1126/science.1088579 — DOI だけ。
+- Montgomery, D. R. (2007). Soil erosion and agricultural sustainability. *PNAS*, 104, 13268–13272.
+  https://doi.org/10.1073/pnas.0611508104 — 本文 Table 1、Fig. 3。
+- Wischmeier, W. H., & Smith, D. D. (1978). *Predicting Rainfall Erosion Losses*. USDA Agriculture Handbook 537（DOI 無し）— 本文
+  pp. 12–14、式 5。
+- FAO & IIASA (2012). *GAEZ v3.0 Model Documentation*（DOI 無し）— 本文 §6.5、Table 6-11 p. 79。
+- Pimentel, D., et al. (1995). *Science*, 267, 1117–1123. https://doi.org/10.1126/science.267.5201.1117 — 要旨。Pimentel, D., &
+  Burgess, M. (2013). Soil erosion threatens food production. *Agriculture*, 3, 443–463. https://doi.org/10.3390/agriculture3030443 —
+  本文 pp. 446、448（食い違い）。
+- den Biggelaar, C., Lal, R., Wiebe, K., & Breneman, V. (2003). *Advances in Agronomy*, 81, 1–48.
+  https://doi.org/10.1016/S0065-2113(03)81001-5 ；同 Part II https://doi.org/10.1016/S0065-2113(03)81002-7 — 要旨。
+- Bakker, M. M., Govers, G., Kosmas, C., et al. (2005). Soil erosion as a driver of land-use change. *Agriculture, Ecosystems &
+  Environment*, 105, 467–481. https://doi.org/10.1016/j.agee.2004.07.009 — 要旨。
+- Valentin, C., et al. (2008). Runoff and sediment losses from 27 upland catchments in Southeast Asia. *Agriculture, Ecosystems &
+  Environment*, 128, 225–238. https://doi.org/10.1016/j.agee.2008.06.004 — 要旨。Ribolzi, O., et al. (2017). *Scientific Reports*, 7,
+  3987. https://doi.org/10.1038/s41598-017-04385-2 — 本文 Results・Fig. 2e。
+- Hudson, N. W. (1987). *Soil and Water Conservation in Semi-arid Areas*. FAO Soils Bulletin 64（DOI 無し）— 本文 §4.3.2、§4.3.4。
+- Mallory, W. H. (1926). *China: Land of Famine*. American Geographical Society（DOI 無し）— p. 1。
+- Alfani, G., & Ó Gráda, C. (Eds.) (2017). *Famine in European History*. Cambridge UP. https://doi.org/10.1017/9781316841235 —
+  第 1 章・Table 1.1、p. 8。
+- Ó Gráda, C. (2007). Making famine history. *Journal of Economic Literature*, 45, 5–38. https://doi.org/10.1257/jel.45.1.5 —
+  Table 1（本文）。Campbell, B. M. S., & Ó Gráda, C. (2011). Harvest shortfalls, grain prices, and famines in preindustrial England.
+  *Journal of Economic History*, 71, 859–886.
+  https://doi.org/10.1017/S0022050711002178 — 要旨。
+- Chen, Su, Chen, Yang, et al. (2024). The spatio-temporal evolution of the Chongzhen drought (1627–1644) in China…
+  *Climate of the Past*, 20, 2287–2307. https://doi.org/10.5194/cp-20-2287-2024 — §2.3、要旨。Yan, Tian, Wan, He, et al. (2021).
+  Climate change affected the spatio-temporal occurrence of disasters in China… *Royal Society Open Science*, 8.
+  https://doi.org/10.1098/rsos.200731 — 本文（明代より前のデータの少なさ）。
+- Berbesque, J. C., Marlowe, F. W., Shaw, P., & Thompson, P. (2014). Hunter–gatherers have less famine than agriculturalists.
+  *Biology Letters*, 10, 20130853. https://doi.org/10.1098/rsbl.2013.0853 — 本文。Benyshek, D. C., & Watson, J. T. (2006).
+  Exploring the thrifty genotype's food-shortage assumptions. *American Journal of Physical
+  Anthropology*, 131, 120–126. https://doi.org/10.1002/ajpa.20334 — 要旨。Ember, C. R., & Ember, M. (1992)
+  の SCCS の変数（D-PLACE で数えた、二次）。Slicher van Bath（1977、Alfani & Ó Gráda の引用、二次）。
+- Shennan, S., et al. (2013). Regional population collapse followed initial agriculture booms in mid-Holocene Europe. *Nature
+  Communications*, 4, 2486. https://doi.org/10.1038/ncomms3486 — Table 1。Downey, S. S., Haas, W. R., & Shennan, S. J. (2016).
+  European Neolithic societies showed early warning signals of population collapse. *PNAS*, 113, 9751–9756.
+  https://doi.org/10.1073/pnas.1602504113 — 本文・Table S2。
+
+### P7 の環境収容力：集落からの距離と維持の費用（`docs/p7-cap.md` §2n・§5.6、2026-12-19 に Crossref で照合して足したもの）
+
+読み方は §2n.1 の表（本文・要旨・二次・読めず）。
+
+- Zimmermann, A., Wendt, K. P., Frank, T., & Hilpert, J. (2009). Landscape archaeology in Central Europe. *Proceedings of the
+  Prehistoric Society*, 75, 1–53. https://doi.org/10.1017/S0079497X00000281 — 本文 p. 4（Vita-Finzi & Higgs の農 5 km・1 時間、
+  狩猟採集 10 km・2 時間の二次、中欧の 750 m）、p. 7・13（LBK の集落群に 7.25 世帯、1 家 8.5 人）。
+- Vita-Finzi, C., & Higgs, E. S. (1970). Prehistoric economy in the Mount Carmel area of Palestine: site catchment analysis.
+  *Proceedings of the Prehistoric Society*, 36, 1–37. https://doi.org/10.1017/S0079497X00013074 — 要旨だけ（数は Zimmermann et al.
+  2009 の二次）。
+- Shukurov, A., et al. (2015). Productivity of premodern agriculture in the Cucuteni–Trypillia area. *Human Biology*, 87(3),
+  235–282. https://doi.org/10.13110/humanbiology.87.3.0235 — arXiv:1505.05121 の版の p. 20（Chisholm 1979 p. 72 と Jarman et al.
+  1982 p. 30 の二次：畑は 5 km 以内、多くは 1–2 km）、p. 30。
+- Bogaard, A. (2004). The nature of early farming in Central and South-east Europe. *Documenta Praehistorica*, 31, 49–58.
+  https://doi.org/10.4312/dp.31.4 — 本文 p. 50–54（世帯あたり 1–2 ha の小さな集約の畑、肥料 30–100 t/ha、強度は家から離れると
+  落ちる：数なし）。Bogaard, A. (2002). 博士論文（Sheffield）p. 39–40・198（Assiros で厩肥を運ぶのは村から約 500 m、Halstead の
+  野外の記録の二次）。
+- Pingali, P. L., & Binswanger, H. P. (1983). *Population density, farming intensity, patterns of labor use and mechanization.*
+  World Bank Discussion Paper ARU 1（DOI なし）— 本文 Table II p. 5（鍬の農の労働：森の休閑 770 時間/ha → 毎年の耕作 3,300 時間/ha、
+  距離の関数ではない）。
+- Stone, G. D. (1991). Settlement ethnoarchaeology: changing patterns among the Kofyar of Nigeria. *Expedition*, 33(1)（DOI なし）
+  — 本文（共同の労働の多くは歩いて 15 分以内）。
+- Birch-Chapman, S., Jenkins, E., Coward, F., & Maltby, M. (2017). Estimating population size, density and dynamics of
+  Pre-Pottery Neolithic villages in the central and southern Levant: an analysis of Beidha, southern Jordan. *Levant*, 49, 1–23.
+  https://doi.org/10.1080/00758914.2017.1287813 — 本文 p. 1（PPN の村 500〜4,000 人、信頼できないとされる）、p. 19（Beidha 約 50–235 人）。
+- 読めなかったもの（値に使わない）：Chisholm (1962/1968) *Rural Settlement and Land Use*（Routledge 2017 版
+  https://doi.org/10.4324/9781315128832）、Stone (1996) *Settlement Ecology*、Stone (1991) *Current Anthropology*
+  https://doi.org/10.1086/203967、Netting (1993) *Smallholders, Householders* https://doi.org/10.1515/9781503622067、Bogaard
+  (2005) *World Archaeology* https://doi.org/10.1080/00438240500094572、Kuijt (2000) https://doi.org/10.1006/jaar.1999.0352。
+
+### P7 の生存曲線（2026-12-19 に Crossref で照合して足したもの）
+
+値をどこで読んだか（本文・要旨・二次）は `docs/p7-surv.md` §3。DOI の無いものはそう書く。既存の項目の Lee 1987（上の節で
+**要確認**）は同定が正しい（Crossref で題・巻・頁が一致）が、本文は読めず（要旨だけ）、前近代イングランドの弾力性の数は
+Lee & Anderson 2002 の本文で読んだ。Wrigley & Schofield 1981 は本を読めず、Wrigley 1985 の要約で読んだ。
+
+- Gurven, M., & Kaplan, H. (2007). Longevity among hunter-gatherers: a cross-cultural examination. *Population and
+  Development Review*, 33(2), 321–365. https://doi.org/10.1111/j.1728-4457.2007.00171.x — 本文（著者の PDF）：式 1（p. 325）、
+  Table 2（p. 327）、pp. 326・330–331・334・347、Table 5（pp. 340–341）。
+- Siler, W. (1979). A competing-risk model for animal mortality. *Ecology*, 60(4), 750–757. https://doi.org/10.2307/1936612
+  — 要旨だけ（式は Gurven & Kaplan 2007 で読んだ）。
+- Coale, A. J., & Demeny, P. (1983). "West" model life tables and stable populations. In *Regional Model Life Tables and
+  Stable Populations* (2nd ed., with B. Vaughan, pp. 41–154). Academic Press. https://doi.org/10.1016/b978-0-12-177080-8.50009-3
+  — 本は読めず、United Nations (1983) *Manual X: Indirect Techniques for Demographic Estimation*（Sales No. E.83.XIII.2）の
+  Table 236（p. 269）で読んだ（二次）。
+- Volk, A. A., & Atkinson, J. A. (2013). Infant and child death in the human environment of evolutionary adaptation.
+  *Evolution and Human Behavior*, 34(3), 182–192. https://doi.org/10.1016/j.evolhumbehav.2012.11.007 — 本文 pp. 182–184、Table 1・3。
+- Gage, T. B. (1988). Mathematical hazard models of mortality: an alternative to model life tables. *American Journal of
+  Physical Anthropology*, 76(4), 429–441. https://doi.org/10.1002/ajpa.1330760403 — 要旨だけ。
+- Gage, T. B., & Dyke, B. (1986). Parameterizing abridged mortality tables: the Siler three-component hazard model.
+  *Human Biology*, 58(2). （DOI なし）— 要旨だけ。
+- Bocquet-Appel, J.-P. (2002). Paleoanthropological traces of a Neolithic demographic transition. *Current Anthropology*,
+  43(4), 637–650. https://doi.org/10.1086/342429 — 本文は読めず、Bocquet-Appel & Dubouloz 2004 の再述で読んだ（二次）。
+- Bocquet-Appel, J.-P., & Dubouloz, J. (2004). Expected palaeoanthropological and archaeological signal from a Neolithic
+  demographic transition on a worldwide scale. *Documenta Praehistorica*, 31, 25–33. https://doi.org/10.4312/dp.31.2
+  — 本文：要旨、pp. 28–30、Fig. 4。
+- Bocquet-Appel, J.-P. (2008). Explaining the Neolithic demographic transition. In J.-P. Bocquet-Appel & O. Bar-Yosef
+  (eds.), *The Neolithic Demographic Transition and its Consequences* (pp. 35–55). Springer.
+  https://doi.org/10.1007/978-1-4020-8539-0_3 — 本文：p. 37、Table 1（p. 39）、Table 5（p. 48）、pp. 48–49・51。
+- Bocquet-Appel, J.-P. (2011). When the world's population took off: the springboard of the Neolithic demographic
+  transition. *Science*, 333(6042), 560–561. https://doi.org/10.1126/science.1208880 — 要旨だけ。
+- Bentley, G. R., Jasienska, G., & Goldberg, T. (1993). Is the fertility of agriculturalists higher than that of
+  nonagriculturalists? *Current Anthropology*, 34(5), 778–785. https://doi.org/10.1086/204223 — 本文（スキャン）：Table 1・2、pp. 779–780。
+- Sellen, D. W., & Mace, R. (1997). Fertility and mode of subsistence: a phylogenetic analysis. *Current Anthropology*,
+  38(5), 878–889. https://doi.org/10.1086/204677 — HRAF の仮説の記録で読んだ（二次）。
+- Page, A. E., Viguier, S., Dyble, M., Smith, D., Chaudhary, N., Salali, G. D., et al. (2016). Reproductive trade-offs in
+  extant hunter-gatherers suggest adaptive mechanism for the Neolithic expansion. *PNAS*, 113(17), 4694–4699.
+  https://doi.org/10.1073/pnas.1524031113 — 本文（PMC）：Results。
+- Kaplan, H., Hill, K., Lancaster, J., & Hurtado, A. M. (2000). A theory of human life history evolution: diet,
+  intelligence, and longevity. *Evolutionary Anthropology*, 9(4), 156–185.
+  https://doi.org/10.1002/1520-6505(2000)9:4<156::AID-EVAN5>3.0.CO;2-7 — 本文：Table 1（p. 158）。
+- Marlowe, F. W. (2005). Hunter-gatherers and human evolution. *Evolutionary Anthropology*, 14(2), 54–67.
+  https://doi.org/10.1002/evan.20046 — 読めず。値は Smith, E. A., Hill, K., Marlowe, F. W., et al. (2010). Wealth
+  transmission and inequality among hunter-gatherers. *Current Anthropology*, 51(1), 19–34. https://doi.org/10.1086/648530
+  の Table 1（PMC）で読んだ（二次）。
+- Zahid, H. J., Robinson, E., & Kelly, R. L. (2016). Agriculture, population growth, and statistical analysis of the
+  radiocarbon record. *PNAS*, 113(4), 931–935. https://doi.org/10.1073/pnas.1517650112 — 本文（PMC）：要旨、Results、
+  Discussion、Materials & Methods（訂正 10.1073/pnas.1605181113 は書誌だけ見た）。
+- Gignoux, C. R., Henn, B. M., & Mountain, J. L. (2011). Rapid, global demographic expansions after the origins of
+  agriculture. *PNAS*, 108(15), 6044–6049. https://doi.org/10.1073/pnas.0914274108 — 本文（PMC）：Table 1。
+- Downey, S. S., Bocaege, E., Kerig, T., Edinborough, K., & Shennan, S. (2014). The Neolithic demographic transition in
+  Europe: correlation with juvenility index supports interpretation of the summed calibrated radiocarbon date probability
+  distribution (SCDPD) as a valid demographic proxy. *PLoS ONE*, 9(8), e105730. https://doi.org/10.1371/journal.pone.0105730
+  — 本文（PMC）：Results。
+- Shennan, S., Downey, S. S., Timpson, A., Edinborough, K., Colledge, S., Kerig, T., Manning, K., & Thomas, M. G. (2013).
+  Regional population collapse followed initial agriculture booms in mid-Holocene Europe. *Nature Communications*, 4, 2486.
+  https://doi.org/10.1038/ncomms3486 — 本文（PMC）：Table 1、Discussion。
+- Galloway, P. R. (1988). Basic patterns in annual variations in fertility, nuptiality, mortality, and prices in
+  pre-industrial Europe. *Population Studies*, 42(2), 275–303. https://doi.org/10.1080/0032472031000143366 — 著者のスキャン
+  （OCR）：pp. 283–293、Table 2、p. 298。
+- Lee, R. D. (1993). Accidental and systematic change in population history: homeostasis in a stochastic setting.
+  *Explorations in Economic History*, 30(1), 1–30. https://doi.org/10.1006/exeh.1993.1001 — 読めず（Lee & Anderson 2002 の引用で二次）。
+- Lee, R. D., & Anderson, M. (2002). Malthus in state space: macro economic-demographic relations in English history,
+  1540 to 1870. *Journal of Population Economics*, 15(2), 195–220. https://doi.org/10.1007/s001480100091 — 著者の
+  プレプリントの本文：Table II、§9。
+- Lee, R. D. (1981). Short-term variation: vital rates, prices and weather. In E. A. Wrigley & R. S. Schofield, *The
+  Population History of England 1541–1871* (ch. 9, pp. 356–401). Edward Arnold. （DOI なし）— 読めず（Galloway 1988 の注 37、
+  Lee & Anderson 2002 の Table II で二次）。
+- Wrigley, E. A. (1985). Population growth: England, 1680–1820. *ReFRESH* (Economic History Society), 1. （DOI なし、
+  https://files.ehs.org.uk/wp-content/uploads/2020/07/29061004/Wrigley1a.pdf ）— 本文。Wrigley & Schofield 1981 の二次。
+- Charbonneau, H., Desjardins, B., Légaré, J., & Denis, H. (1997). La population française de la vallée du Saint-Laurent
+  avant 1760. In *Atlas historique du Québec: Population et territoire*. Presses de l'Université Laval. （DOI なし）— 本文 p. 32。
+- Laing, L. M. (1980). Declining fertility in a religious isolate: the Hutterite population of Alberta, Canada, 1951–1971.
+  *Human Biology*, 52(2). （DOI なし）— 要旨だけ。
+
+- Ó Gráda, C. (2007). Making famine history. *Journal of Economic Literature*, 45(1), 5–38. https://doi.org/10.1257/jel.45.1.5
+  — 本文（UCD のリポジトリ）：p. 8、p. 19、Table 3（p. 20）、Table 4・注 21（p. 21）、pp. 22–23。
+- Mokyr, J., & Ó Gráda, C. (2002). What do people die of during famines: the Great Irish Famine in comparative perspective.
+  *European Review of Economic History*, 6(3), 339–363. https://doi.org/10.1017/S1361491602000163 — 本文（数字は頁の画像）：
+  p. 339・351・359、Table 5（p. 352）・6（p. 353）・7（p. 358）。
+- Watkins, S. C., & Menken, J. (1985). Famines in historical perspective. *Population and Development Review*, 11(4), 647–675.
+  https://doi.org/10.2307/1973458 — 読めず。Chamberlain 2006 pp. 73–74 と Our World in Data「Famines」の引用で（二次）。
+- Chamberlain, A. T. (2006). *Demography in Archaeology*. Cambridge University Press. https://doi.org/10.1017/CBO9780511607165
+  — 本文 pp. 71–74（Watkins & Menken 1985、Maharatna 1996 の要約）。
+
+### P7 の組み合わせの窓：焼畑の密度・収量・初期のトウモロコシ（`docs/p7-win.md` §8、2026-12-19 に Crossref で照合して足したもの）
+
+読んだ所は `docs/p7-win.md` §8.2・§8.5。値はどれもモデルに入れていない（比べるためだけ）。
+
+- Pingali, P., Bigot, Y., & Binswanger, H. P. (1987). *Agricultural Mechanization and the Evolution of Farming Systems in
+  Sub-Saharan Africa*. Johns Hopkins University Press for the World Bank. （DOI なし。世界銀行の文書 487111468202161680）
+  — 本文：Table 2-1（p. 27）。森の休閑 0–4、藪の休閑 4–64、短い休閑 16–64、毎年の耕作 64–256 人/km²。≥ 256 の行（多毛作）は
+  読めていない。
+- Boserup, E. (1981). *Population and Technology*. Blackwell. （DOI なし）— 読めず。密度の区分は Nakano 1985 の再述で（二次）。
+  なお『農業成長の諸条件』（1965）の再版の DOI は 10.4324/9781315070360（Crossref で一致）。10.4324/9781315016375 は別の本。
+- Ruthenberg, H. (1980). *Farming Systems in the Tropics* (3rd ed.). Clarendon Press. （DOI なし）— 読めず。p. 62 の
+  「移動耕作は ≤ 56 人/km²」を FAO (1985) *Unasylva* 150 の引用で読んだ（二次）。同じ所に Lassailly-Jacob の 83–123（二次）。
+- Johnston, K. J. (2003). The intensification of pre-industrial cereal agriculture in the tropics: Boserup, cultivation
+  lengthening, and the Classic Maya. *Journal of Anthropological Archaeology*, 22(2), 126–161.
+  https://doi.org/10.1016/s0278-4165(03)00013-8 — 本文：Sanders の藪の休閑 約 50–100、草の休閑 約 75–154 人/km²、Turner の
+  25–75（二次）；マヤ後古典期の農村 約 180（集約を含む）；Table 3（p. 144）の Steggerda のチチェン・イツァのトウモロコシの
+  1–4 年目 約 794・683・402・168 kg/ha（4 年目は 1 年目の約 20 %、一つの場所、二次）。
+- Lambert, J. D. H., & Arnason, J. T. (1986). Nutrient dynamics in milpa agriculture and the role of weeds in initial
+  stages of secondary succession in Belize, C.A. *Plant and Soil*, 93(3), 303–322. https://doi.org/10.1007/bf02374282
+  — 読めず。3 年目の収量 約 25 % を Johnston 2003 の引用で（二次）。
+- Piperno, D. R., & Flannery, K. V. (2001). The earliest archaeological maize (*Zea mays* L.) from highland Mexico: new
+  accelerator dates and their implications. *PNAS*, 98(4), 2101–2103. https://doi.org/10.1073/pnas.98.4.2101
+  — 本文：ギラ・ナキッツの穂軸 約 6,250 cal BP、長さ 約 2.5 cm。
+- Benz, B. F. (2001). Archaeological evidence of teosinte domestication from Guilá Naquitz, Oaxaca. *PNAS*, 98(4),
+  2104–2106. https://doi.org/10.1073/pnas.98.4.2104 — 本文：穂軸は 2–4 列。
+- Kennett, D. J., Prufer, K. M., Culleton, B. J., et al. (2020). Early isotopic evidence for maize as a staple grain in
+  the Americas. *Science Advances*, 6(23), eaba3245. https://doi.org/10.1126/sciadv.aba3245 — 本文：4,700 cal BP より前は
+  食べ物にトウモロコシが見えない；4,000 cal BP より後に主食；多列の穂軸 約 4,300 cal BP。初期の kg/ha は無い。
+
+### P7 の休閑と焼畑（`docs/p7-burn.md` §3、2026-12-19 に Crossref で照合して足したもの）
+
+読んだ所は `docs/p7-burn.md` §3。DOI の無いものはそう書く。
+
+- Bourke, R. M., & Harwood, T. (eds.) (2009). *Food and Agriculture in Papua New Guinea*. ANU E Press.
+  https://doi.org/10.22459/FAPNG.08.2009 — 本文 §3.8「Fallowing」pp. 234–237（Bourke & Allen の章）。
+- Cuanalo de la Cerda, H. E., & Uicab-Covoh, R. A. (2005). Investigación participativa en la milpa sin quema. *Terra
+  Latinoamericana*, 23(4), 587–597. （DOI は照合していない、Redalyc）— 本文 pp. 587–588。
+- Cuanalo de la Cerda, H. E., & Uicab-Covoh, R. A. (2006). Resultados de la investigación participativa en la Milpa Sin Quema.
+  *Terra Latinoamericana*, 24(3), 401–408. （DOI は照合していない、Redalyc）— 本文 p. 401。
+- Poorter, L., Bongers, F., Aide, T. M., et al. (2016). Biomass resilience of Neotropical secondary forests. *Nature*, 530,
+  211–214. https://doi.org/10.1038/nature16512 — 要旨と Fig. 3・Extended Data Fig. 1 の凡例だけ（二次）。
+- Chazdon, R. L., Broadbent, E. N., Rozendaal, D. M. A., et al. (2016). Carbon sequestration potential of second-growth forest
+  regeneration in the Latin American tropics. *Science Advances*, 2(5), e1501639. https://doi.org/10.1126/sciadv.1501639
+  — 本文 Methods 式 1–5（PMC）。
+- Requena Suarez, D., Rozendaal, D. M. A., De Sy, V., et al. (2019). Estimating aboveground net biomass change for tropical
+  and subtropical forests: refinement of IPCC default rates using forest plot data. *Global Change Biology*, 25(11), 3609–3624. https://doi.org/10.1111/gcb.14767 — Table 1、Methods。
+- Borah, J. R., Evans, K. L., & Edwards, D. P. (2018). Quantifying carbon stocks in shifting cultivation landscapes under
+  divergent management scenarios relevant to REDD+. *Ecological Applications*, 28(6), 1581–1593 (Crossref の年 2018).
+  https://doi.org/10.1002/eap.1764 — 本文 Results・Methods（畑 / 古い森の比はこちらの係数の読み）。
+- Mukul, S. A., Herbohn, J., & Firn, J. (2016). Tropical secondary forests regenerating after shifting cultivation in the
+  Philippines uplands are important carbon sinks. *Scientific Reports*, 6, 22483. https://doi.org/10.1038/srep22483
+  — 本文 Results「Recovery of biomass carbon」。
+- Thong, P., Sahoo, U. K., Thangjam, U., & Pebam, R. (2020). Pattern of forest recovery and carbon stock following shifting
+  cultivation in Manipur, North-East India. *PLoS ONE*, 15(10), e0239906. https://doi.org/10.1371/journal.pone.0239906 — 要旨と
+  Results（Table 8 のあたり。5 年と 20 年の数が内側で食い違う）。
+- Ladha, J. K., Peoples, M. B., Reddy, P. M., et al. (2022). Biological nitrogen fixation and prospects for ecological
+  intensification in cereal-based cropping systems. *Field Crops Research*, 283, 108541.
+  https://doi.org/10.1016/j.fcr.2022.108541 — 本文（PMC）Table 8 の前、Table 8・10・11。
+- Roger, P. A., & Ladha, J. K. (1992). Biological N2 fixation in wetland rice fields: estimation and contribution to
+  nitrogen balance. *Plant and Soil*, 141, 41–55. https://doi.org/10.1007/BF00011309 — 要旨だけ（二次）。
+- Norgrove, L., & Hauser, S. (2015; Crossref は 2014 年 12 月のオンライン). Estimating the consequences of fire exclusion for food crop production, soil fertility,
+  and fallow recovery in shifting cultivation landscapes in the humid tropics. *Environmental Management*, 55(3), 536–549.
+  https://doi.org/10.1007/s00267-014-0431-7 — 序論（Hölscher et al. の引用で、二次）。
+- FAO (1985). Changes in shifting cultivation in Africa. *Unasylva*, 150. （DOI なし）— 本文。
+- 読めなかったもの（照合だけ）：Boserup 1965（再版 10.4324/9781315070360）、Ruthenberg 1980、Nye & Greenland 1960（DOI なし）、
+  Juo & Manu 1996（10.1016/0167-8809(95)00656-7）、Kleinman et al. 1995（10.1016/0167-8809(94)00531-i）、Read & Lawrence 2003
+  （10.1890/1051-0761(2003)013[0085:ROBFSC]2.0.CO;2）、Lawrence 2005（10.1890/03-0564）、Bray 1984（DOI なし）。
+
+### P7 の次の段の文献の一覧（`docs/p7-burn.md` §9.5、2026-12-20 に Crossref で照合して足したもの）
+
+一覧だけ。値はまだ取っていない（読む所は次の段で確かめる）。Araus 2014・Preece 2017・Styring 2017・Turchin 2021 は p7-win の節、
+Roder et al. 1995 *Agrofor. Syst.*・1997 *Weed Res.* は p7-cap の節にある。
+
+- 収量の時の傾き `y_i(t)`（p7-yield）：
+  - Fuller, D. Q. (2020). Transitions in productivity: rice intensification from domestication to urbanisation. *Archaeology
+    International*, 23. https://doi.org/10.14324/111.444.ai.2020.08
+  - Fuller, D. Q., & Qin, L. (2010). Declining oaks, increasing artistry, and cultivating rice: the environmental and social
+    context of the emergence of farming in the Lower Yangtze Region. *Environmental Archaeology*, 15, 139–159.
+    https://doi.org/10.1179/146141010x12640787648531
+  - Fuller, D. Q., Harvey, E., & Qin, L. (2007). Presumed domestication? Evidence for wild rice cultivation and domestication in
+    the fifth millennium BC of the Lower Yangtze region. *Antiquity*, 81, 316–331. https://doi.org/10.1017/s0003598x0009520x
+  - Stevens, C. J., & Fuller, D. Q. (2018). Sorghum and pearl millet. In *The Encyclopedia of Archaeological Sciences*, 1–4.
+    Wiley. https://doi.org/10.1002/9781119188230.saseas0542
+- 環境に依る `δ`（雑草の圧）：
+  - de Rouw, A. (1995). The fallow period as a weed-break in shifting cultivation (tropical wet forests). *Agriculture,
+    Ecosystems & Environment*, 54, 31–43. https://doi.org/10.1016/0167-8809(95)00590-o
+  - Roder, W., Phengchanh, S., & Keoboulapha, B. (1995). Relationships between soil, fallow period, weeds and rice yield in
+    slash-and-burn systems of Laos. *Plant and Soil*, 176, 27–36. https://doi.org/10.1007/bf00017672
+  - Lawrence, D., D'Odorico, P., Diekmann, L., DeLonge, M., et al. (2007). Ecological feedbacks following deforestation create the
+    potential for a catastrophic ecosystem shift in tropical dry forest. *PNAS*, 104, 20696–20701.
+    https://doi.org/10.1073/pnas.0705005104
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

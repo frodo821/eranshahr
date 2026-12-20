@@ -324,3 +324,54 @@ def test_params_validate() -> None:
     with pytest.raises(ValueError, match="founding"):
         VoyageParams(founding="other")
     assert CrossingChoice() == ArcOutcomes(_coast()).choice
+
+
+def _walk_coast() -> EraCoast:
+    """``_coast`` with a walk table: every pair within two edges straddling x = 22.5 km
+    is wet (a strait the 60" table does not see, no crossing arc), splitting the west
+    into two walk components."""
+    import dataclasses
+
+    from eranshahr.sealevel.walk import WalkTable, hop_pairs, walk_components
+
+    old = _coast()
+    n = MESH.n_nodes
+    pairs = hop_pairs(np.asarray(MESH.edges), n, 2)
+    lo = np.minimum(X[pairs[:, 0]], X[pairs[:, 1]])
+    hi = np.maximum(X[pairs[:, 0]], X[pairs[:, 1]])
+    wet = (lo < 22_500) & (hi > 22_500)
+    e = np.sort(np.asarray(MESH.edges), axis=1)
+    is_edge = np.isin(pairs[:, 0] * n + pairs[:, 1], e[:, 0] * n + e[:, 1])
+    levels = old.table.levels
+    gap = np.zeros((len(levels), len(pairs)), np.float32)
+    gap[:] = np.where(wet, 2_000.0, 0.0)
+    comp = np.stack(
+        [
+            walk_components(
+                n, pairs[is_edge], gap[k, is_edge] <= 0,
+                old.table.land_fraction(int(lv)) > 0, old.table.component[k],
+            )
+            for k, lv in enumerate(levels)
+        ]
+    )  # fmt: skip
+    return dataclasses.replace(old, walk=WalkTable(np.asarray(levels), pairs, is_edge, gap, comp))
+
+
+def test_voyage_candidates_are_the_routings_passable_arcs() -> None:
+    """Review finding #4 (``docs/p7-integ.md``): option E's candidates are the same
+    passable crossing arcs as the routing's (with the walk table's strait arcs), between
+    different land components; none when the scenario has no crossing arcs."""
+    coast = _walk_coast()
+    comp = coast.components(0)
+    assert comp[_node(0, 25_000)] != comp[_node(40_000, 25_000)]
+    src, dst = ArcOutcomes(coast).candidates(0)
+    got = set(zip(src.tolist(), dst.tolist(), strict=True))
+    arcs = coast.crossing_arcs(0, CrossingChoice())
+    inter = comp[arcs["src"]] != comp[arcs["dst"]]
+    want = set(zip(arcs["src"][inter].tolist(), arcs["dst"][inter].tolist(), strict=True))
+    assert got == want
+    straits = {(s, d) for s, d in got if (X[s] < 22_500) != (X[d] < 22_500)}
+    assert straits  # the strait arcs are voyage candidates
+    assert (W_NODE, E_NODE) in got
+    src, _dst = ArcOutcomes(coast, CrossingChoice(arcs=False)).candidates(0)
+    assert len(src) == 0

@@ -759,3 +759,91 @@ def test_walk_table_closes_the_narrow_strait_and_adds_its_arc() -> None:
     g_closed = graph(coast, CrossingChoice(undetermined="closed"))
     assert len(g_closed.arcs_labelled(CROSSING_LABEL)) == 0
     assert not np.isfinite(_cost(g_closed, w, e))
+
+
+def _judged_table(coast: EraCoast, a: int, b: int) -> CrossingTable:
+    """The coast's table plus, at level -1, the pair ``a``-``b`` judged with the
+    currents: ``a -> b`` 30 h, ``b -> a`` impassable (an adverse current every month)."""
+    ct = coast.crossings
+    assert ct is not None
+    rows = [(-1, a, b, 30 * H), (-1, b, a, np.inf)]
+    rows += [(int(lv), int(s), int(d), float(t)) for lv, s, d, t in
+             zip(ct.level, ct.src, ct.dst, ct.time[:, 0, 0], strict=True)]  # fmt: skip
+    rows.sort(key=lambda r: (r[0], r[1], r[2]))
+    n = len(rows)
+    return CrossingTable(
+        np.array([r[0] for r in rows], np.int16),
+        np.array([r[1] for r in rows], np.int32),
+        np.array([r[2] for r in rows], np.int32),
+        np.full(n, 2e3, np.float32),
+        np.full(n, 3e3, np.float32),
+        np.zeros(n, np.uint8),
+        np.zeros(n, np.float32),
+        np.array([r[3] for r in rows], np.float32).reshape(n, 1, 1),
+        np.ones((n, 1, 1), np.int8),
+        np.full((n, 1, 1), 12, np.int8),
+        (1.0,),
+        (200e3,),
+    )
+
+
+def test_a_strait_the_table_judged_too_slow_is_not_revived() -> None:
+    """Review finding #1 (``docs/p7-integ.md``): a wet pair whose crossing arc the table
+    holds at the level was judged with the currents; the voyage-time cap must not turn
+    it into a still-water strait arc. Only pairs the table does not hold get one. With
+    that, relaxing the cap never removes an arc (``docs/p7-land.md`` §9.6)."""
+    old = _coast()
+    walk = _walk_table(old)
+    y = np.asarray(MESH.nodes)[:, 1]
+    a = int(np.flatnonzero((X == 50_000) & (y == 25_000))[0])
+    b = int(np.flatnonzero((X == 55_000) & (y == 25_000))[0])
+    coast = dataclasses.replace(old, walk=walk, crossings=_judged_table(old, a, b))
+
+    def arcs(cap_h: float) -> set[tuple[int, int]]:
+        sim = Simulation(
+            _world(coast, CrossingChoice(time_max_s=cap_h * H)), [Probe()], t0=1.0, t1=2.0,
+            seed=0, initial={POPULATION: np.ones(MESH.n_nodes)},
+        ).run()  # fmt: skip
+        g = sim.graph()  # level -1
+        sel = g.arcs_labelled(CROSSING_LABEL)
+        return {(int(s), int(d)) for s, d in g.arcs[sel]}
+
+    a24, a48 = arcs(24.0), arcs(48.0)
+    assert (a, b) not in a24  # judged too slow
+    assert (b, a) not in a24  # judged impassable
+    assert (a, b) in a48  # the table's own time within 48 h
+    assert (b, a) not in a48
+    assert a24 <= a48  # monotone in the cap
+    assert len(a24) > 0  # the other wet pairs (not in the table) still get strait arcs
+
+
+def test_a_checkpoint_does_not_resume_under_other_routing(tmp_path: Path) -> None:
+    """Review finding #3 (``docs/p7-integ.md``): a checkpoint of a run with crossing
+    arcs must not resume into a run without them (the routing graph is restored as
+    saved, so its crossing arcs would survive until the next step change)."""
+    coast = _coast()
+    first = Simulation(
+        _world(coast), [SeaLevelSystem(coast), Probe()], t0=0.0, t1=6.0, seed=3,
+        initial={POPULATION: np.full(MESH.n_nodes, 10.0)}, graph_change=None,
+    )  # fmt: skip
+    first.run(until=2.5)  # level 0: the channel's crossing arcs are in the graph
+    assert len(first.graph().arcs_labelled(CROSSING_LABEL)) > 0
+    path = first.save_checkpoint(tmp_path / "ck.pkl")
+    other = Simulation(
+        _world(coast, CrossingChoice(arcs=False)), [SeaLevelSystem(coast), Probe()],
+        t0=0.0, t1=6.0, seed=3, initial={POPULATION: np.full(MESH.n_nodes, 10.0)},
+        graph_change=None,
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="conditions"):
+        other.load_checkpoint(path)
+    # the caller's own conditions (scenario, inputs) are checked too
+    same = Simulation(
+        _world(coast), [SeaLevelSystem(coast), Probe()], t0=0.0, t1=6.0, seed=3,
+        initial={POPULATION: np.full(MESH.n_nodes, 10.0)}, graph_change=None,
+    )  # fmt: skip
+    path = first.save_checkpoint(tmp_path / "ck2.pkl", conditions={"inputs": {"walk": "a"}})
+    with pytest.raises(ValueError, match="inputs"):
+        same.load_checkpoint(path, conditions={"inputs": {"walk": "b"}})
+    with pytest.raises(ValueError, match=r"caller\.inputs"):  # saved without them
+        same.load_checkpoint(tmp_path / "ck.pkl", conditions={"inputs": {"walk": "a"}})
+    same.load_checkpoint(path, conditions={"inputs": {"walk": "a"}}).run()

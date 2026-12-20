@@ -805,6 +805,15 @@ class CrossingTable:
             "month": self.month[a:b, e, s][ok],
         }
 
+    def pairs_at(self, level: int) -> NDArray[np.int64]:
+        """``(rows, 2)`` ``(src, dst)``: every directed arc the table holds at ``level``,
+        whatever its time (the pairs judged with the currents at that level)."""
+        a, b = self._range(level)
+        out: NDArray[np.int64] = np.stack(
+            [self.src[a:b].astype(np.int64), self.dst[a:b].astype(np.int64)], axis=1
+        )
+        return out
+
     def counts(
         self, ell_m: float, speed: float, time_max_s: float | None = None
     ) -> dict[int, dict[str, int]]:

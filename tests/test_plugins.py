@@ -20,6 +20,7 @@ def test_groups_are_the_documented_ones() -> None:
         "eranshahr.features",
         "eranshahr.effects",
         "eranshahr.livelihoods",
+        "eranshahr.executors",
     } == plugins.GROUPS
     with pytest.raises(ValueError, match="unknown plugin group"):
         plugins.names("eranshahr.nope")

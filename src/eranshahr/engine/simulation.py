@@ -551,17 +551,23 @@ class Simulation:
         self._env_world = world
         self._samples.clear()
 
-    def save_checkpoint(self, path: str | Path) -> Path:
-        """:func:`~eranshahr.engine.checkpoint.save_checkpoint`."""
+    def save_checkpoint(
+        self, path: str | Path, conditions: Mapping[str, Any] | None = None
+    ) -> Path:
+        """:func:`~eranshahr.engine.checkpoint.save_checkpoint` (``conditions``: the
+        caller's run conditions, checked on resume)."""
         from eranshahr.engine.checkpoint import save_checkpoint
 
-        return save_checkpoint(self, path)
+        return save_checkpoint(self, path, conditions)
 
-    def load_checkpoint(self, path: str | Path) -> Simulation:
-        """:func:`~eranshahr.engine.checkpoint.load_checkpoint` into this fresh run."""
+    def load_checkpoint(
+        self, path: str | Path, conditions: Mapping[str, Any] | None = None
+    ) -> Simulation:
+        """:func:`~eranshahr.engine.checkpoint.load_checkpoint` into this fresh run
+        (refused if the run conditions differ)."""
         from eranshahr.engine.checkpoint import load_checkpoint
 
-        return load_checkpoint(self, path)
+        return load_checkpoint(self, path, conditions)
 
     def graph(self) -> RoutingGraph:
         """The routing graph of the current world: the terrain cost (the effective
