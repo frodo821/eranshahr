@@ -74,9 +74,21 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "theta": {"fallow": True, "burn": EPSILON, "per_area": True, "diagnostics": True},
     "theta-e01": {"fallow": True, "burn": EPSILON * 0.1, "per_area": True, "diagnostics": True},
     "theta-e10": {"fallow": True, "burn": EPSILON * 10.0, "per_area": True, "diagnostics": True},
-}
-"""docs/p7-burn.md §2 and docs/p7-theta.md §2."""
+    # docs/p7-choice.md: θ on the burned crops only (burnt_only), φ in the crop choice (choice)
+    "theta-bo": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                 "diagnostics": True},
+    "theta-phi": {"fallow": True, "burn": EPSILON, "per_area": True, "choice": True,
+                  "diagnostics": True},
+    "theta-both": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                   "choice": True, "diagnostics": True},
+    "fallow-phi": {"fallow": True, "choice": True, "diagnostics": True},
+    "theta-both-e10": {"fallow": True, "burn": EPSILON * 10.0, "per_area": True,
+                       "burnt_only": True, "choice": True, "diagnostics": True},
+}  # fmt: skip
+"""docs/p7-burn.md §2, docs/p7-theta.md §2 and docs/p7-choice.md §2."""
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
+BURN_SHARE = ("burn_share",)
+"""docs/p7-choice.md: ``s_b`` (the variants with ``burnt_only``)."""
 DIAG = ("infield_edge", "infield_territory")
 """docs/p7-theta.md: the infield diagnostics (the variants with ``diagnostics``)."""
 
@@ -93,9 +105,12 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
             chi=dict(CHI),
             fallow_years=dict(FALLOW_YEARS) if const else None,
             regrowth=rho,
+            **({"choice": True} if spec.get("choice") else {}),
         )
     if spec.get("burn") is not None:
         kw = {"per_area": True} if spec.get("per_area") else {}
+        if spec.get("burnt_only"):
+            kw["burnt_only"] = True
         out["burn"] = BurnParams(conversion=float(spec["burn"]), burned=BURNED, regrowth=rho, **kw)
     if spec.get("width"):
         out["width"] = True
@@ -123,6 +138,7 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
         return base, changes
     extra = EXTRA if ("fallow" in opts or "burn" in opts) else ()
     extra = (*extra, *(DIAG if spec.get("diagnostics") else ()))
+    extra = (*extra, *(BURN_SHARE if spec.get("burnt_only") else ()))
     changes = {**changes, "burn_variant": variant, "extra_snapshots": extra}
     o = base.options
     ip = dataclasses.replace(o.cropland.intensity, **opts)
