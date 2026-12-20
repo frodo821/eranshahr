@@ -204,12 +204,18 @@ def window_flow(
     *,
     phi: FloatArray | None = None,
     ell: float | None = None,
+    area_rtol: float | None = None,
 ) -> WindowFlow:
     """The fine-face flow in the computation cells ``block = (r0, r1, c0, c1)`` of the
     global problem (module docstring): the reference filled as the global fill does
     (kept cells: their source value; other resolved water: the component's ``cval``
     on the cell's plane), corrected by the global ``phi`` (all components; ``None``: the
-    uncorrected reference). Windows must not cross the grid's west/east edge."""
+    uncorrected reference). Windows must not cross the grid's west/east edge.
+
+    The window's inner components must have the global system's areas: bit for bit
+    (``area_rtol`` None, the default) or within the relative ``area_rtol`` (a system
+    cached on another CPU differs in the last bits, ``docs/p7-seafaring.md`` §18.2).
+    The areas only enter this check."""
     ny, nx = shape
     nyc, nxc = ny // factor, nx // factor
     r0, r1, c0, c1 = block
@@ -235,7 +241,13 @@ def window_flow(
     if not np.array_equal(system.comp_cell[gid], gcell):
         raise ValueError("the window's components do not match the global system")
     inner = (lr + hr0 >= r0) & (lr + hr0 < r1) & (lc + hc0 >= c0) & (lc + hc0 < c1)
-    if not np.array_equal(system.area[gid[inner]], g_all.area[inner]):
+    a_sys, a_win = system.area[gid[inner]], g_all.area[inner]
+    same = (
+        np.array_equal(a_sys, a_win)
+        if area_rtol is None
+        else bool(np.all(np.abs(a_win - a_sys) <= area_rtol * np.abs(a_sys)))
+    )
+    if not same:
         raise ValueError("the window's component areas differ from the global system's")
     comp_all = g_all.component
     wet = comp_all >= 0

@@ -17,6 +17,18 @@
 - ``K``: a horizontal diffusivity (m²/s) for what the monthly means lack (eddies, daily
   winds); ``dB`` independent standard Wiener increments east and north.
 
+**Random flight** (``lagrangian_time_s`` = ``T_L`` > 0; ``docs/p7-seafaring.md`` §12): the
+noise term is replaced by a velocity with memory, ``dx = [Q + alpha W + χ v_p ĥ + u'] dt``,
+each component of ``u'`` an Ornstein-Uhlenbeck process ``du' = -u'/T_L dt + sqrt(2 σ² /
+T_L) dB`` with ``σ² = K / T_L`` (homogeneous: no well-mixed drift correction, as known
+from Thomson 1987, not read), started from its stationary law ``N(0, σ²)``. The
+single-particle dispersion is then Taylor's (1921) ``2 σ² T_L [t - T_L (1 -
+exp(-t/T_L))]`` per axis: ballistic ``σ² t²`` for ``t << T_L`` and diffusive ``2 K t``
+for ``t >> T_L`` (tested). ``u'`` and its integral over a step are drawn exactly for
+any step (Gillespie 1996, Eq. 3.5: :class:`OUStep`), so the limits hold at any ``dt``.
+``u'`` keeps its east/north components across a step (the rotation of the local frame
+over a few km is neglected). ``T_L`` = 0 is the random walk above, unchanged.
+
 **Integration** (Euler-Maruyama, step ``dt_s``): the displacement ``d = u dt + sqrt(2 K
 dt) ξ`` (metres east/north, ``u`` evaluated at the start of the step) is applied as a
 great-circle step of length ``|d|`` along the bearing of ``d`` (sphere of radius
@@ -30,13 +42,15 @@ Who landed where is the caller's business (:mod:`eranshahr.sealevel.voyages` map
 point to the nearest land node).
 
 **Randomness**: each task (a group of ``n`` particles with one start, target and field)
-takes its own generator and draws all its noise at once, ``(n_steps, n, 2)``: a task's
+takes its own generator and draws all its noise at once, ``(n_steps, n, 2)`` (random
+flight: first the initial velocities ``(n, 2)``, then ``(n_steps, n, 4)``): a task's
 result depends only on its generator, not on how tasks are batched (tested).
 """
 
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -44,13 +58,18 @@ from typing import Final
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from eranshahr.ocean.voyage import CellState, FaceFlow
 from eranshahr.space.sphere import R_Q
 
 __all__ = [
     "DriftParams",
     "DriftResult",
+    "FaceFlowField",
     "GridField",
     "MaskGrid",
+    "OUStep",
+    "ParticleField",
+    "TiledFaceField",
     "VectorField",
     "WaterMask",
     "bearing",
@@ -64,6 +83,10 @@ __all__ = [
 type FloatArray = NDArray[np.float64]
 type VectorField = Callable[[FloatArray, FloatArray, float], tuple[FloatArray, FloatArray]]
 """``(lon, lat, t_s) -> (u_east, v_north)`` in m/s (zero where there is no value)."""
+type ParticleField = Callable[
+    [FloatArray, FloatArray, float, NDArray[np.int64]], tuple[FloatArray, FloatArray]
+]
+"""A velocity read with the particles' indices (``drift(..., turbulence=...)``)."""
 type WaterMask = Callable[[FloatArray, FloatArray], NDArray[np.bool_]]
 """``(lon, lat) -> water`` (``False``: land, where a particle lands)."""
 
@@ -89,6 +112,9 @@ class DriftParams:
     """``alpha`` (the leeway share of the 10 m wind)."""
     diffusivity: float = 0.0
     """``K`` (m²/s)."""
+    lagrangian_time_s: float = 0.0
+    """``T_L`` (s): 0 the random walk with ``K``; > 0 the random flight with ``σ² = K /
+    T_L`` (module docstring)."""
     paddle_speed: float = 0.0
     """``v_p`` (m/s through the water)."""
     paddle_share: float = 0.8
@@ -96,12 +122,25 @@ class DriftParams:
     paddle_period_s: float = DAY
     """The paddling cycle: paddle the first ``D`` of it, rest the rest."""
     radius_m: float = R_Q
+    midpoint: bool = False
+    """Explicit midpoint steps of the velocity (current, turbulence, wind, paddling):
+    the velocity at the start moves to the step's midpoint (time ``t + dt/2``), the
+    velocity there makes the step (``docs/p7-seafaring.md`` §15.2: Euler steps gather
+    particles at the edges of eddies). The paddling share is the step's; the random
+    parts (``K``) are added as before. False: Euler (unchanged)."""
 
     def __post_init__(self) -> None:
         if not (self.dt_s > 0 and self.t_store_s > 0):
             raise ValueError("dt_s and t_store_s must be positive")
-        if self.diffusivity < 0 or self.paddle_speed < 0 or self.windage < 0:
-            raise ValueError("diffusivity, paddle_speed and windage must be non-negative")
+        if (
+            self.diffusivity < 0
+            or self.paddle_speed < 0
+            or self.windage < 0
+            or self.lagrangian_time_s < 0
+        ):
+            raise ValueError(
+                "diffusivity, paddle_speed, windage and lagrangian_time_s must be non-negative"
+            )
         if not 0.0 <= self.paddle_share <= 1.0:
             raise ValueError("paddle_share must be in [0, 1]")
 
@@ -183,6 +222,60 @@ def paddle_share_of_step(t0: float, dt: float, share: float, period: float) -> f
         return k * on + min(r, on)
 
     return (cum(t0 + dt) - cum(t0)) / dt
+
+
+# ---------------------------------------------------------------------- random flight
+
+
+@dataclass(frozen=True)
+class OUStep:
+    """The exact update over ``dt`` of an Ornstein-Uhlenbeck velocity ``u`` (relaxation
+    time ``T``, stationary variance ``σ²``) and its integral ``y`` (the displacement),
+    Gillespie (1996) Eq. 3.5 with ``c = 2 σ² / T``::
+
+        u1 = μ u0 + s_u n1
+        y  = T (1 - μ) u0 + (κ / s_u) n1 + sqrt(s_y² - κ² / s_u²) n2
+
+    ``μ = exp(-dt/T)``, ``s_u² = σ² (1 - μ²)``, ``s_y² = σ² T² (2 dt/T - 3 + 4 μ - μ²)``,
+    ``κ = σ² T (1 - μ)²`` (the covariance of ``u1`` and ``y``); ``n1``, ``n2`` independent
+    unit normals."""
+
+    mu: float
+    drift: float
+    """``T (1 - μ)``."""
+    s_u: float
+    k_n1: float
+    """``κ / s_u``."""
+    k_n2: float
+    """``sqrt(s_y² - κ² / s_u²)``."""
+
+    @classmethod
+    def make(cls, dt: float, t_l: float, sigma2: float) -> OUStep:
+        if not (dt > 0 and t_l > 0 and sigma2 >= 0):
+            raise ValueError("dt and T_L must be positive and σ² non-negative")
+        s = dt / t_l
+        em1 = math.expm1(-s)  # μ - 1
+        mu = 1.0 + em1
+        one_minus_mu = -em1
+        var_u = sigma2 * one_minus_mu * (1.0 + mu)
+        # 2 s - 3 + 4 μ - μ² = 2 s + 4 (μ - 1) - (μ² - 1), without cancellation
+        f = 2.0 * s + 4.0 * em1 - math.expm1(-2.0 * s)
+        var_y = sigma2 * t_l * t_l * f
+        cov = sigma2 * t_l * one_minus_mu * one_minus_mu
+        s_u = math.sqrt(var_u)
+        k1 = cov / s_u if s_u > 0 else 0.0
+        k2 = math.sqrt(max(var_y - k1 * k1, 0.0))
+        return cls(mu, t_l * one_minus_mu, s_u, k1, k2)
+
+    def advance(
+        self, u0: FloatArray, n1: ArrayLike, n2: ArrayLike
+    ) -> tuple[FloatArray, FloatArray]:
+        """``(u1, y)`` from ``u0`` and the unit normals ``n1``, ``n2``."""
+        n1 = np.asarray(n1, dtype=np.float64)
+        n2 = np.asarray(n2, dtype=np.float64)
+        u1 = self.mu * u0 + self.s_u * n1
+        y = self.drift * u0 + self.k_n1 * n1 + self.k_n2 * n2
+        return u1, y
 
 
 # ---------------------------------------------------------------------- gridded fields
@@ -274,6 +367,107 @@ class MaskGrid:
         return out
 
 
+@dataclass(frozen=True, eq=False)
+class FaceFlowField:
+    """The current as the voyages see it: the Raviart-Thomas flow of a fine face flow
+    (:class:`~eranshahr.ocean.voyage.FaceFlow`, e.g. a window of the corrected global
+    field from :func:`~eranshahr.ocean.globalfield.window_flow`), read with
+    :meth:`FaceFlow.velocity` itself. It keeps the face fluxes, so the flow normal to a
+    coast face of the corrected field is exactly zero (``docs/p7-seafaring.md`` §14).
+    Zero outside the window, on its land cells and on water without a value (where
+    :class:`GridField` is zero too). Longitudes are taken as given (the window must not
+    cross the antimeridian)."""
+
+    flow: FaceFlow
+
+    def __call__(
+        self, lon: FloatArray, lat: FloatArray, t_s: float
+    ) -> tuple[FloatArray, FloatArray]:
+        u, v, state = self.flow.velocity(lon, lat)
+        wet = state == CellState.WATER
+        return np.where(wet, u, 0.0), np.where(wet, v, 0.0)
+
+
+class TiledFaceField:
+    """The face flow of :class:`FaceFlowField` over many windows (tiles), built when a
+    point first falls in them (``docs/p7-seafaring.md`` §16). Tile ``(ty, tx)`` covers
+    ``[west + tx d, west + (tx + 1) d) x [south + ty d, ...)``; ``build(ty, tx)`` returns
+    its :class:`~eranshahr.ocean.voyage.FaceFlow` (``None``: no water, zero flow). Neighbouring
+    windows of one global solution share their edge faces (each window is built with a
+    halo), so the normal flow is continuous across tile edges. Points outside the built
+    flow's extent (e.g. a strip a window cannot cover at the grid's west/east edge) use
+    ``fallback`` (zero if ``None``). At most ``max_tiles`` tiles are kept (least recently
+    used dropped; ``builds`` counts every build)."""
+
+    def __init__(
+        self,
+        build: Callable[[int, int], FaceFlow | None],
+        tile_deg: float,
+        *,
+        west: float = -180.0,
+        south: float = -90.0,
+        fallback: VectorField | None = None,
+        max_tiles: int = 128,
+    ) -> None:
+        if not (tile_deg > 0 and max_tiles > 0):
+            raise ValueError("tiles need a positive size and cache")
+        self.build, self.d, self.west, self.south = build, tile_deg, west, south
+        self.fallback, self.max_tiles = fallback, max_tiles
+        self.cache: OrderedDict[tuple[int, int], FaceFlow | None] = OrderedDict()
+        self.builds = 0
+
+    def tile(self, ty: int, tx: int) -> FaceFlow | None:
+        key = (ty, tx)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key]
+        flow = self.build(ty, tx)
+        self.builds += 1
+        self.cache[key] = flow
+        if len(self.cache) > self.max_tiles:
+            self.cache.popitem(last=False)
+        return flow
+
+    def __call__(
+        self, lon: FloatArray, lat: FloatArray, t_s: float
+    ) -> tuple[FloatArray, FloatArray]:
+        x = np.asarray(lon, dtype=np.float64)
+        y = np.asarray(lat, dtype=np.float64)
+        u = np.zeros(x.shape)
+        v = np.zeros(x.shape)
+        tx = np.floor((x - self.west) / self.d).astype(np.int64)
+        ty = np.floor((y - self.south) / self.d).astype(np.int64)
+        out = np.zeros(x.shape, dtype=bool)
+        xf, yf, tyf, txf = x.ravel(), y.ravel(), ty.ravel(), tx.ravel()
+        uf, vf, of = u.ravel(), v.ravel(), out.ravel()
+        code = tyf * (1 << 32) + txf
+        order = np.argsort(code, kind="stable")
+        sc = code[order]
+        cuts = np.flatnonzero(np.diff(sc)) + 1
+        starts = np.concatenate([[0], cuts])
+        ends = np.concatenate([cuts, [sc.size]])
+        for a0, a1 in zip(starts.tolist(), ends.tolist(), strict=True):
+            sel = order[a0:a1]
+            flow = self.tile(int(tyf[sel[0]]), int(txf[sel[0]]))
+            if flow is None:  # no water in the tile: zero
+                continue
+            # FaceFlow.velocity's formula, with its own locate (outside: the fallback)
+            r, c, fs, ft = flow.locate(xf[sel], yf[sel])
+            inside = r >= 0
+            rr, cc = np.where(inside, r, 0), np.where(inside, c, 0)
+            wet = inside & (flow.state[rr, cc] == CellState.WATER)
+            fu = flow.ux[rr, cc] * (1 - fs) + flow.ux[rr, cc + 1] * fs
+            fv = flow.vy[rr, cc] * (1 - ft) + flow.vy[rr + 1, cc] * ft
+            uf[sel] = np.where(wet, fu, 0.0)
+            vf[sel] = np.where(wet, fv, 0.0)
+            of[sel] = ~inside
+        u, v, out = uf.reshape(x.shape), vf.reshape(x.shape), of.reshape(x.shape)
+        if self.fallback is not None and out.any():
+            fu, fv = self.fallback(x[out], y[out], t_s)
+            u[out], v[out] = fu, fv
+        return u, v
+
+
 # ---------------------------------------------------------------------- the integrator
 
 
@@ -288,6 +482,7 @@ def drift(
     *,
     group: ArrayLike | None = None,
     wind: VectorField | None = None,
+    turbulence: ParticleField | None = None,
 ) -> DriftResult:
     """Drift the particles starting at (``lon0``, ``lat0``) (module docstring).
 
@@ -295,7 +490,9 @@ def drift(
     ``paddle_speed`` > 0). ``rngs`` and ``group``: the particles form tasks ``group[k]``
     (0 .. len(rngs) - 1, each task's particles in order); task ``g`` draws all its noise
     from ``rngs[g]`` (needed when ``diffusivity`` > 0). ``wind``: needed when
-    ``windage`` > 0."""
+    ``windage`` > 0. ``turbulence(lon, lat, t, k)``: a velocity added to the current,
+    read with the particles' indices ``k`` (e.g. each particle its own realization of a
+    noise; ``docs/p7-seafaring.md`` §17). None: nothing added (unchanged)."""
     p = params
     lon = np.array(lon0, dtype=np.float64).reshape(-1)
     lat = np.array(lat0, dtype=np.float64).reshape(-1)
@@ -311,7 +508,10 @@ def drift(
     if p.windage > 0 and wind is None:
         raise ValueError("windage needs a wind field")
     steps = p.n_steps
+    flight = p.lagrangian_time_s > 0
     noise: NDArray[np.float32] | None = None
+    u_turb: FloatArray | None = None
+    ou_full: OUStep | None = None
     if p.diffusivity > 0:
         if rngs is None:
             raise ValueError("diffusion needs the tasks' generators")
@@ -320,13 +520,22 @@ def drift(
             raise ValueError("group must give one task per particle")
         order = np.argsort(grp, kind="stable")
         counts = np.bincount(grp, minlength=len(rngs))
-        noise = np.empty((steps, n, 2), dtype=np.float32)
+        noise = np.empty((steps, n, 4 if flight else 2), dtype=np.float32)
+        init = np.empty((n, 2), dtype=np.float32) if flight else None
         start = 0
         for g, cnt in enumerate(counts.tolist()):
             if cnt:
                 idx = order[start : start + cnt]
-                noise[:, idx, :] = rngs[g].standard_normal((steps, cnt, 2), dtype=np.float32)
+                if init is not None:
+                    init[idx, :] = rngs[g].standard_normal((cnt, 2), dtype=np.float32)
+                noise[:, idx, :] = rngs[g].standard_normal(
+                    (steps, cnt, noise.shape[2]), dtype=np.float32
+                )
                 start += cnt
+        if init is not None:
+            sigma2 = p.diffusivity / p.lagrangian_time_s
+            u_turb = math.sqrt(sigma2) * init.astype(np.float64)
+            ou_full = OUStep.make(p.dt_s, p.lagrangian_time_s, sigma2)
     landed = np.zeros(n, dtype=bool)
     t_land = np.full(n, np.inf)
     active = np.flatnonzero(water(lon, lat))
@@ -341,20 +550,47 @@ def drift(
         t = k * p.dt_s
         dt = min(p.dt_s, p.t_store_s - t)
         x, y = lon[active], lat[active]
-        u, v = current(x, y, t)
-        if p.windage > 0 and wind is not None:
-            wu, wv = wind(x, y, t)
-            u = u + p.windage * wu
-            v = v + p.windage * wv
-        if paddling:
-            chi = paddle_share_of_step(t, dt, p.paddle_share, p.paddle_period_s)
-            if chi > 0:
-                he, hn = bearing(x, y, tlon[active], tlat[active])
-                u = u + chi * p.paddle_speed * he
-                v = v + chi * p.paddle_speed * hn
+        chi = paddle_share_of_step(t, dt, p.paddle_share, p.paddle_period_s) if paddling else 0.0
+
+        def velocity(
+            xx: FloatArray, yy: FloatArray, tt: float, act: NDArray[np.int64] = active,
+            c: float = chi,
+        ) -> tuple[FloatArray, FloatArray]:  # fmt: skip
+            u, v = current(xx, yy, tt)
+            if turbulence is not None:
+                tu, tv = turbulence(xx, yy, tt, act)
+                u = u + tu
+                v = v + tv
+            if p.windage > 0 and wind is not None:
+                wu, wv = wind(xx, yy, tt)
+                u = u + p.windage * wu
+                v = v + p.windage * wv
+            if c > 0:
+                he, hn = bearing(xx, yy, tlon[act], tlat[act])
+                u = u + c * p.paddle_speed * he
+                v = v + c * p.paddle_speed * hn
+            return u, v
+
+        u, v = velocity(x, y, t)
+        if p.midpoint:
+            hx, hy = destination(x, y, 0.5 * u * dt, 0.5 * v * dt, p.radius_m)
+            u, v = velocity(hx, hy, t + 0.5 * dt)
         de = u * dt
         dn = v * dt
-        if noise is not None:
+        if noise is not None and u_turb is not None:
+            ou = (
+                ou_full
+                if ou_full is not None and dt == p.dt_s
+                else OUStep.make(dt, p.lagrangian_time_s, p.diffusivity / p.lagrangian_time_s)
+            )
+            nk = noise[k, active]
+            ue, ye = ou.advance(u_turb[active, 0], nk[:, 0], nk[:, 2])
+            un, yn = ou.advance(u_turb[active, 1], nk[:, 1], nk[:, 3])
+            u_turb[active, 0] = ue
+            u_turb[active, 1] = un
+            de = de + ye
+            dn = dn + yn
+        elif noise is not None:
             s = sig * math.sqrt(dt / p.dt_s)
             de = de + s * noise[k, active, 0]
             dn = dn + s * noise[k, active, 1]
