@@ -14,6 +14,7 @@ eranshahr.datasources    a ``eranshahr.data.source.DataSource``
 eranshahr.systems        a ``eranshahr.engine.system.System``
 eranshahr.livelihoods    a ``eranshahr.systems.livelihoods.Livelihood`` (a row of the
                          production system's livelihood table)
+eranshahr.executors      a ``eranshahr.executors.Executor`` (where a script job runs)
 ======================== ==================================================================
 
 Plugins come from three places, consulted in this order:
@@ -25,7 +26,8 @@ Plugins come from three places, consulted in this order:
    feature kinds, the ``beyer2020``/``chelsa``/``etopo``/``glorys12``/``grwl``/``hyde35``/
    ``hydrorivers``/``naturalearth``/``pleiades``/``reba2016`` data sources and the
    ``production``/``demography``/``local_exchange``/``migration``/``diffusion``/``trade``/
-   ``polity``/``war`` systems and the livelihoods of the regional and global tables).
+   ``polity``/``war`` systems, the livelihoods of the regional and global tables and the
+   ``local`` executor).
 
 A name provided by more than one installed distribution, or by a distribution and the
 built-ins, is ambiguous and raises :class:`PluginError` when looked up. An in-process
@@ -44,6 +46,7 @@ from typing import Final
 __all__ = [
     "DATASOURCES",
     "EFFECTS",
+    "EXECUTORS",
     "FEATURES",
     "GROUPS",
     "LIVELIHOODS",
@@ -67,7 +70,10 @@ SYSTEMS: Final = "eranshahr.systems"
 FEATURES: Final = "eranshahr.features"
 EFFECTS: Final = "eranshahr.effects"
 LIVELIHOODS: Final = "eranshahr.livelihoods"
-GROUPS: Final = frozenset({MESH_BACKENDS, DATASOURCES, SYSTEMS, FEATURES, EFFECTS, LIVELIHOODS})
+EXECUTORS: Final = "eranshahr.executors"
+GROUPS: Final = frozenset(
+    {MESH_BACKENDS, DATASOURCES, SYSTEMS, FEATURES, EFFECTS, LIVELIHOODS, EXECUTORS}
+)
 
 type Factory = Callable[[], object]
 """A zero-argument callable returning a plugin object."""
@@ -88,6 +94,7 @@ _BUILTINS: Final[dict[str, dict[str, str]]] = {
         "cliopatria": "eranshahr.data.sources.cliopatria:Cliopatria",
         "spratt2016": "eranshahr.data.sources.spratt:SprattLisiecki2016",
     },
+    EXECUTORS: {"local": "eranshahr.executors:LocalExecutor"},
     EFFECTS: {
         "irrigation": "eranshahr.features.irrigation:IrrigationEffect",
         "rivers": "eranshahr.features.river:RiverEffect",

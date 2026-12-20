@@ -35,10 +35,12 @@ members = ["plugins/*"]
 
 [tool.uv.sources]
 eranshahr-gmsh = { workspace = true }
+eranshahr-modal = { workspace = true }
 
 [dependency-groups]
 dev = [
     "eranshahr-gmsh",
+    "eranshahr-modal",
     "hypothesis>=6.120",
     "matplotlib>=3.11.2",
     "mypy>=1.15",
@@ -48,6 +50,10 @@ dev = [
 ]
 jax = [
     "jax>=0.12.1",
+]
+# the Modal backend (docs/p7-modal.md): `uv run --group modal python -m eranshahr_modal ...`
+modal = [
+    "eranshahr-modal[modal]",
 ]
 
 [tool.ruff]
@@ -63,7 +69,7 @@ allowed-confusables = ["ρ", "ι", "σ", "ℓ", "×", "κ", "ψ", "ε"]
 [tool.ruff.lint.isort]
 # `examples` and `scenarios` live at the repository root (on pytest's pythonpath),
 # not under a `src` root
-known-first-party = ["eranshahr", "eranshahr_gmsh", "examples", "scenarios"]
+known-first-party = ["eranshahr", "eranshahr_gmsh", "eranshahr_modal", "examples", "scenarios"]
 
 [tool.mypy]
 strict = true
@@ -76,6 +82,8 @@ files = [
     "scripts",
     "plugins/eranshahr-gmsh/src",
     "plugins/eranshahr-gmsh/tests",
+    "plugins/eranshahr-modal/src",
+    "plugins/eranshahr-modal/tests",
 ]
 
 [[tool.mypy.overrides]]
@@ -97,6 +105,13 @@ module = [
     "skfem",
     "skfem.*",
 ]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# the optional Modal SDK (the `modal` group): typed as Any whether installed or not, so
+# `make check` does not depend on the group
+module = ["modal", "modal.*"]
+follow_imports = "skip"
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

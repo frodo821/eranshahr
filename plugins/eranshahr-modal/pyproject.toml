@@ -1,0 +1,29 @@
+[project]
+name = "eranshahr-modal"
+version = "0.0.1"
+description = "Optional Modal (modal.com) execution backend for eranshahr script jobs."
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "eranshahr",
+]
+
+[project.optional-dependencies]
+# the backend itself; without it the plugin only plans jobs and uploads
+modal = [
+    "modal>=1.5",
+]
+
+[project.entry-points."eranshahr.executors"]
+modal = "eranshahr_modal:ModalExecutor"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eranshahr_modal"]
+
+[tool.uv.sources]
+eranshahr = { workspace = true }
