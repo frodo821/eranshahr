@@ -27,6 +27,16 @@ Per node and crop system ``i`` (shares of the land ``Ω`` the intensity is defin
   mature vegetation), enters the intensity only:
   ``Ȧ = (upsilon/δ) ∂N/A + θ - κ δ A`` (:func:`intensity_step`), never the yield.
 
+Two options of ``docs/p7-choice.md`` (both off by default):
+
+- :attr:`BurnParams.burnt_only`: ``θ`` in ``Ȧ`` is weighted by the burned crops' share of
+  the node's system land, ``s_b = Σ_b c_b / Σ_i c_i`` (:data:`BURN_SHARE`), so crops that
+  are not burned do not take the fertility of the burning;
+- :attr:`FallowParams.choice`: the crop choice weighs each crop by its steady-state
+  cropped share ``φ_i = τ_p/(τ_p + τ_{f,i})`` (:func:`cropped_share`):
+  ``p_i = y_i φ_i σ((A - g_i)/h_i)``, the food per unit of system land (``φ`` = 1 where
+  ``τ_f = 0``).
+
 The burned biomass is the unused land's mean ``x/u`` per area (the u-level vegetation),
 not the plot's ``x_t``: the plot rule only times the return of fallow to cropping, so the
 vegetation is counted once.
@@ -42,6 +52,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 __all__ = [
+    "BURN_SHARE",
     "CROPPED",
     "FALLOW",
     "FERTILITY",
@@ -52,12 +63,17 @@ __all__ = [
     "RegrowthParams",
     "chi",
     "crop_sigma",
+    "cropped_share",
     "fallow_step",
     "intensity_step",
     "regrowth_rate",
     "vegetation_step",
 ]
 
+BURN_SHARE: Final = "burn_share"
+"""State (:attr:`BurnParams.burnt_only`): ``s_b = Σ_b c_b / Σ_i c_i`` per node, ``(N,)``,
+the burned crops' share of the node's system land in the year of the burning (0 where no
+land is planted); the next year's ``Ȧ`` takes ``s_b θ``."""
 CROPPED: Final = "cropped_land"
 """State: ``P_i`` per node and crop livelihood, ``(N, K_crops)``, shares of ``Ω``."""
 FALLOW: Final = "fallow_land"
@@ -131,6 +147,10 @@ class FallowParams:
     fallow_years: Mapping[str, float] | None = None
     """Comparison: a constant ``τ_f`` (years) by crop name in place of ``χ_i/ρ``."""
     regrowth: RegrowthParams = field(default_factory=RegrowthParams)
+    choice: bool = False
+    """The crop choice weighs crop ``i`` by ``φ_i = τ_p/(τ_p + τ_{f,i})`` (the steady-state
+    cropped share of its system land, :func:`cropped_share`): ``p_i = y_i φ_i σ``
+    (``docs/p7-choice.md``). ``False``: ``p_i = y_i σ`` as before."""
 
     def __post_init__(self) -> None:
         for name, v in self.cropping_years.items():
@@ -158,6 +178,10 @@ class BurnParams:
     """``Ȧ`` takes ``θ/c`` with ``c`` the burned crops' system land (``Σ P + F``, share of
     ``Ω``): the fertility per hectare of the system instead of per hectare of the node
     (``docs/p7-theta.md``). ``False``: ``θ`` as in ``docs/p7-burn.md``."""
+    burnt_only: bool = False
+    """``Ȧ`` takes ``s_b θ`` with ``s_b`` the burned crops' share of the node's system land
+    (:data:`BURN_SHARE`): the fertility reaches the burned crops only, not the crops of the
+    node that are not burned (``docs/p7-choice.md``). ``False``: all of ``θ``."""
 
     def __post_init__(self) -> None:
         if self.conversion < 0:
@@ -177,6 +201,17 @@ def crop_sigma(a: ArrayLike, g: ArrayLike, width: bool) -> NDArray[np.float64]:
     with np.errstate(divide="ignore", invalid="ignore"):
         ramp = np.clip((a - g) / np.where(step, 1.0, h), 0.0, 1.0)
     out: NDArray[np.float64] = np.where(step, (a >= g).astype(np.float64), ramp)
+    return out
+
+
+def cropped_share(tau_p: ArrayLike, tau_f: ArrayLike) -> NDArray[np.float64]:
+    """``φ = τ_p/(τ_p + τ_f)``: the steady-state cropped share ``P/c`` of a crop system's
+    land (Ruthenberg's ``R``); 1 where ``τ_f ≤ 0`` (no fallow)."""
+    tp = np.asarray(tau_p, dtype=np.float64)
+    tf = np.asarray(tau_f, dtype=np.float64)
+    none = tf <= 0.0
+    tps = np.where(none, 1.0, tp)
+    out: NDArray[np.float64] = np.where(none, 1.0, tps / (tps + np.where(none, 1.0, tf)))
     return out
 
 
