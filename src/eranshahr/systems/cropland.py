@@ -30,8 +30,8 @@ fallow factor. Values: ``docs/p7-crop.md`` §1.6.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from math import exp
 from typing import Any, Final
 
@@ -42,18 +42,246 @@ from eranshahr.core.uncertain import Param
 
 __all__ = [
     "CROPLAND",
+    "INFIELD",
+    "INTENSITY",
     "CroplandParams",
+    "InfieldParams",
+    "IntensityParams",
+    "StockParams",
     "arable_fraction",
     "area_per_person",
     "crop_keys",
     "cropland_step",
+    "infield_plant",
+    "plant_shares",
     "seed_mask",
+    "stock_step",
     "worked_area",
 ]
 
 CROPLAND: Final = "cropland"
 """State: the worked cropland per node as a share of the node's area, ``(N,)``
 (:class:`CroplandParams`; the seed of the potential not included)."""
+
+
+@dataclass(frozen=True)
+class StockParams:
+    """The owner's candidate equation of the cultivated share ``A`` of a node (2026-12-19,
+    ``docs/p7-cap.md`` §5): ``dA/dt = (upsilon / δ_c) n / A - κ δ_c A`` with ``n`` the crop
+    labour per km² of the node. Units: ``δ_c`` person-days of upkeep per ha a year,
+    ``κ δ_c`` per year, ``upsilon`` such that ``upsilon n / δ_c`` is per year. Off by default."""
+
+    efficiency: Param = 2.64e-3
+    """``upsilon`` (【仮置】, docs/p7-cap.md §2d)."""
+    upkeep: Param = 165.0
+    """``δ_c`` (person-days/ha/yr, docs/p7-cap.md §2d)."""
+    reversion: Param = 1.0 / (165.0 * 25.0)
+    """``κ`` (``κ δ_c = 1 / τ_s``, docs/p7-cap.md §2d)."""
+
+
+INTENSITY: Final = "cultivation_intensity"
+"""State: the cultivation intensity ``A`` per node, ``(N,)`` (:class:`IntensityParams`;
+dimensionless, how continuously the arable land is worked)."""
+
+
+INFIELD: Final = "infield_cropland"
+"""State: the planted share of the node's area where the local intensity is at least
+:attr:`InfieldParams.infield_intensity` (the infield), ``(N,)`` (:class:`InfieldParams`)."""
+
+
+@dataclass(frozen=True)
+class InfieldParams:
+    """``∂δ/∂S`` (the owner's remark 2026-12-19, ``docs/p7-cap.md`` §2n): the upkeep of a
+    field rises with its distance ``d`` from the settlement, ``δ(d) = δ_c u (1 + d/d₀)``
+    (``u`` the node's steep factor). The farm persons ``N`` of a node live in ``N / m``
+    settlements of ``m``; each works a disc of area ``s_e`` (at most the walking territory
+    ``π d_max²`` or the node's land per settlement) with the labour density
+    ``ℓ(s) ∝ 1/δ̂(s)²`` that maximises the planted area of one crop, so the local
+    intensity is ``A(s) = A₀ / δ̂(s)²`` (``δ̂ = δ/δ_c``); the edge ``s_e`` maximises the
+    food of the year (proportional planting shares at each point). ``A₀`` follows
+    :func:`stock_step` toward its target. Off by default."""
+
+    settlement: float = 100.0
+    """``m``: farm persons per settlement."""
+    reach_km: float = 1.0
+    """``d₀`` (km): the distance at which the upkeep doubles."""
+    territory_km: float = 5.0
+    """``d_max`` (km): the walking limit of a settlement's fields."""
+    grid: int = 32
+    """Rings of the disc (the first inside ``1e-5`` of the territory, then geometric)."""
+    infield_intensity: float = 0.66
+    """``A`` at or above which a field counts as infield (the diagnostic :data:`INFIELD`)."""
+
+    def __post_init__(self) -> None:
+        if self.settlement <= 0 or self.reach_km <= 0 or self.territory_km <= 0:
+            raise ValueError("settlement, reach_km and territory_km must be > 0")
+        if self.grid < 2:
+            raise ValueError(f"grid must be >= 2, got {self.grid}")
+
+
+def infield_plant(
+    workers: NDArray[np.float64],
+    omega_km2: NDArray[np.float64],
+    potential: NDArray[np.float64],
+    thresholds: NDArray[np.float64],
+    steep: NDArray[np.float64],
+    previous: NDArray[np.float64] | None,
+    stock: StockParams,
+    infield: InfieldParams,
+    dt: float = 1.0,
+    width: bool = False,
+    fertility: NDArray[np.float64] | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
+    ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
+
+    ``workers`` farm persons, ``omega_km2`` the area ``Ω``, ``potential`` ``(K, N)`` the
+    crops' food on all of ``Ω`` (the proportional weights), ``thresholds`` ``g_i``,
+    ``steep`` the node's upkeep factor ``u``. With ``k² = upsilon / (κ δ_c²)`` (``A*² / n``
+    of :func:`stock_step`) and ``J(s_e) = ∫₀^{s_e} δ̂⁻² ds``, the budget gives the target
+    ``A₀*² = k² m / J(s_e)``. ``width``: the per-crop width ``h_i`` (:func:`~eranshahr.
+    systems.fallow.crop_sigma`); ``fertility`` ``θ`` ``(N,)`` (1/yr): ``A₀`` follows
+    :func:`~eranshahr.systems.fallow.intensity_step` and the target is ``A₀*`` with ``θ``
+    (``None``: :func:`stock_step`, as before)."""
+    w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
+    om = np.asarray(omega_km2, dtype=np.float64)
+    pot = np.asarray(potential, dtype=np.float64)
+    g = np.asarray(thresholds, dtype=np.float64)[:, None]
+    k_crops, n = pot.shape
+    from eranshahr.engine.system import param
+
+    eff, d_c, rev = (float(param(x)) for x in (stock.efficiency, stock.upkeep, stock.reversion))
+    k2 = eff / (rev * d_c**2)
+    m = float(infield.settlement)
+    planted = np.zeros((k_crops, n))
+    infield_share = np.zeros(n)
+    prev = None if previous is None else np.asarray(previous, dtype=np.float64)
+    act = np.flatnonzero((w_n > 0) & (om > 0) & (pot > 0).any(axis=0))
+    theta = None if fertility is None else np.clip(np.asarray(fertility, dtype=np.float64), 0, None)
+
+    def step(target: NDArray[np.float64]) -> NDArray[np.float64]:
+        if theta is None:
+            return stock_step(prev, target, eff, d_c, rev, dt)
+        from eranshahr.systems.fallow import intensity_step
+
+        return intensity_step(prev, target, eff, d_c, rev, theta, dt)
+
+    if not len(act):
+        target = np.zeros(n)
+        a_out = step(target)
+        return planted, a_out, infield_share
+    settlements = w_n[act] / m
+    territory = np.minimum(np.pi * infield.territory_km**2, om[act] / settlements)
+    gg = infield.grid
+    # the share of the territory inside ring j: 0, then geometric from 1e-5 to 1 (the
+    # best disc of a small settlement is a tiny share of a walking territory)
+    edges = np.concatenate(([0.0], np.geomspace(1e-5, 1.0, gg)))
+    s_lo = edges[:-1, None] * territory[None, :]
+    s_hi = edges[1:, None] * territory[None, :]
+    ds = s_hi - s_lo  # (G, n_act)
+    d_mid = np.sqrt(0.5 * (s_lo + s_hi) / np.pi)
+    dhat = np.asarray(steep, dtype=np.float64)[act][None, :] * (1.0 + d_mid / infield.reach_km)
+    q = ds / dhat**2
+    big_j = np.cumsum(q, axis=0)  # J at each edge (G, n_act)
+    p_a = pot[:, act]
+
+    def rings(a_centre: NDArray[np.float64], e: NDArray[np.int64]) -> Any:
+        a_loc = a_centre[None, :] / dhat**2
+        inside = np.arange(gg)[:, None] <= e[None, :]
+        a_loc = np.where(inside, a_loc, 0.0)
+        if width:
+            from eranshahr.systems.fallow import crop_sigma
+
+            sig = crop_sigma(a_loc[None, :, :], g[:, :, None], True)
+        else:
+            sig = np.clip(a_loc[None, :, :] - g[:, :, None], 0.0, 1.0)  # (K, G, n_act)
+        pk = p_a[:, None, :] * sig
+        tot = pk.sum(axis=0)
+        w = np.where(tot > 0, pk / np.where(tot > 0, tot, 1.0), 0.0)
+        share = w * sig  # planted share of each ring's land per crop
+        return a_loc, share
+
+    best = np.full(len(act), -1.0)
+    best_e = np.zeros(len(act), dtype=np.int64)
+    th_act = None if theta is None else theta[act]
+    for e in range(gg):
+        if th_act is None:
+            a_c = np.sqrt(k2 * m / big_j[e])
+        else:  # A₀* of Ȧ = a/A + θ - bA, a/b = k² m/J
+            b = rev * d_c
+            a_c = (th_act + np.sqrt(th_act**2 + 4.0 * b * b * k2 * m / big_j[e])) / (2.0 * b)
+        _, share = rings(a_c, np.full(len(act), e))
+        food = (p_a[:, None, :] * share * ds[None, :, :]).sum(axis=(0, 1))
+        better = food > best
+        best = np.where(better, food, best)
+        best_e = np.where(better, e, best_e)
+    density = np.zeros(n)  # the labour per km² of the chosen disc, ``m / J``: A₀*² = k² m/J
+    density[act] = m / big_j[best_e, np.arange(len(act))]
+    a_out = step(density)
+    a_loc, share = rings(a_out[act], best_e)
+    area = (share * ds[None, :, :]).sum(axis=1) * settlements[None, :]
+    planted[:, act] = area / om[act][None, :]
+    inner = (a_loc >= infield.infield_intensity)[None, :, :]
+    infield_share[act] = (share * ds[None, :, :] * inner).sum(axis=(0, 1)) * settlements / om[act]
+    return planted, a_out, infield_share
+
+
+@dataclass(frozen=True)
+class IntensityParams:
+    """The owner's equation read with ``A`` as a cultivation intensity (2026-12-19,
+    ``docs/p7-cap.md`` §2f): ``A`` follows :func:`stock_step` with ``n`` the crop labour
+    per km² of arable land; crop ``i`` is planted on the share ``w_i clamp(A - g_i, 0, 1)``
+    of the arable land, with ``w`` (``Σ w ≤ 1``) the food-maximising planting shares of
+    the year (:func:`plant_shares`). Off by default."""
+
+    stock: StockParams = field(default_factory=lambda: StockParams())
+    """``upsilon``, ``δ_c`` and ``κ`` of the equation."""
+    thresholds: Mapping[str, float] = field(default_factory=dict)
+    """``g_i`` by livelihood name (dimensionless; missing: 0)."""
+    planting: str = "optimal"
+    """How ``w`` is set: ``"optimal"`` (the food-maximising shares, :func:`plant_shares`,
+    §2f) or ``"proportional"`` (the owner's rule, §2h: ``w_i = p_i / Σ p_k`` with
+    ``p_i = c_i clamp(A - g_i, 0, 1)``, ``c_i`` the persons a km² of crop ``i`` feeds)."""
+
+    over: str = "arable"
+    """``Ω``: ``"arable"`` (the gentle ice-free land, §2f-§2h) or ``"land"`` (the owner's
+    reading, §2i: the ice-free land of the node, ``A`` uniform on it; on its steep share,
+    slope ``≥ 0.15``, crop ``i`` needs ``A > g_i + steep_shift``)."""
+    steep_shift: float = 0.66
+    """``Δg`` of the steep share with ``over="land"`` (【仮置】, §2i; withdrawn, §2j)."""
+    steep_upkeep: float | None = None
+    """With ``over="land"``: ``f``, the upkeep of the steep share (slope ``≥ 0.15``) over
+    the gentle share's (§2j). The node's upkeep is ``δ_c (s_g + (1 - s_g) f)`` and no
+    threshold shift is used; ``None``: the threshold shift :attr:`steep_shift`."""
+
+    infield: InfieldParams | None = None
+    """``∂δ/∂S`` (§2n): the upkeep rises with the distance from the settlement and the
+    intensity is a profile within the node (:func:`infield_plant`; with
+    ``planting="proportional"``); ``None``: ``A`` uniform on ``Ω``."""
+
+    workers: str = "crops"
+    """``∂N``: ``"crops"`` (the crop labour, §2f) or ``"farm"`` (all the farm workers,
+    the owner's decision 2026-12-19, §2k), per km² of ``Ω``."""
+
+    fallow: Any = None
+    """The fallow of the crop systems (:class:`~eranshahr.systems.fallow.FallowParams`,
+    ``docs/p7-burn.md``): the planted share is the system land ``c_i`` and the food comes
+    from its cropped part ``P_i``; ``None``: all of it is cropped."""
+    burn: Any = None
+    """Burning (:class:`~eranshahr.systems.fallow.BurnParams`, ``docs/p7-burn.md``): the
+    vegetation of the unused land and the fertility ``θ`` its burning adds to ``Ȧ`` (the
+    previous year's burning); ``None``: no ``θ``."""
+    width: bool = False
+    """``h_i = |1 - g_i|`` (``docs/p7-notation.md``): crop ``i`` covers its share at
+    ``σ((A - g_i)/h_i)`` (a step at ``g_i = 1``); ``False``: ``σ(A - g_i)``."""
+
+    def __post_init__(self) -> None:
+        if self.workers not in ("crops", "farm"):
+            raise ValueError(f"workers must be 'crops' or 'farm', got {self.workers!r}")
+        if self.over not in ("arable", "land"):
+            raise ValueError(f"over must be 'arable' or 'land', got {self.over!r}")
+        if self.planting not in ("optimal", "proportional"):
+            raise ValueError(f"planting must be 'optimal' or 'proportional', got {self.planting!r}")
 
 
 @dataclass(frozen=True)
@@ -76,6 +304,20 @@ class CroplandParams:
     are shares: ``"cropland"`` (G4's rule: the water goes to the cropland first, so a
     small cropland with ample runoff is watered whole) or ``"arable"`` (the fields are
     spread over the arable land: the cropland's watered share is the arable land's)."""
+
+    arable_scale: Param | None = None
+    """Diagnostic only (``docs/p7-cap.md``; ``None``, the default: nothing changes): a
+    uniform factor on the arable share ``A`` (a stand-in for the land the climate and
+    slope allow but the soil does not; not a mechanism of the model)."""
+
+    stock: StockParams | None = None
+    """The owner's candidate (``docs/p7-cap.md`` §5; ``None``, the default: the rule
+    above): the cropland is a stock moved by opening and abandonment, :func:`stock_step`,
+    in place of the area the labour works."""
+
+    intensity: IntensityParams | None = None
+    """The owner's equation with ``A`` the cultivation intensity (``docs/p7-cap.md`` §2f;
+    ``None``, the default: the rule above). Replaces the worked area and :attr:`stock`."""
 
     def __post_init__(self) -> None:
         if self.water not in ("cropland", "arable"):
@@ -140,6 +382,62 @@ def cropland_step(
     r = np.where(target > prev, rate(clearing_years), rate(abandon_years))
     out: NDArray[np.float64] = prev + (target - prev) * r
     return out
+
+
+def stock_step(
+    previous: NDArray[np.float64] | None,
+    labour_density: NDArray[np.float64],
+    efficiency: float,
+    upkeep: float | NDArray[np.float64],
+    reversion: float,
+    dt: float = 1.0,
+) -> NDArray[np.float64]:
+    """One step of ``dA/dt = (upsilon / δ_c) n / A - κ δ_c A`` (:class:`StockParams`), solved
+    exactly: ``u = A²`` obeys ``du/dt = 2 upsilon n / δ_c - 2 κ δ_c u``, so ``u`` relaxes to
+    ``u* = upsilon n / (κ δ_c²)`` at the rate ``2 κ δ_c`` (``n`` held over the step; no
+    singularity at ``A = 0``). Not bounded here (the caller bounds by the arable share)."""
+    n = np.clip(np.asarray(labour_density, dtype=np.float64), 0.0, None)
+    d = np.asarray(upkeep, dtype=np.float64)  # a number, or per node (``δ_c(x)``)
+    if efficiency < 0 or np.any(d <= 0) or reversion <= 0:
+        raise ValueError("need efficiency >= 0, upkeep > 0 and reversion > 0")
+    u_star = efficiency * n / (reversion * d**2)
+    u0 = np.zeros_like(n) if previous is None else np.asarray(previous, dtype=np.float64) ** 2
+    decay = np.exp(-2.0 * reversion * d * dt)
+    out: NDArray[np.float64] = np.sqrt(u_star + (u0 - u_star) * decay)
+    return out
+
+
+def plant_shares(
+    log_c: NDArray[np.float64], alpha: NDArray[np.float64], iterations: int = 100
+) -> NDArray[np.float64]:
+    """The planting shares ``w`` ``(K, N)`` that maximise ``Σ_i c_i w_i^{a_i}`` with
+    ``w ≥ 0`` and ``Σ_i w_i = 1`` (concave, one solution): ``w_i = (a_i c_i / μ)^{1/(1-a_i)}``
+    with ``μ`` found by bisection on ``log μ``. ``log_c = -inf``: not a candidate (``w`` 0);
+    a node with no candidate gets ``w`` 0."""
+    a = np.asarray(alpha, dtype=np.float64)[:, None]
+    if np.any((a <= 0) | (a >= 1)):
+        raise ValueError("need 0 < a < 1")
+    ok = np.isfinite(log_c)
+    lac = np.where(ok, np.log(a) + np.where(ok, log_c, 0.0), 0.0)
+    any_ok = ok.any(axis=0)
+    lo = np.where(any_ok, np.where(ok, lac, np.inf).min(axis=0) - 200.0, 0.0)
+    hi = np.where(any_ok, np.where(ok, lac, -np.inf).max(axis=0) + 200.0, 0.0)
+
+    def total(x: NDArray[np.float64]) -> NDArray[np.float64]:
+        e = np.clip((lac - x[None, :]) / (1.0 - a), -700.0, 700.0)
+        out: NDArray[np.float64] = np.where(ok, np.exp(e), 0.0).sum(axis=0)
+        return out
+
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        big = total(mid) > 1.0
+        lo = np.where(big, mid, lo)
+        hi = np.where(big, hi, mid)
+    x = 0.5 * (lo + hi)
+    w = np.where(ok, np.exp(np.clip((lac - x[None, :]) / (1.0 - a), -700.0, 700.0)), 0.0)
+    tot = w.sum(axis=0)
+    w = np.where(tot[None, :] > 0, w / np.where(tot > 0, tot, 1.0)[None, :], 0.0)
+    return w
 
 
 def crop_keys(table: Sequence[Any]) -> tuple[str, ...]:
