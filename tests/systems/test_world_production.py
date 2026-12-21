@@ -464,3 +464,25 @@ def test_yield_ramp_dates() -> None:
     assert np.allclose(r[k], 0.5 * b[k])
     others = [i for i in range(len(NAMES)) if i != k]
     assert np.array_equal(r[others], b[others])
+
+
+def test_registered_yield_ramps() -> None:
+    """``docs/p7-yield.md`` §3.2: the registered ramps start at each key's first completion,
+    are 1 at 0 CE except maize (Turchin et al. 2021: 624 of 800 kg/ha) and give the maize
+    curve's 15 and 116 kg/ha at 3000 and 2000 BCE."""
+    from eranshahr.data.domestication import DOMESTICATION_CENTRES, first_year
+    from eranshahr.data.yield_ramp import YIELD_RAMPS
+    from eranshahr.systems.livelihoods_world import ramp_factor
+
+    for name, ramp in YIELD_RAMPS.items():
+        for key in ramp.points:
+            want = 0.7794 if key == "maize" else 1.0
+            assert ramp_factor(ramp, key, 0.0) == pytest.approx(want, abs=1e-4), (name, key)
+            if key != "maize":
+                assert ramp.points[key][0][0] == first_year(key, DOMESTICATION_CENTRES)
+    main = YIELD_RAMPS["main"]
+    assert set(main.points) == {"winter_cereals", "rice", "millet", "maize"}
+    assert ramp_factor(main, "maize", -3000.0) * 800 == pytest.approx(15.2, abs=0.1)
+    assert ramp_factor(main, "maize", -2000.0) * 800 == pytest.approx(115.6, abs=0.1)
+    assert ramp_factor(main, "maize", -6750.0) == ramp_factor(main, "maize", -3000.0)
+    assert ramp_factor(main, "rice", -4050.0) == pytest.approx(0.85)

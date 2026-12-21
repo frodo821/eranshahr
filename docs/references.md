@@ -1188,6 +1188,24 @@ Roder et al. 1995 *Agrofor. Syst.*・1997 *Weed Res.* は p7-cap の節にある
     potential for a catastrophic ecosystem shift in tropical dry forest. *PNAS*, 104, 20696–20701.
     https://doi.org/10.1073/pnas.0705005104
 
+### P7 yield：収量の立ち上がり `y_i(t)`（`docs/p7-yield.md` §2、2026-12-21 に Crossref で照合して読んだもの）
+
+上の節にある文献（Araus 2014、Preece 2017、Styring 2017、Fuller 2020、Zheng 2009、Qin & Fuller 2019、Turchin 2021、Fuller 2007、
+Fuller et al. 2009・2014・2021、Kennett 2017・2020、Benz 2001、Winchell 2017）から、この段で値を取った。読んだ所は
+`docs/p7-yield.md` §2.1。新しく足したもの：
+
+- Stevens, C. J., Zhuang, Y., & Fuller, D. Q. (2024). Millets, dogs, pigs and permanent settlement: productivity transitions in
+  Neolithic northern China. *Evolutionary Human Sciences*, 6, e44. https://doi.org/10.1017/ehs.2024.31 — pp. 4・8・13、Table 1
+  （UCL の PDF）。
+- Denham, T., Barton, H., Castillo, C., Crowther, A., Dotte-Sarout, E., Florin, S. A., et al. (2020). The domestication syndrome
+  in vegetatively propagated field crops. *Annals of Botany*, 125, 581–597. https://doi.org/10.1093/aob/mcz212 —
+  「Yield of the edible portion」（UCL の受理稿）。
+- Gros-Balthazard, M., Newton, C., Ivorra, S., Pierre, M.-H., Pintaud, J.-C., & Terral, J.-F. (2016). The domestication syndrome
+  in *Phoenix dactylifera* seeds: toward the identification of wild date palm populations. *PLOS ONE*, 11, e0152394.
+  https://doi.org/10.1371/journal.pone.0152394 — 考察（時の収量は無い）。
+- 読めなかったもの（数は使わない）：Fuller & Qin 2010、Fuller, Harvey & Qin 2007、Stevens & Fuller 2018、Kirkby 1973（Turchin を
+  通してだけ）、Tengberg 2012、Bray 1984・1986。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
