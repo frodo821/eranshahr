@@ -1756,6 +1756,13 @@ class ProductionSystem(System):
             digest.update(np.ascontiguousarray(known.known))
         if water_base is not None:
             digest.update(np.ascontiguousarray(water_base, dtype=np.float64))
+        ramp = getattr(p.world, "yield_ramp", None)
+        if ramp is not None:  # docs/p7-yield.md: y_i(t) changes the yields with the year
+            from eranshahr.systems.livelihoods_world import ramp_factor
+
+            digest.update(
+                repr(sorted((k, ramp_factor(ramp, k, ctx.t)) for k in ramp.points)).encode()
+            )
         key = digest.hexdigest()
         prc = np.asarray(samples[PRECIPITATION.name].values, dtype=np.float64)
         tmp = np.asarray(samples[TEMPERATURE.name].values, dtype=np.float64)
