@@ -482,6 +482,83 @@ def test_burn_per_area_divides_by_the_system_land() -> None:
     assert (th1 >= th0 - 1e-15).all()
 
 
+def _choice_kw(choice: bool, burnt_only: bool | None, burned: tuple[str, ...]) -> Any:
+    from eranshahr.systems.cropland import InfieldParams, IntensityParams
+    from eranshahr.systems.fallow import BurnParams, FallowParams, RegrowthParams
+
+    rho = RegrowthParams(rate=0.0666, dry=1.0, cold=1.0)
+    fp = FallowParams(cropping_years={"roots": 2.0, "milpa": 2.0},
+                      chi={"roots": 1.79, "milpa": 1.79}, regrowth=rho, choice=choice)  # fmt: skip
+    bp = None
+    if burnt_only is not None:
+        bp = BurnParams(conversion=1.0, burned=burned, regrowth=rho, per_area=True,
+                        burnt_only=burnt_only)  # fmt: skip
+    return IntensityParams(thresholds={"paddy": 0.0}, planting="proportional", workers="farm",
+                           infield=InfieldParams(), fallow=fp, burn=bp)  # fmt: skip
+
+
+def test_choice_shifts_planting_to_crops_without_fallow() -> None:
+    """docs/p7-choice.md: with ``φ`` in the weights the fallow crops (roots, milpa) get a
+    smaller share of the system land and the crops without fallow a larger one."""
+    from eranshahr.systems.fallow import CROPPED, FALLOW
+
+    crops = [lv.name for lv in WORLD_LIVELIHOODS if lv.labour_days is not None]
+    sw = [crops.index("roots"), crops.index("milpa")]
+    other = [i for i in range(len(crops)) if i not in sw]
+    out = []
+    for choice in (False, True):
+        sim = run(years=1.0, density=50e-6, labour_shares=None,
+                  cropland=CroplandParams(intensity=_choice_kw(choice, None, ())))  # fmt: skip
+        c = np.asarray(sim.state[CROPPED].value) + np.asarray(sim.state[FALLOW].value)
+        out.append(c)
+    frac = [c[:, sw].sum(axis=1) / c.sum(axis=1) for c in out]
+    assert (out[0][:, sw].sum(axis=1) > 0).all()
+    assert (out[0][:, other].sum(axis=1) > 0).all()
+    assert (frac[1] < frac[0]).all()
+
+
+def test_choice_needs_the_proportional_weights_without_infield() -> None:
+    import dataclasses
+
+    ip = dataclasses.replace(_choice_kw(True, None, ()), infield=None, planting="optimal")
+    with pytest.raises(ValueError, match="proportional"):
+        run(years=1.0, density=50e-6, labour_shares=None, cropland=CroplandParams(intensity=ip))
+
+
+def test_burnt_only_weights_the_fertility_by_the_burned_share() -> None:
+    """docs/p7-choice.md: ``burn_share`` is ``Σ_b c_b / Σ c``; the fertility in ``Ȧ`` is
+    ``s_b θ``, so the intensity is not larger than with all of ``θ``, and with every crop
+    burned the share is 1 where land is planted."""
+    from eranshahr.systems.cropland import INTENSITY
+    from eranshahr.systems.fallow import BURN_SHARE, CROPPED, FALLOW, FERTILITY
+
+    crops = [lv.name for lv in WORLD_LIVELIHOODS if lv.labour_days is not None]
+    sw = [crops.index("roots"), crops.index("milpa")]
+    sims = {}
+    for b in (False, True):
+        ip = _choice_kw(False, b, ("roots", "milpa"))
+        sims[b] = run(years=5.0, density=50e-6, labour_shares=None,
+                      cropland=CroplandParams(intensity=ip))  # fmt: skip
+    assert BURN_SHARE not in sims[False].state
+    on = sims[True]
+    c = np.asarray(on.state[CROPPED].value) + np.asarray(on.state[FALLOW].value)
+    s_b = np.asarray(on.state[BURN_SHARE].value)
+    want = np.where(c.sum(axis=1) > 0, c[:, sw].sum(axis=1) / c.sum(axis=1), 0.0)
+    assert np.allclose(s_b, want, rtol=1e-12, atol=0.0)
+    assert ((s_b > 0) & (s_b < 1)).any()
+    assert (np.asarray(on.state[FERTILITY].value) >= 0).all()
+    a_on = np.asarray(on.state[INTENSITY].value)
+    a_off = np.asarray(sims[False].state[INTENSITY].value)
+    assert (a_on <= a_off + 1e-12).all()
+    assert (a_on < a_off).any()
+    ip_all = _choice_kw(False, True, tuple(crops))
+    every = run(years=1.0, density=50e-6, labour_shares=None,
+                cropland=CroplandParams(intensity=ip_all))  # fmt: skip
+    ce = np.asarray(every.state[CROPPED].value) + np.asarray(every.state[FALLOW].value)
+    se = np.asarray(every.state[BURN_SHARE].value)
+    assert np.allclose(se[ce.sum(axis=1) > 0], 1.0)
+
+
 def test_infield_diagnostics_change_nothing() -> None:
     """docs/p7-theta.md: the edge and territory shares are diagnostics only."""
     from eranshahr.systems.cropland import (

@@ -1461,6 +1461,10 @@ class ProductionSystem(System):
                     )
 
                     self.outputs = (*self.outputs, CROPPED, FALLOW, VEGETATION, FERTILITY, OMEGA)
+                    if getattr(getattr(ip, "burn", None), "burnt_only", False):
+                        from eranshahr.systems.fallow import BURN_SHARE  # docs/p7-choice.md
+
+                        self.outputs = (*self.outputs, BURN_SHARE)
         if self.params.seasons is not None:  # docs/p7-cap.md §2k
             self.outputs = (*self.outputs, SUMMER_SHARES)
         self.step = 1.0
@@ -2298,10 +2302,15 @@ class ProductionSystem(System):
                 + (1.0 - a[:, None]) * np.log(he)
             )
         log_c = np.where(ok & np.isfinite(log_c), log_c, -np.inf)
+        phi = self._choice_factor(ctx, names, n)
+        if phi is not None and ip.planting != "proportional":
+            raise ValueError("the fallow in the crop choice needs planting='proportional'")
         if ip.planting == "proportional":
             # c_i = nu_i Λ_i / (need × arable km²): persons a km² of crop i feeds at the
             # reference labour; need and the area are common to a node, so w ~ Λ_i σ_i
             pk = np.where(ok, big_l * planted, 0.0)
+            if phi is not None:  # docs/p7-choice.md: p_i = y_i φ_i σ
+                pk = pk * phi
             tot = pk.sum(axis=0)
             w = np.where(tot[None, :] > 0, pk / np.where(tot > 0, tot, 1.0)[None, :], 0.0)
         else:
@@ -2361,6 +2370,10 @@ class ProductionSystem(System):
         steep = np.broadcast_to(np.asarray(upkeep, dtype=np.float64) / d_c, (n,))
         big_l, big_r = lam[crops], ref[crops]
         pot = np.where((big_l > 0) & (big_r > 0), big_l, 0.0)
+        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
+        phi = self._choice_factor(ctx, names, n)
+        if phi is not None:  # docs/p7-choice.md: p_i = y_i φ_i σ (the weights and the edge)
+            pot = pot * phi
         diag: dict[str, NDArray[np.float64]] | None = (
             {} if getattr(ip, "diagnostics", False) else None
         )
@@ -2381,7 +2394,6 @@ class ProductionSystem(System):
         tot = f.sum(axis=0)
         f = np.where(tot[None, :] > 1.0, f / np.where(tot > 1.0, tot, 1.0)[None, :], f)
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
-        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
         lam[crops] *= cropped
         ref[crops] *= cropped
@@ -2399,8 +2411,56 @@ class ProductionSystem(System):
         if FERTILITY in ctx.state:
             th = np.asarray(ctx.state[FERTILITY], dtype=np.float64)
             if th.shape == (n,):
+                if getattr(self.params.cropland.intensity.burn, "burnt_only", False):
+                    from eranshahr.systems.fallow import BURN_SHARE  # docs/p7-choice.md
+
+                    s_b = np.zeros(n)
+                    if BURN_SHARE in ctx.state:
+                        sb = np.asarray(ctx.state[BURN_SHARE], dtype=np.float64)
+                        if sb.shape == (n,):
+                            s_b = sb
+                    return th * s_b
                 return th
         return np.zeros(n)
+
+    def _fallow_taus(
+        self, ctx: SystemContext, names: list[str], n: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``τ_p`` and ``τ_f`` ``(K_c, N)`` of the crop systems (``docs/p7-burn.md``):
+        ``τ_p`` 1 and ``τ_f`` 0 where a crop has no fallow (or the fallow is off)."""
+        fp = self.params.cropland.intensity.fallow
+        kc = len(names)
+        tau_p = np.ones((kc, n))
+        tau_f = np.zeros((kc, n))
+        if fp is not None:
+            from eranshahr.systems.fallow import regrowth_rate
+
+            prc = np.asarray(ctx.values(PRECIPITATION.name), dtype=np.float64)
+            tmp = np.asarray(ctx.values(TEMPERATURE.name), dtype=np.float64)
+            rho_f = regrowth_rate(fp.regrowth, prc, tmp)
+            for i, nm in enumerate(names):
+                tp = fp.cropping_years.get(nm)
+                if tp is None:
+                    continue
+                tau_p[i] = tp
+                if fp.fallow_years is not None:
+                    tau_f[i] = float(fp.fallow_years.get(nm, 0.0))
+                else:
+                    tau_f[i] = float(fp.chi.get(nm, 0.0)) / rho_f
+        return tau_p, tau_f
+
+    def _choice_factor(
+        self, ctx: SystemContext, names: list[str], n: int
+    ) -> NDArray[np.float64] | None:
+        """``φ_i = τ_p/(τ_p + τ_{f,i})`` ``(K_c, N)`` for the crop choice
+        (:attr:`~eranshahr.systems.fallow.FallowParams.choice`, ``docs/p7-choice.md``);
+        ``None`` when the option (or the fallow) is off."""
+        fp = self.params.cropland.intensity.fallow
+        if fp is None or not getattr(fp, "choice", False):
+            return None
+        from eranshahr.systems.fallow import cropped_share
+
+        return cropped_share(*self._fallow_taus(ctx, names, n))
 
     def _fallow_burn(
         self, ctx: SystemContext, system: NDArray[np.float64], names: list[str]
@@ -2435,19 +2495,7 @@ class ProductionSystem(System):
                 p0, f0 = pa.T.copy(), fa.T.copy()
         prc = np.asarray(ctx.values(PRECIPITATION.name), dtype=np.float64)
         tmp = np.asarray(ctx.values(TEMPERATURE.name), dtype=np.float64)
-        tau_p = np.ones((kc, n))
-        tau_f = np.zeros((kc, n))
-        if fp is not None:
-            rho_f = regrowth_rate(fp.regrowth, prc, tmp)
-            for i, nm in enumerate(names):
-                tp = fp.cropping_years.get(nm)
-                if tp is None:
-                    continue
-                tau_p[i] = tp
-                if fp.fallow_years is not None:
-                    tau_f[i] = float(fp.fallow_years.get(nm, 0.0))
-                else:
-                    tau_f[i] = float(fp.chi.get(nm, 0.0)) / rho_f
+        tau_p, tau_f = self._fallow_taus(ctx, names, n)
         cropped, fallow, back = fallow_step(p0, f0, system, tau_p, tau_f, dt)
         out: dict[str, NDArray[np.float64]] = {
             CROPPED: np.ascontiguousarray(cropped.T),
@@ -2472,6 +2520,14 @@ class ProductionSystem(System):
                 c_b = (system * burned[:, None]).sum(axis=0)
                 theta = np.where(c_b > 0, theta / np.where(c_b > 0, c_b, 1.0), 0.0)
             out[FERTILITY] = theta
+            if getattr(bp, "burnt_only", False):  # docs/p7-choice.md: s_b = Σ_b c_b / Σ c
+                from eranshahr.systems.fallow import BURN_SHARE
+
+                c_all = system.sum(axis=0)
+                c_bb = (system * burned[:, None]).sum(axis=0)
+                out[BURN_SHARE] = np.where(
+                    c_all > 0, np.clip(c_bb / np.where(c_all > 0, c_all, 1.0), 0.0, 1.0), 0.0
+                )
         else:
             out[VEGETATION] = np.zeros(n)
             out[FERTILITY] = np.zeros(n)

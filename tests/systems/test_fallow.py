@@ -11,6 +11,7 @@ from eranshahr.systems.fallow import (
     RegrowthParams,
     chi,
     crop_sigma,
+    cropped_share,
     fallow_step,
     intensity_step,
     regrowth_rate,
@@ -64,6 +65,19 @@ def test_fallow_steady_state_is_ruthenberg_r() -> None:
     for _ in range(2000):
         p, f, _ = fallow_step(p, f, np.array([0.5]), 2.0, 25.0)
     assert p[0] / 0.5 == pytest.approx(2.0 / 27.0, rel=1e-9)
+
+
+def test_cropped_share_is_the_fallow_steady_state() -> None:
+    """docs/p7-choice.md: ``φ = τ_p/(τ_p + τ_f)`` is the steady state of the fallow
+    equations; 1 without fallow."""
+    phi = cropped_share(np.array([2.0, 2.0, 3.0]), np.array([25.0, 0.0, -1.0]))
+    assert phi[0] == pytest.approx(2.0 / 27.0, rel=1e-15)
+    assert phi[1] == 1.0
+    assert phi[2] == 1.0
+    p, f = np.array([0.4]), np.array([0.0])
+    for _ in range(2000):
+        p, f, _ = fallow_step(p, f, np.array([0.4]), 2.0, 25.0)
+    assert p[0] / 0.4 == pytest.approx(float(cropped_share(2.0, 25.0)), rel=1e-9)
 
 
 def test_fallow_limits() -> None:
