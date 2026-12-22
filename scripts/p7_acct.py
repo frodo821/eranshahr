@@ -185,7 +185,11 @@ def cmd_recompute(args: argparse.Namespace) -> None:
         share = np.where(om > 0, a_lab / np.where(om > 0, om, 1.0), 0.0)
         rec_p, lab_p = float((pc * om).sum()), float((share * pc * om).sum())
         rec_c, lab_c = float(((pc + fc) * om).sum()), float((share * (pc + fc) * om).sum())
+        # the same year's P on both sides (the implementation check I3): the saved P is the
+        # year before's, so where P changes within the year the two above are not exact
+        rec_n, lab_n = float((p_now * om).sum()), float((share * p_now * om).sum())
         res[f"{t:g}"] = {
+            "same_year_ratio_cropped": lab_n / rec_n if rec_n else None,
             "recorded_cropped_ha": rec_p / 1e4, "labour_cropped_ha": lab_p / 1e4,
             "ratio_cropped": lab_p / rec_p if rec_p else None,
             "recorded_system_ha": rec_c / 1e4, "labour_system_ha": lab_c / 1e4,
@@ -485,7 +489,7 @@ def judge(metrics: dict[str, Any], prefix: str, recompute: dict[str, Any] | None
         q["M1"] = band(r(pop("acct-m4"), pop(a)), "M1")
         q["M2"] = band(r(pop("acct-m4", "east_asia"), pop(a, "east_asia")), "M2")
     if recompute is not None:  # I3 (acct) and K1 (know), the static recomputation at -200
-        ra = recompute.get("acct", {}).get("-200", {}).get("ratio_cropped")
+        ra = recompute.get("acct", {}).get("-200", {}).get("same_year_ratio_cropped")
         q["I3"] = {"value": ra, "pass": ra is not None and abs(ra - 1.0) <= EXACT}
         rk = recompute.get("know", {}).get("-200", {}).get("ratio_cropped")
         q["K1"] = band(rk, "K1")
