@@ -22,6 +22,13 @@ groves) is shared the same way among ``canal`` (winter cereals), irrigated ``pad
 irrigated ``milpa``. So no m² is counted twice (the regional ``summer`` grows on the land
 of ``rain`` as a second crop; the global table has no ``summer``).
 
+**Whole-land mode** (``docs/p7-acct.md`` §3.1). With ``env.extra[WHOLE_LAND]`` set (the
+production's ``IntensityParams.land_once``) each crop gets the whole land of its pool
+instead of the ``v^m`` share, and when ``env.extra[LAND_PARTS]`` is a dict each crop's
+potential and area are recorded per land class (``RAINFED``, ``IRRIGATED``; streams,
+qanats and groves record none and are their own classes). The intensity's infield then
+shares each class's land once among its crops. Without the key nothing changes.
+
 **Crop availability.** Each crop's yield is multiplied by its layer
 ``crop_availability[<crop>]`` (:mod:`eranshahr.data.crop_ranges`: 0/1 by literature
 ranges); a missing layer counts as available everywhere. With the crop knowledge of P7-4
