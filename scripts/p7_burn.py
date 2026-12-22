@@ -91,8 +91,27 @@ VARIANTS: dict[str, dict[str, Any]] = {
                  "choice": True, "diagnostics": True, "yield": "lo"},
     "yield-hi": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
                  "choice": True, "diagnostics": True, "yield": "hi"},
+    # docs/p7-width.md: the width h_i on (the new main), and the global k² sweep
+    "width": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+              "choice": True, "diagnostics": True, "yield": "main", "width": True},
+    "width-k2x2": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                   "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                   "k2": 2.0},
+    "width-k2x4": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                   "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                   "k2": 4.0},
+    "width-k2x6.4": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                     "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                     "k2": 6.4},
+    # docs/p7-width.md §4.3: the roots' mature yield from the literature (range only)
+    "width-roots2": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                     "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                     "roots_yield": 0.20},
 }  # fmt: skip
-"""docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2 and docs/p7-yield.md §3."""
+"""docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
+docs/p7-width.md §3. ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
+factor, through ``upsilon`` (``κ`` and ``δ_c`` unchanged, so ``τ_s`` is the same);
+``roots_yield``: the roots' mature yield (kg/m², ``WorldLandParams.roots_yield``)."""
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
 BURN_SHARE = ("burn_share",)
 """docs/p7-choice.md: ``s_b`` (the variants with ``burnt_only``)."""
@@ -149,6 +168,13 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
     changes = {**changes, "burn_variant": variant, "extra_snapshots": extra}
     o = base.options
     ip = dataclasses.replace(o.cropland.intensity, **opts)
+    if spec.get("k2") is not None:  # docs/p7-width.md: k² × factor through upsilon
+        from eranshahr.engine.system import param
+
+        st = ip.stock
+        eff = float(param(st.efficiency)) * float(spec["k2"])
+        ip = dataclasses.replace(ip, stock=dataclasses.replace(st, efficiency=eff))
+        changes = {**changes, "k2_factor": float(spec["k2"])}
     new_opts = dataclasses.replace(o, cropland=dataclasses.replace(o.cropland, intensity=ip))
 
     class Burn(base):  # type: ignore[misc,valid-type]
@@ -160,12 +186,16 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
 
     ramp = YIELD_RAMPS[spec["yield"]]
     changes = {**changes, "yield_ramp": spec["yield"]}
+    roots = spec.get("roots_yield")
+    if roots is not None:  # docs/p7-width.md §4
+        changes = {**changes, "roots_yield": float(roots)}
+    more: dict[str, Any] = {} if roots is None else {"roots_yield": float(roots)}
 
     class Yield(Burn):  # docs/p7-yield.md
         def system_params(self, p: Any) -> dict[str, Any]:
             out: dict[str, Any] = super().system_params(p)
             prod = out["production"]
-            world = dataclasses.replace(prod.world, yield_ramp=ramp)
+            world = dataclasses.replace(prod.world, yield_ramp=ramp, **more)
             out["production"] = dataclasses.replace(prod, world=world)
             return out
 

@@ -18,7 +18,7 @@
 2. **主の設定**（所有者の決定、調整役から）：休閑 入、焼畑 入（`per_area`・`burnt_only`）、`FallowParams.choice`（`φ`）入、
    `ε` = 1【仮置】。コードの既定は切のまま。参照の変種はこの主の設定（`scripts/p7_burn.py` の `theta-both`）。
 3. 比べは全て Modal の中、同じ commit。前の段の出力とは同一性で比べない（マージしたコードは P7 の窓を変える）。
-4. `docs/p7-choice.md` §9：水田だけのノードの約 7 割が roots のまま（水田 / roots の収量の比が `crop_choice` の 5 乗で効き、
+4. `docs/p7-choice.md` §9：水田だけのノードの約 7 割が roots のまま（水田 / roots の収量の比が 5 乗（`crop_choice` = 4 に 1 を足した指数；p7-width で訂正、`docs/p7-choice.md` §5.1）で効き、
    中央値 0.459 対 境 1.21）。所有者はこれをこの段に入れた。**この段では収量の成熟の値は変えない**（`y_i(t)` は成熟の値への
    立ち上がりだけ）。
 
