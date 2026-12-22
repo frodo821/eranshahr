@@ -62,6 +62,9 @@
 
 ### 2.1 状態と中心（`src/eranshahr/systems/agriculture.py`）
 
+- （2026-12-22 の追記）作物の知識は一般の知識の層（`src/eranshahr/systems/knowledge.py`、`docs/p7-know.md`）の作物の
+  一つの例になった。既定の振る舞いは変わらない（ビット単位で同じ、`docs/p7-know.md` §7）。
+
 - `known_crops`（`KnownCrops`）：`keys`（`KNOWLEDGE_KEYS`、10 の鍵）、`known` `(N, K)` 0/1、`since` `(N, K)`（知られた年、
   未知は NaN）。一度知られたら失わない（【仮置】）。
 - 系 `CropKnowledge`（プラグイン名 `crop_knowledge`）は毎年、局所交換と移住の**後**に走る。中心の年（`1950 − BP`）が来た年に、

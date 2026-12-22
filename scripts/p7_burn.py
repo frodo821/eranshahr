@@ -107,9 +107,24 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "width-roots2": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
                      "choice": True, "diagnostics": True, "yield": "main", "width": True,
                      "roots_yield": 0.20},
+    # docs/p7-know.md: the general knowledge layer on the width main setting: the metal
+    # keys (tools) and the holder loss h_min (persons); "tools" False: crop keys only
+    "know": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+             "choice": True, "diagnostics": True, "yield": "main", "width": True,
+             "know": {"tools": True, "holder_min": 1.0}},
+    "know-noloss": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                    "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                    "know": {"tools": True, "holder_min": None}},
+    "know-loss": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                  "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                  "know": {"tools": False, "holder_min": 1.0}},
+    "know-h5": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                "know": {"tools": True, "holder_min": 5.0}},
 }  # fmt: skip
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
-docs/p7-width.md §3. ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
+docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
+(:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
 factor, through ``upsilon`` (``κ`` and ``δ_c`` unchanged, so ``τ_s`` is the same);
 ``roots_yield``: the roots' mature yield (kg/m², ``WorldLandParams.roots_yield``)."""
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
@@ -199,7 +214,29 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
             out["production"] = dataclasses.replace(prod, world=world)
             return out
 
-    return Yield, changes
+    know = spec.get("know")
+    if know is None:
+        return Yield, changes
+    know_opts = knowledge_options(Yield.options, know)
+
+    class Know(Yield):  # docs/p7-know.md
+        options = know_opts
+
+    return Know, {**changes, "know": dict(know)}
+
+
+def knowledge_options(options: Any, know: dict[str, Any]) -> Any:
+    """``options`` (``P7Options``) with the knowledge layer of ``docs/p7-know.md``: the
+    holder loss ``holder_min`` on the crop keys (and the tools), and the metal keys as a
+    second instance when ``tools``."""
+    from eranshahr.systems import CropKnowledgeParams
+    from eranshahr.systems.knowledge import tool_knowledge_params
+
+    h = know.get("holder_min")
+    tools = tool_knowledge_params(holder_min=h) if know.get("tools") else None
+    return dataclasses.replace(
+        options, crop_knowledge=CropKnowledgeParams(holder_min=h), tool_knowledge=tools
+    )
 
 
 def cmd_window(args: argparse.Namespace) -> None:
