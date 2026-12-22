@@ -198,7 +198,7 @@ def classify(
     return cause
 
 
-def cmd_straits(paths: DataPaths, levels: tuple[int, ...]) -> None:
+def cmd_straits(paths: DataPaths, levels: tuple[int, ...], arcs: str = "time") -> None:
     import p7_land
     import s0_sealevel as s0
     from eranshahr.ocean.globalfield import global_cache_dir
@@ -217,10 +217,10 @@ def cmd_straits(paths: DataPaths, levels: tuple[int, ...]) -> None:
     from p7_forage import load_coast
 
     t0 = time.perf_counter()
-    coast, keys = load_coast(paths, arcs="time", walk=True)
+    coast, keys = load_coast(paths, arcs=arcs, walk=True)
     ct, table, mesh = coast.crossings, coast.table, coast.mesh
     n = int(table.n_nodes)
-    prm = p7_land.crossing_params("time")
+    prm = p7_land.crossing_params(arcs)
     choice = CrossingChoice()
     edges = np.asarray(mesh.edges, dtype=np.int64)
     legacy = coastal_nodes(table, edges)
@@ -236,8 +236,11 @@ def cmd_straits(paths: DataPaths, levels: tuple[int, ...]) -> None:
     grid = s0.etopo60()
     nodes = np.asarray(mesh.nodes, dtype=np.float64)
     radius = float(mesh.radius)
+    from scipy.spatial import cKDTree
+
+    owners = cKDTree(nodes) if prm.islet_land == "foreign" else None
     lines = lines_of_pairs(nodes, allp[:, 0].astype(np.int32), allp[:, 1].astype(np.int32),
-                           grid, prm, radius)  # fmt: skip
+                           grid, prm, radius, owners)  # fmt: skip
     print(f"inputs {time.perf_counter() - t0:.0f} s: {len(allp)} pairs", flush=True)
     seeds = (OCEAN_SEED,)
     former, _d, _i = sea_masks(grid, 0.0, (*seeds, *MARGINAL_SEAS.values()))
@@ -345,8 +348,9 @@ def cmd_straits(paths: DataPaths, levels: tuple[int, ...]) -> None:
         }
         print(f"level {k}: {json.dumps(rec)}", flush=True)
     out["seconds"] = time.perf_counter() - t0
-    _write(paths, "straits.json", out)
-    _write(paths, "straits-detail.json", detail)
+    tag = "" if arcs == "time" else f"-{arcs}"
+    _write(paths, f"straits{tag}.json", out)
+    _write(paths, f"straits{tag}-detail.json", detail)
 
 
 def coast_lat(coast: Any) -> np.ndarray:
@@ -428,6 +432,221 @@ def cmd_drift(paths: DataPaths, merged: str, arcs: str) -> None:
                                                             "rows": rows})  # fmt: skip
 
 
+# ---------------------------------------------------------------------- rebuild metrics
+
+
+TABLE_COLUMNS = ("gap", "land", "flags", "era", "time", "month", "ok_months")
+REACH_LEVELS = (0, -60, -120)
+
+
+def _directed(arcs: dict[str, np.ndarray]) -> dict[str, int]:
+    st = arcs["month"] == -1
+    return {"table": int((~st).sum()), "strait": int(st.sum()), "all": len(st)}
+
+
+def cmd_tables(paths: DataPaths) -> None:
+    """The ``time2`` crossing table against the ``time`` table (rows per level, whether
+    every old row is kept with the same values; the times to a relative difference, as
+    a build of other levels differs in the last float32 bit, ``docs/p7-sea.md``) and the
+    routing's arcs of the two input sets (``time`` with the legacy strait rule, ``time2``
+    with the line water) at ℓ 200 km, 1.0 m/s, cap 48 h: table arcs, strait arcs, and
+    the groups of land components joined by crossings (``docs/p7-sea.md`` §5)."""
+    from eranshahr.sealevel.runtime import CrossingChoice
+    from p7_forage import load_coast
+
+    t0 = time.perf_counter()
+    old, okeys = load_coast(paths, arcs="time", walk=True)
+    new, nkeys = load_coast(paths, arcs="time2", walk=True)
+    a, b = old.crossings, new.crossings
+    n = int(old.table.n_nodes)
+    out: dict[str, Any] = {"inputs_time": okeys, "inputs_time2": nkeys,
+                           "rows": {"time": len(a.level), "time2": len(b.level)},
+                           "spec_time2": b.spec, "levels": {}}  # fmt: skip
+    kept_all, same_all, max_rel = True, True, 0.0
+    choice = CrossingChoice()
+    for lv in old.table.levels.tolist():
+        ra, rb = a._range(lv), b._range(lv)
+        ka = a.src[ra[0] : ra[1]].astype(np.int64) * n + a.dst[ra[0] : ra[1]]
+        kb = b.src[rb[0] : rb[1]].astype(np.int64) * n + b.dst[rb[0] : rb[1]]
+        pos = np.searchsorted(kb, ka)
+        pos = np.minimum(pos, max(len(kb) - 1, 0))
+        found = (kb[pos] == ka) if len(kb) else np.zeros(len(ka), bool)
+        kept = bool(found.all())
+        same = kept and all(
+            np.array_equal(getattr(a, c)[ra[0] : ra[1]], getattr(b, c)[rb[0] : rb[1]][pos])
+            for c in TABLE_COLUMNS
+            if c != "time"
+        )
+        rel = 0.0
+        if kept and len(ka):
+            ta = a.time[ra[0] : ra[1]].astype(np.float64)
+            tb = b.time[rb[0] : rb[1]][pos].astype(np.float64)
+            same &= bool(np.array_equal(np.isfinite(ta), np.isfinite(tb)))
+            fin = np.isfinite(ta) & np.isfinite(tb)
+            rel = float((np.abs(ta - tb)[fin] / np.abs(ta[fin])).max(initial=0.0))
+        kept_all &= kept
+        same_all &= same
+        max_rel = max(max_rel, rel)
+        rec: dict[str, Any] = {"rows_time": len(ka), "rows_time2": len(kb),
+                               "old_rows_kept": kept, "old_rows_same": same,
+                               "time_max_rel_diff": rel}  # fmt: skip
+        if lv in LEVELS:
+            ao, an = old.crossing_arcs(lv, choice), new.crossing_arcs(lv, choice)
+            rec["arcs_time"] = _directed(ao)
+            rec["arcs_time2"] = _directed(an)
+            comp = new.components(lv)
+            for name, arcs in (("time", ao), ("time2", an)):
+                rec[f"between_components_{name}"] = int(
+                    (comp[arcs["src"]] != comp[arcs["dst"]]).sum()
+                )
+            if lv in REACH_LEVELS:
+                rec["reach_time"] = reachability(old, lv, choice, np.zeros((0, 2), np.int64))
+                rec["reach_time2"] = reachability(new, lv, choice, np.zeros((0, 2), np.int64))
+        out["levels"][str(lv)] = rec
+    out["old_rows_kept"] = kept_all
+    out["old_rows_same"] = same_all
+    out["time_max_rel_diff"] = max_rel
+    out["seconds"] = time.perf_counter() - t0
+    for lv in LEVELS:
+        r = out["levels"][str(lv)]
+        print(lv, json.dumps({k: v for k, v in r.items()}), flush=True)
+    _write(paths, "tables.json", out)
+
+
+def cmd_drift_compare(paths: DataPaths, old: str, new: str) -> None:
+    """Per level and setting, the pairs both merged tables hold (stage 2 and the
+    rebuild), tallied with the walk components: the best month's 4-day target share,
+    its mean absolute difference and the pairs at or above 0.5 in each."""
+    import p7_sea
+    from eranshahr.sealevel.drift_arcs import DriftTable
+
+    rows = []
+    for level in p7_sea.STAGE2_LEVELS:
+        comp = p7_sea.table_inputs(paths, level, "time", "walk")["components"]
+        n = len(comp)
+        for i, (_prm, key) in enumerate(p7_sea.stage2_settings()):
+            ta = DriftTable.load(paths.cache_dir(old) / f"table-L{level}-{i}.npz")
+            tb = DriftTable.load(paths.cache_dir(new) / f"table-L{level}-{i}.npz")
+            ba, bb = _best(ta, comp), _best(tb, comp)
+            ka = ta.src.astype(np.int64) * n + ta.dst
+            kb = tb.src.astype(np.int64) * n + tb.dst
+            common, ia, ib = np.intersect1d(ka, kb, return_indices=True)
+            da, db = ba[ia], bb[ib]
+            rows.append({
+                "level": level, "key": list(key), "pairs_old": len(ka), "pairs_new": len(kb),
+                "common": len(common), "old_only": len(ka) - len(common),
+                "mean_abs_diff": float(np.abs(da - db).mean()) if len(common) else None,
+                "ge_0.5_old_common": int((da >= 0.5).sum()),
+                "ge_0.5_new_common": int((db >= 0.5).sum()),
+                "ge_0.5_new_all": int((bb >= 0.5).sum()),
+                "ge_0.5_new_only": int((np.delete(bb, ib) >= 0.5).sum()),
+            })  # fmt: skip
+            print(json.dumps(rows[-1]), flush=True)
+    _write(paths, "drift-compare.json", {"old": old, "new": new, "rows": rows})
+
+
+def _best(t: Any, comp: np.ndarray) -> np.ndarray:
+    """Per pair the best month's share of particles on the target's component in 4 days."""
+    pr = t.pair.astype(np.int64)
+    tgt = comp[t.dst[pr]] == comp[t.node.astype(np.int64)]
+    per = np.bincount(pr * 13 + t.month.astype(np.int64),
+                      weights=np.where(tgt, t.n4.astype(float), 0.0),
+                      minlength=len(t.src) * 13).reshape(len(t.src), 13)  # fmt: skip
+    out: np.ndarray = per.max(axis=1) / t.n_particles
+    return out
+
+
+# ---------------------------------------------------------------------- judge
+
+# pre-registered (docs/p7-sea.md §5, committed before the rebuild)
+LEGACY_ROWS = 11_022_272
+ROWS_BAND = (1.12, 1.60)  # time2 rows / time rows
+ARCS_BAND = (1.12, 1.60)  # table arcs within 48 h at 0 m, time2 / time
+STRAIT_R1 = {0: 1754, -20: 828, -40: 714, -60: 806, -80: 862, -100: 736, -120: 706}
+REACH_LEGACY = {0: (184, 865), -60: (219, 997), -120: (221, 1043)}
+REACH_SLACK = (5, 25)  # groups, nodes outside the largest group
+DRIFT_PAIRS_OLD = {0: 70_380, -50: 59_291, -100: 44_601, -120: 42_467}
+DRIFT_PAIRS_MAX = 1.6
+COMMON_GE05_TOL = 0.10
+COMMON_MAD_MAX = 0.03
+SPLIT_RATIO = {"vp=0.25": (0.75, 0.95), "vp=0": (0.70, 0.95)}
+LOST_BAND = (0.60, 0.80)
+TIME_REL_MAX = 1e-6
+
+
+def cmd_judge(paths: DataPaths) -> None:
+    """The pre-registered judgements (``docs/p7-sea.md`` §5) from ``tables.json``,
+    ``straits-time2.json``, ``drift-compare.json`` and the rebuild's ``summary.json``."""
+    d = paths.cache_dir(OUT)
+
+    def load(name: str) -> Any:
+        f = d / name
+        return json.loads(f.read_text()) if f.is_file() else None
+
+    res: list[dict[str, Any]] = []
+
+    def put(item: str, ok: bool | None, value: Any, want: str) -> None:
+        res.append({"item": item, "pass": ok, "value": value, "want": want})
+
+    tb = load("tables.json")
+    if tb is not None:
+        rows = tb["rows"]["time2"]
+        put("P2 rows", ROWS_BAND[0] <= rows / LEGACY_ROWS <= ROWS_BAND[1], rows,
+            f"{ROWS_BAND} x {LEGACY_ROWS}")  # fmt: skip
+        put("P3 old rows kept, same values", bool(tb["old_rows_kept"] and tb["old_rows_same"]
+            and tb["time_max_rel_diff"] <= TIME_REL_MAX),
+            [tb["old_rows_kept"], tb["old_rows_same"], tb["time_max_rel_diff"]],
+            f"kept, same, time rel <= {TIME_REL_MAX}")  # fmt: skip
+        a0 = tb["levels"]["0"]
+        r = a0["arcs_time2"]["table"] / a0["arcs_time"]["table"]
+        put("P4 table arcs 0 m", ARCS_BAND[0] <= r <= ARCS_BAND[1], r, str(ARCS_BAND))
+        for lv, want in STRAIT_R1.items():
+            got = tb["levels"][str(lv)]["arcs_time2"]["strait"]
+            put(f"P5 strait arcs {lv} m", got == want, got, str(want))
+        for lv, (g, o) in REACH_LEGACY.items():
+            rr = tb["levels"][str(lv)]["reach_time2"]
+            ok = rr["groups_all"] <= g + REACH_SLACK[0] and (
+                rr["nodes_outside_largest_all"] <= o + REACH_SLACK[1]
+            )
+            put(f"P6 reach {lv} m", ok, [rr["groups_all"], rr["nodes_outside_largest_all"]],
+                f"<= ({g}+{REACH_SLACK[0]}, {o}+{REACH_SLACK[1]})")  # fmt: skip
+    st = load("straits-time2.json")
+    if st is not None:
+        for lv, r in st["levels"].items():
+            c = r["cause_pairs"]
+            put(f"P7 strait causes {lv} m", set(c) <= {"no_60s_water"}, c, "only no_60s_water")
+    dc = load("drift-compare.json")
+    if dc is not None:
+        for r in dc["rows"]:
+            tag = f"{r['level']} m {r['key'][0]}"
+            put(f"D1 pairs {tag}", r["old_only"] == 0 and
+                r["pairs_new"] <= DRIFT_PAIRS_MAX * DRIFT_PAIRS_OLD[r["level"]]
+                and r["pairs_new"] >= DRIFT_PAIRS_OLD[r["level"]],
+                [r["pairs_new"], r["old_only"]],
+                f"[{DRIFT_PAIRS_OLD[r['level']]}, x{DRIFT_PAIRS_MAX}], old_only 0")  # fmt: skip
+            old, new = r["ge_0.5_old_common"], r["ge_0.5_new_common"]
+            ok = abs(new - old) <= COMMON_GE05_TOL * max(old, 1)
+            put(f"D2 common >=0.5 {tag}", ok, [old, new], f"within {COMMON_GE05_TOL:.0%}")
+            put(f"D3 common mean |diff| {tag}", r["mean_abs_diff"] <= COMMON_MAD_MAX,
+                r["mean_abs_diff"], f"<= {COMMON_MAD_MAX}")  # fmt: skip
+    sm_path = paths.cache_dir("runs/p7-sea-drift-merged") / "summary.json"
+    if sm_path.is_file():
+        sm = json.loads(sm_path.read_text())
+        for r in sm["settings"]:
+            tag = f"{r['level']} m {r['key'][0]}"
+            sp = r["split_best_month_4d"]
+            ratio = sp["held_out_reached"] / sp["best_same_particles_reached"]
+            lo, hi = SPLIT_RATIO[r["key"][0]]
+            put(f"D4 split held-out < selection {tag}", sp["held_out"] < sp["select"],
+                [sp["held_out"], sp["select"]], "held_out < select")  # fmt: skip
+            put(f"D5 split ratio {tag}", lo <= ratio <= hi, ratio, f"[{lo}, {hi}]")
+            put(f"D6 lost 7 d {tag}", LOST_BAND[0] <= r["lost_7d"] <= LOST_BAND[1],
+                r["lost_7d"], str(LOST_BAND))  # fmt: skip
+    for r in res:
+        print(f"{r['item']}: {'PASS' if r['pass'] else 'FAIL'} {r['value']} (want {r['want']})")
+    _write(paths, "judge.json", {"results": res})
+
+
 def sample_states_subset(lines: Any, states: np.ndarray, keep: np.ndarray) -> np.ndarray:
     """``states`` (per sample of ``lines``) of the lines where ``keep``."""
     s_keep = np.repeat(keep, np.diff(lines.offset))
@@ -446,11 +665,17 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("coast")
     sub.add_parser("linewater")
+    sub.add_parser("tables")
+    dc = sub.add_parser("drift-compare")
+    dc.add_argument("--old", default=STAGE2_MERGED)
+    dc.add_argument("--new", default="runs/p7-sea-drift-merged")
+    sub.add_parser("judge")
     dr = sub.add_parser("drift")
     dr.add_argument("--merged", default=STAGE2_MERGED)
     dr.add_argument("--arcs", default="time")
     s = sub.add_parser("straits")
     s.add_argument("--levels", type=int, nargs="+", default=list(LEVELS))
+    s.add_argument("--arcs", default="time")
     args = ap.parse_args()
     paths = DataPaths.default()
     if args.cmd == "coast":
@@ -459,8 +684,14 @@ def main() -> None:
         cmd_linewater(paths)
     elif args.cmd == "drift":
         cmd_drift(paths, args.merged, args.arcs)
+    elif args.cmd == "tables":
+        cmd_tables(paths)
+    elif args.cmd == "drift-compare":
+        cmd_drift_compare(paths, args.old, args.new)
+    elif args.cmd == "judge":
+        cmd_judge(paths)
     elif args.cmd == "straits":
-        cmd_straits(paths, tuple(args.levels))
+        cmd_straits(paths, tuple(args.levels), args.arcs)
 
 
 if __name__ == "__main__":

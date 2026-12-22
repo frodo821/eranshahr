@@ -25,6 +25,9 @@ def main() -> None:
     ap.add_argument("--every", type=float, default=600.0)
     ap.add_argument("--hours", type=float, default=36.0)
     ap.add_argument("--reports", default="runs/p7-drift-stage2-merged")
+    ap.add_argument(
+        "--merge-arg", action="append", default=[], help="an extra stage2-merge argument"
+    )
     args = ap.parse_args()
     from eranshahr_modal.backend import ModalExecutor
 
@@ -65,7 +68,8 @@ def main() -> None:
         if counts["done"] == len(args.run_dirs):
             say("all collected: merging")
             cmd = ["uv", "run", "python", "scripts/p7_sea.py", "stage2-merge", "--reports",
-                   args.reports, "--from", *(str(d) for d in args.run_dirs)]  # fmt: skip
+                   args.reports, *args.merge_arg,
+                   "--from", *(str(d) for d in args.run_dirs)]  # fmt: skip
             with (args.log_dir / "merge-log.txt").open("w") as f:
                 rc = subprocess.run(
                     ["/usr/bin/time", "-l", *cmd], stdout=f, stderr=subprocess.STDOUT
