@@ -144,6 +144,9 @@ def infield_plant(
     width: bool = False,
     fertility: NDArray[np.float64] | None = None,
     diagnostics: dict[str, NDArray[np.float64]] | None = None,
+    classes: NDArray[np.int64] | None = None,
+    class_share: NDArray[np.float64] | None = None,
+    weights: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
     ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
@@ -156,7 +159,16 @@ def infield_plant(
     systems.fallow.crop_sigma`); ``fertility`` ``θ`` ``(N,)`` (1/yr): ``A₀`` follows
     :func:`~eranshahr.systems.fallow.intensity_step` and the target is ``A₀*`` with ``θ``
     (``None``: :func:`stock_step`, as before). ``diagnostics``: a dict that receives
-    :data:`INFIELD_EDGE` and :data:`INFIELD_TERRITORY` (nothing else changes)."""
+    :data:`INFIELD_EDGE` and :data:`INFIELD_TERRITORY` (nothing else changes).
+
+    Land classes (``docs/p7-acct.md``; ``classes`` ``None``: one class, all of ``Ω``, as
+    before): row ``r`` of ``potential`` is a crop on the land class ``classes[r]``, which
+    covers ``class_share[classes[r]]`` ``(J, N)`` of ``Ω`` (spread evenly over the
+    territory); ``potential`` is then the food per unit area of that class. In each ring
+    the crops of a class share the class's land by ``w = p / Σ_class p`` and are planted on
+    ``w σ`` of it, so a class is never planted beyond its share. ``weights`` ``(K, N)``:
+    the ``p`` of the shares in place of ``potential`` (which stays the food of the edge
+    choice); ``None``: ``potential``."""
     w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
     om = np.asarray(omega_km2, dtype=np.float64)
     pot = np.asarray(potential, dtype=np.float64)
@@ -201,6 +213,16 @@ def infield_plant(
     q = ds / dhat**2
     big_j = np.cumsum(q, axis=0)  # J at each edge (G, n_act)
     p_a = pot[:, act]
+    cls = None if classes is None else np.asarray(classes, dtype=np.int64)
+    a_cls: Any = None
+    wt_a: Any = None
+    members: list[NDArray[np.int64]] = []
+    if cls is not None:  # docs/p7-acct.md: the land classes
+        if class_share is None or len(cls) != k_crops:
+            raise ValueError("classes need one class per row and class_share")
+        a_cls = np.asarray(class_share, dtype=np.float64)[cls][:, act]  # (K, n_act)
+        wt_a = p_a if weights is None else np.asarray(weights, dtype=np.float64)[:, act]
+        members = [np.flatnonzero(cls == j) for j in np.unique(cls)]
 
     def rings(a_centre: NDArray[np.float64], e: NDArray[np.int64]) -> Any:
         a_loc = a_centre[None, :] / dhat**2
@@ -212,6 +234,13 @@ def infield_plant(
             sig = crop_sigma(a_loc[None, :, :], g[:, :, None], True)
         else:
             sig = np.clip(a_loc[None, :, :] - g[:, :, None], 0.0, 1.0)  # (K, G, n_act)
+        if cls is not None:  # each class's land shared by its crops (docs/p7-acct.md)
+            pk = wt_a[:, None, :] * sig
+            tot = np.empty_like(pk)
+            for rows in members:
+                tot[rows] = pk[rows].sum(axis=0)[None, :, :]
+            w = np.where(tot > 0, pk / np.where(tot > 0, tot, 1.0), 0.0)
+            return a_loc, w * sig  # planted share of each ring's class land per row
         pk = p_a[:, None, :] * sig
         tot = pk.sum(axis=0)
         w = np.where(tot > 0, pk / np.where(tot > 0, tot, 1.0), 0.0)
@@ -228,6 +257,8 @@ def infield_plant(
             b = rev * d_c
             a_c = (th_act + np.sqrt(th_act**2 + 4.0 * b * b * k2 * m / big_j[e])) / (2.0 * b)
         _, share = rings(a_c, np.full(len(act), e))
+        if cls is not None:
+            share = share * a_cls[:, None, :]  # shares of the ring's land (docs/p7-acct.md)
         food = (p_a[:, None, :] * share * ds[None, :, :]).sum(axis=(0, 1))
         better = food > best
         best = np.where(better, food, best)
@@ -236,6 +267,8 @@ def infield_plant(
     density[act] = m / big_j[best_e, np.arange(len(act))]
     a_out = step(density)
     a_loc, share = rings(a_out[act], best_e)
+    if cls is not None:
+        share = share * a_cls[:, None, :]
     area = (share * ds[None, :, :]).sum(axis=1) * settlements[None, :]
     planted[:, act] = area / om[act][None, :]
     inner = (a_loc >= infield.infield_intensity)[None, :, :]
@@ -297,6 +330,21 @@ class IntensityParams:
     diagnostics: bool = False
     """Store :data:`INFIELD_EDGE` and :data:`INFIELD_TERRITORY` (with ``infield``; a
     diagnostic only, ``docs/p7-theta.md``). Off by default."""
+    land_once: bool = False
+    """``docs/p7-acct.md`` (with ``infield``): each crop's potential and reference labour
+    are its yield per m² on the land class it can use (rain-fed, irrigated; streams,
+    qanats and palm groves each their own), with no ``crop_choice`` sharing, and the
+    infield allocates each class's land among its crops once (``p = (y φ)^m σ``), so the
+    planted share is the land the food and the reference labour come from. ``False``
+    (default): the potentials on the land ``crop_choice`` gave each crop, times the
+    planted share."""
+    choice_exponent: Param = 1.0
+    """``m`` of ``p = (y φ)^m σ`` with :attr:`land_once` (1: the notation,
+    ``docs/p7-notation.md``; 4: ``crop_choice``'s sharpness on the per-m² yields)."""
+    inhabited_only: bool = False
+    """``docs/p7-acct.md``: no seed field and no burning where no farm person lives (the
+    vegetation regrows; ``docs/p7-burn.md``: no people, ``λ = 0``). ``False``
+    (default): the seed field wherever a crop is known, its clearing burned."""
 
     def __post_init__(self) -> None:
         if self.workers not in ("crops", "farm"):

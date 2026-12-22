@@ -95,7 +95,11 @@ from eranshahr.systems.livelihoods import (
 )
 
 __all__ = [
+    "IRRIGATED",
+    "LAND_PARTS",
+    "RAINFED",
     "SUMMER_RAIN_SHARE",
+    "WHOLE_LAND",
     "WORLD_LIVELIHOODS",
     "WorldLand",
     "WorldLandParams",
@@ -104,6 +108,16 @@ __all__ = [
     "ramp_factor",
 ]
 
+WHOLE_LAND: Final = "whole_land"
+"""``LandContext.extra`` flag (``docs/p7-acct.md``): the field crops do not share the
+cropland (no ``crop_choice``): each gets all of its rain-fed or irrigated land, so its
+potential is its yield on all the land it can use (the cultivation intensity then
+allocates that land once). Off unless set."""
+LAND_PARTS: Final = "land_parts"
+"""``LandContext.extra`` key (whole-land mode): a dict that receives, per field crop, its
+``(class, Λ, area)`` on each land class (:data:`RAINFED`, :data:`IRRIGATED`)."""
+RAINFED: Final = "rainfed"
+IRRIGATED: Final = "irrigated"
 SUMMER_RAIN_SHARE: Final = "summer_rain_share"
 """Layer: the summer-rain share ``r = P_wq / (P_wq + P_cq)`` (module docstring)."""
 FISH_SHELF_AREA: Final = "fish_shelf_area"
@@ -469,6 +483,8 @@ class WorldLand:
     # -- the shares of the cropland --------------------------------------------------------
 
     def _shares(self, yields: dict[str, NDArray[np.float64]]) -> dict[str, NDArray[np.float64]]:
+        if self.env.extra.get(WHOLE_LAND):  # docs/p7-acct.md: each crop on all of its land
+            return {k: np.where(v > 0, 1.0, 0.0) for k, v in yields.items()}
         m = param(self.p.crop_choice)
         top = np.max(np.stack(list(yields.values())), axis=0)
         scale = np.where(top > 0, top, 1.0)
@@ -499,6 +515,15 @@ class WorldLand:
         return {k: s * land for k, s in self._shares(y).items()}
 
 
+def _part(
+    e: LandContext, name: str, cls: str, lam: NDArray[np.float64], area: NDArray[np.float64]
+) -> None:
+    """Record one land class of a crop's potential (:data:`LAND_PARTS`, whole-land mode)."""
+    parts = e.extra.get(LAND_PARTS)
+    if parts is not None:
+        parts.setdefault(name, []).append((cls, lam, area))
+
+
 def _world(e: LandContext) -> WorldLand:
     w = e.world
     assert isinstance(w, WorldLand)
@@ -508,12 +533,14 @@ def _world(e: LandContext) -> WorldLand:
 def _rain(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     area = w.rainfed["rain"]
+    _part(e, "rain", RAINFED, w.v_rain * area, area)
     return w.v_rain * area, area
 
 
 def _canal(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     area = w.irrigated["canal"]
+    _part(e, "canal", IRRIGATED, w.v_canal * e.supply * area, area)
     return w.v_canal * e.supply * area, area
 
 
@@ -535,30 +562,37 @@ def _qanat(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
 def _paddy(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     rain, irr = w.rainfed["paddy"], w.irrigated["paddy"]
+    _part(e, "paddy", RAINFED, w.v_paddy_rain * rain, rain)
+    _part(e, "paddy", IRRIGATED, w.paddy_climate * e.supply * irr, irr)
     return w.v_paddy_rain * rain + w.paddy_climate * e.supply * irr, rain + irr
 
 
 def _millet(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     area = w.rainfed["millet"]
+    _part(e, "millet", RAINFED, w.v_millet * area, area)
     return w.v_millet * area, area
 
 
 def _roots(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     area = w.rainfed["roots"]
+    _part(e, "roots", RAINFED, w.v_roots * area, area)
     return w.v_roots * area, area
 
 
 def _milpa(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     rain, irr = w.rainfed["milpa"], w.irrigated["milpa"]
+    _part(e, "milpa", RAINFED, w.v_milpa * rain, rain)
+    _part(e, "milpa", IRRIGATED, w.milpa_climate * e.supply * irr, irr)
     return w.v_milpa * rain + w.milpa_climate * e.supply * irr, rain + irr
 
 
 def _andean(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     w = _world(e)
     area = w.rainfed["andean"]
+    _part(e, "andean", RAINFED, w.v_andean * area, area)
     return w.v_andean * area, area
 
 

@@ -121,12 +121,32 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "know-h5": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
                 "choice": True, "diagnostics": True, "yield": "main", "width": True,
                 "know": {"tools": True, "holder_min": 5.0}},
+    # docs/p7-acct.md: the land and labour accounting on the know main setting: the land
+    # allocated once (land_once, choice_m the exponent m of p = (y φ)^m σ), no seed field
+    # or fire where nobody lives (inhabited_only), the fallow history kept within a rule
+    # (pooled)
+    "acct": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+             "choice": True, "diagnostics": True, "yield": "main", "width": True,
+             "know": {"tools": True, "holder_min": 1.0},
+             "land_once": True, "inhabited_only": True, "pooled": True},
+    "acct-area": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                  "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                  "know": {"tools": True, "holder_min": 1.0}, "land_once": True},
+    "acct-burn": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                  "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                  "know": {"tools": True, "holder_min": 1.0},
+                  "inhabited_only": True, "pooled": True},
+    "acct-m4": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                "know": {"tools": True, "holder_min": 1.0},
+                "land_once": True, "inhabited_only": True, "pooled": True, "choice_m": 4.0},
 }  # fmt: skip
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
 factor, through ``upsilon`` (``κ`` and ``δ_c`` unchanged, so ``τ_s`` is the same);
-``roots_yield``: the roots' mature yield (kg/m², ``WorldLandParams.roots_yield``)."""
+``roots_yield``: the roots' mature yield (kg/m², ``WorldLandParams.roots_yield``).
+docs/p7-acct.md: ``land_once``, ``choice_m``, ``inhabited_only`` and ``pooled``."""
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
 BURN_SHARE = ("burn_share",)
 """docs/p7-choice.md: ``s_b`` (the variants with ``burnt_only``)."""
@@ -147,6 +167,7 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
             fallow_years=dict(FALLOW_YEARS) if const else None,
             regrowth=rho,
             **({"choice": True} if spec.get("choice") else {}),
+            **({"pooled": True} if spec.get("pooled") else {}),
         )
     if spec.get("burn") is not None:
         kw = {"per_area": True} if spec.get("per_area") else {}
@@ -157,6 +178,12 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
         out["width"] = True
     if spec.get("diagnostics"):
         out["diagnostics"] = True
+    if spec.get("land_once"):  # docs/p7-acct.md
+        out["land_once"] = True
+        if spec.get("choice_m") is not None:
+            out["choice_exponent"] = float(spec["choice_m"])
+    if spec.get("inhabited_only"):
+        out["inhabited_only"] = True
     return out
 
 
