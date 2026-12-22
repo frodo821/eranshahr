@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Protocol
 
 import numpy as np
 import shapely
@@ -305,7 +305,15 @@ def first_year(key: str, centres: Sequence[DomesticationCentre]) -> float:
     return min(years) if years else float("inf")
 
 
-def centre_nodes(centre: DomesticationCentre, mesh: Mesh) -> NDArray[np.intp]:
+class HasPolygon(Protocol):
+    """A centre's region (:class:`DomesticationCentre`,
+    :class:`~eranshahr.data.metallurgy.MetalCentre`)."""
+
+    @property
+    def polygon(self) -> shapely.Polygon: ...
+
+
+def centre_nodes(centre: HasPolygon, mesh: Mesh) -> NDArray[np.intp]:
     """The mesh nodes inside the centre's polygon (lon/lat of a sphere mesh; a planar
     mesh's own coordinates), or the node nearest its centroid if none is inside."""
     if mesh.is_sphere:

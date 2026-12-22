@@ -121,6 +121,7 @@ def cmd_window(args: argparse.Namespace) -> None:
     }
     series: dict[str, Any] = {}
     known: dict[str, Any] = {}
+    tools: dict[str, Any] = {}
     walls = []
     t = args.t0
     b = time.perf_counter()
@@ -136,6 +137,10 @@ def cmd_window(args: argparse.Namespace) -> None:
         rec["crop_share"].append(sh[:, crops].sum(axis=1).astype(np.float32))
         kc = sim.state["known_crops"].value
         rec["known"].append(np.asarray(kc.known, dtype=bool).any(axis=1))
+        if "known_tools" in sim.state:  # docs/p7-know.md: the metal keys, a bit per key
+            kt = sim.state["known_tools"].value
+            bits = np.asarray(kt.known, dtype=np.uint8) << np.arange(len(kt.keys), dtype=np.uint8)
+            rec.setdefault("tools", []).append(bits.sum(axis=1).astype(np.uint8))
         if abs((t - args.t0) % SERIES_EVERY) > 1e-6 and t < args.t1:
             continue
         walls.append((t, time.perf_counter() - b))
@@ -158,10 +163,26 @@ def cmd_window(args: argparse.Namespace) -> None:
             known[f"known@{t:g}"] = kc.known.copy()
             known["keys"] = np.array(kc.keys)
             np.savez_compressed(out / "known.npz", **known)
+            if "known_tools" in sim.state:  # docs/p7-know.md: can use and can make
+                kt = sim.state["known_tools"].value
+                tools[f"known@{t:g}"] = kt.known.copy()
+                if kt.make is not None:
+                    tools[f"make@{t:g}"] = kt.make.copy()
+                tools["keys"] = np.array(kt.keys)
+                np.savez_compressed(out / "tools.npz", **tools)
         print(f"t={t:g} {walls[-1][1]:.1f}s pop {obs['population']:.4g} crop persons "
               f"{obs['farm_crop_persons']:.4g} cropland {obs['cropland_km2']:.4g} km² "
               f"seasonal {obs.get('seasonal_nodes', '-')}", flush=True)  # fmt: skip
         (out / "series.json").write_text(json.dumps(series, indent=1) + "\n")
+    if "know" in changes:  # docs/p7-know.md: the final knowledge with its years
+        kc = sim.state["known_crops"].value
+        fin: dict[str, Any] = {"crop_keys": np.array(kc.keys), "crop_known": kc.known,
+                               "crop_since": kc.since}  # fmt: skip
+        if "known_tools" in sim.state:
+            kt = sim.state["known_tools"].value
+            fin.update(tool_keys=np.array(kt.keys), tool_known=kt.known, tool_since=kt.since,
+                       tool_make=kt.make, tool_make_since=kt.make_since)  # fmt: skip
+        np.savez_compressed(out / "final_knowledge.npz", **fin)
     stacked: dict[str, Any] = {k: np.stack(v) for k, v in rec.items()}
     np.savez_compressed(out / "trace.npz", **stacked)
     sim.write(out / "run")

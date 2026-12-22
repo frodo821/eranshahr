@@ -167,6 +167,15 @@ class P7Options:
     """P7-4's crop knowledge (``docs/p7-agri.md`` §7): production reads ``known_crops``,
     the exchange and migration record their flows, the :class:`CropKnowledge` system with
     its defaults runs after migration."""
+    crop_knowledge: Any = None
+    """The crop knowledge's parameters (a
+    :class:`~eranshahr.systems.agriculture.CropKnowledgeParams`; ``None``: its defaults),
+    with ``agriculture``."""
+    tool_knowledge: Any = None
+    """The tool knowledge (``docs/p7-know.md``): a
+    :class:`~eranshahr.systems.knowledge.KnowledgeParams` of the metal keys, run as a
+    second instance of the general knowledge layer after the crop knowledge (needs
+    ``agriculture``, whose flows it reads); ``None`` (the default): off."""
     cropland: Any = None
     """The cropland from farm labour (``docs/p7-crop.md``): a
     :class:`~eranshahr.systems.cropland.CroplandParams` (``None``: the cropland layer, 0)."""
@@ -363,7 +372,19 @@ class P7Foragers(Scenario):
         if type(self).options.agriculture:
             from eranshahr.systems import CropKnowledge, CropKnowledgeParams
 
-            farming = (CropKnowledge(CropKnowledgeParams()),)
+            farming = (CropKnowledge(o.crop_knowledge or CropKnowledgeParams()),)
+            if o.tool_knowledge is not None:
+                from eranshahr.systems.knowledge import Knowledge
+
+                farming = (
+                    *farming,
+                    Knowledge(
+                        o.tool_knowledge,
+                        after=("local_exchange", "migration", "crop_knowledge"),
+                    ),
+                )
+        elif o.tool_knowledge is not None:
+            raise ValueError("tool_knowledge needs agriculture (the flows it reads)")
         return (
             SeaLevelSystem(coast),
             ProductionSystem(sp["production"]),

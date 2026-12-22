@@ -1312,6 +1312,106 @@ Fuller et al. 2009・2014・2021、Kennett 2017・2020、Benz 2001、Winchell 20
   Beckerman 1987、Carneiro 1979a（Kramer 編）、Denevan 2001 の本、Hill & Kaplan 1989、Salisbury 1962、Arellano（*Indiana*、
   要旨だけ：北エクアドルの川の間 500–1500 年 ≤ 1.71 人/km²、書誌は要確認）。
 
+### P7 know：金属の道具の中心と年、知識を失うこと（`docs/p7-know.md` §4・§5、2026-12-22 に Crossref で照合して読んだもの）
+
+下請けの調査が本文（または要旨：各項に記す）を読み、DOI は全て Crossref で第一著者・年・題・誌名・巻・頁を照合した。
+
+金属の道具（§4）：
+
+- Radivojević, M., & Roberts, B. W. (2021). Early Balkan metallurgy: origins, evolution and society, 6200–3700 BC. *Journal of
+  World Prehistory*, 34, 195–278. https://doi.org/10.1007/s10963-021-09155-7 — pp. 213・218・222・248。
+- Radivojević, M., Rehren, Th., Pernicka, E., et al. (2010). On the origins of extractive metallurgy: new evidence from Europe.
+  *Journal of Archaeological Science*, 37, 2775–2787. https://doi.org/10.1016/j.jas.2010.06.012 — 照合だけ（読まず）。
+- Radivojević, M., Rehren, Th., Kuzmanović-Cvetković, J., et al. (2013). Tainted ores and the rise of tin bronzes in Eurasia,
+  c. 6500 years ago. *Antiquity*, 87, 1030–1045. https://doi.org/10.1017/s0003598x0004984x — 要旨。
+- Roberts, B. W., Thornton, C. P., & Pigott, V. C. (2009). Development of metallurgy in Eurasia. *Antiquity*, 83, 1012–1022.
+  https://doi.org/10.1017/s0003598x00099312 — 要旨。
+- Garfinkel, Y., Klimscha, F., Shalev, S., et al. (2014). The beginning of metallurgy in the southern Levant: a late 6th
+  millennium CalBC copper awl from Tel Tsaf, Israel. *PLoS ONE*, 9, e92591. https://doi.org/10.1371/journal.pone.0092591 — 本文。
+- Pompeani, D. P., Steinman, B. A., Abbott, M. B., et al. (2021). On the timing of the Old Copper Complex in North America.
+  *Radiocarbon*, 63, 513–531. https://doi.org/10.1017/rdc.2021.7 — 要旨。
+- Bebber, M. R., & Key, A. J. M. (2022). Optimal linear estimation (OLE) modeling supports early Holocene (9000–8000 RCYBP)
+  copper tool production in North America. *American Antiquity*, 87, 267–283. https://doi.org/10.1017/aaq.2021.121 — 要旨・本文の一部。
+- Bebber, M. R., Key, A. J. M., Fisch, M., et al. (2019). The exceptional abandonment of metal tools by North American
+  hunter-gatherers, 3000 B.P. *Scientific Reports*, 9, 5756. https://doi.org/10.1038/s41598-019-42185-y — 本文。
+- Erb-Satullo, N. L. (2019). The innovation and adoption of iron in the ancient Near East. *Journal of Archaeological Research*,
+  27, 557–607. https://doi.org/10.1007/s10814-019-09129-6 — pp. 558・564・566–569。
+- Tewari, R. (2003). The origins of iron working in India: new evidence from the Central Ganga Plain and the Eastern Vindhyas.
+  *Antiquity*, 77, 536–544. https://doi.org/10.1017/s0003598x00092590 — 本文・表 1–2。
+- Liu, Y., & Wood, J. (2025). Questioning diversity (of iron) in the workplace: bloomery iron, cast iron, China and the …
+  *Internet Archaeology*, 69. https://doi.org/10.11141/ia.69.14 — 本文（題の後半は照合の切れ）。
+- Junius, H. *Nok Eisen: zentralnigerianische Eisenverhüttung in der Mitte des ersten Jahrtausends vor Christus*（博士論文、
+  Frankfurt）. https://doi.org/10.21248/gups.73974 — 要旨（年は Crossref に無い）。
+- Fagg Rackham, A., Franke, G., Junius, H., et al. (2017). Early West African iron smelting: the legacy of Taruga in light of
+  recent Nok research. *African Archaeological Review*, 34, 321–343. https://doi.org/10.1007/s10437-017-9262-2 — 要旨。
+- Clist, B. (2021). West-Central African diversity from the Stone Age to the Iron Age, continuities and transitions … In
+  *Africa, the Cradle of Human Diversity* (pp. 63–110). Brill. https://doi.org/10.1163/9789004500228_005 — pp. 75–77・96。
+- Clist, B. (2012). Vers une réduction des préjugés et la fonte des antagonismes: un bilan de l'expansion de la métallurgie du
+  fer … *Journal of African Archaeology*, 10, 71–84. https://doi.org/10.3213/2191-5784-10205 — 要旨。
+- Clist, B., Kaumba, M., et al. (2019). Kitala ware … Lower Congo. *African Archaeological Review*, 36, 455–477.
+  https://doi.org/10.1007/s10437-019-09356-8 ；Clist, B., Doucet, …, et al. (2025). The Sangha River interval … *African
+  Archaeological Review*, 42, 173–209. https://doi.org/10.1007/s10437-025-09626-8 — 要旨。
+- Alpern, S. B. (2005). Did they or didn't they invent it? Iron in sub-Saharan Africa. *History in Africa*, 32, 41–94.
+  https://doi.org/10.1353/hia.2005.0003 — 初めの頁だけ。
+- Humphris, J., & Scheibner, T. (2017). A new radiocarbon chronology for ancient iron production in the Meroe region of Sudan.
+  *African Archaeological Review*, 34, 377–413. https://doi.org/10.1007/s10437-017-9267-x — 要旨。
+- Eze-Uzomaka, P., Ngonadi, C., et al. (2024). Lejja archaeological site, southeastern Nigeria … *Heritage Science*, 12, 285.
+  https://doi.org/10.1186/s40494-024-01383-2 — 本文。
+- Van Grunderbeek, M.-C., Roche, E., et al. (1982). L'Âge du Fer ancien au Rwanda et au Burundi. *Journal des Africanistes*,
+  52, 5–58. https://doi.org/10.3406/jafr.1982.2122 — 要旨。
+- Lander, F., & Russell, T. (2018). The archaeological evidence for the appearance of pastoralism and farming in southern
+  Africa. *PLoS ONE*, 13, e0198941. https://doi.org/10.1371/journal.pone.0198941 — 本文・図 4。
+- Killick, D., van der Merwe, N. J., et al. (1988). Reassessment of the evidence for early metallurgy in Niger, West Africa.
+  *Journal of Archaeological Science*, 15, 367–394. https://doi.org/10.1016/0305-4403(88)90036-2 — 要旨。
+- Higham, C. F. W., Douka, K., & Higham, T. F. G. (2015). A new chronology for the Bronze Age of northeastern Thailand and its
+  implications for Southeast Asian prehistory. *PLoS ONE*, 10, e0137542. https://doi.org/10.1371/journal.pone.0137542 — 本文。
+- Shoda, S. (2010). Radiocarbon and archaeology in Japan and Korea … *Radiocarbon*, 52, 421–427.
+  https://doi.org/10.1017/s0033822200045471 — 本文。
+- Marchenko, Z. V., Svyatko, S. V., et al. (2017). Radiocarbon chronology of complexes with Seima-Turbino type objects …
+  *Radiocarbon*, 59, 1381–1397. https://doi.org/10.1017/rdc.2017.24 — 要旨。
+- Mei, J. (2003). Cultural interaction between China and Central Asia during the Bronze Age. *Proceedings of the British
+  Academy*, 121. https://doi.org/10.5871/bacad/9780197263037.003.0001 — 本文。
+- Eichler, A., Gramlich, G., et al. (2017). Ice-core evidence of earliest extensive copper metallurgy in the Andes 2700 years
+  ago. *Scientific Reports*, 7, 41855. https://doi.org/10.1038/srep41855 — 本文。
+- Aldenderfer, M., Craig, N. M., et al. (2008). Four-thousand-year-old gold artifacts from the Lake Titicaca basin, southern
+  Peru. *PNAS*, 105, 5002–5005. https://doi.org/10.1073/pnas.0710937105 — 要旨。
+- Mathieu, J. R., & Meyer, D. A. (1997). Comparing axe heads of stone, bronze, and steel: studies in experimental archaeology.
+  *Journal of Field Archaeology*, 24, 333–351. https://doi.org/10.1179/009346997792208122 — 要旨だけ（上の節では読めず）。
+  Mathieu, J. R. (2000). *Expedition*, 42(2)（Penn Museum、DOI 無し）— 本文（数なし）。
+- DOI 無し・本文：Kenoyer, J. M., & Miller, H. M.-L. (1999). Metal technologies of the Indus valley tradition in Pakistan and
+  western India. In V. C. Pigott (ed.), *The Archaeometallurgy of the Asian Old World*（書誌の細部は要確認）。Quéchon（c. 1995、
+  テルミット、版は要確認）p. 311。
+
+知識を失うこと（§5）：
+
+- Henrich, J. (2004). Demography and cultural evolution: how adaptive cultural processes can produce maladaptive losses—the
+  Tasmanian case. *American Antiquity*, 69, 197–214. https://doi.org/10.2307/4128416 — 本文（p. 203・205・付録）。
+- Vaesen, K., Collard, M., Cosgrove, R., & Roebroeks, W. (2016). Population size does not explain past changes in cultural
+  complexity. *PNAS*, 113, E2241. https://doi.org/10.1073/pnas.1520288113 — 本文・SI。返答 Henrich et al. (2016)
+  https://doi.org/10.1073/pnas.1610005113 、再返答 https://doi.org/10.1073/pnas.1613074113 — 本文。
+- Vaesen, K. (2012). *PLoS ONE*, 7, e40989. https://doi.org/10.1371/journal.pone.0040989 — 要旨・本文。
+- Aoki, K. (2018). On the absence of a correlation between population size and 'toolkit size' in ethnographic hunter-gatherers.
+  *Philosophical Transactions of the Royal Society B*, 373, 20170061. https://doi.org/10.1098/rstb.2017.0061 — 本文 §2–8。
+- Kline, M. A., & Boyd, R. (2010). Population size predicts technological complexity in Oceania. *Proceedings of the Royal
+  Society B*, 277, 2559–2564. https://doi.org/10.1098/rspb.2010.0452 — 本文・表 1。
+- Collard, M., Ruttle, A., Buchanan, B., & O'Brien, M. J. (2013). *PLoS ONE*, 8, e72628.
+  https://doi.org/10.1371/journal.pone.0072628 — 要旨（標本 40；Vaesen 2016 は 45：食い違い）。
+- Enquist, M., Strimling, P., Eriksson, K., et al. (2010). One cultural parent makes no culture. *Animal Behaviour*, 79,
+  1353–1362. https://doi.org/10.1016/j.anbehav.2010.03.009 — 本文。
+- Kolodny, O., Creanza, N., & Feldman, M. W. (2015). *PNAS*, 112, E6762. https://doi.org/10.1073/pnas.1520492112 — 要旨。
+- Boyd, R., Richerson, P. J., & Henrich, J. (2011). The cultural niche. *PNAS*, 108, 10918–10925.
+  https://doi.org/10.1073/pnas.1100290108 — 本文（極地のイヌイット）。
+- Arthur, W., Bennett, W., Stanush, P. L., & McNelly, T. L. (1998). Factors that influence skill decay and retention.
+  *Human Performance*, 11, 57–101. https://doi.org/10.1207/s15327043hup1101_3 — 要旨。
+- Rivers, W. H. R. (1912). The disappearance of useful arts. In *Festskrift tillegnad Edvard Westermarck* (pp. 109–130).
+  Helsingfors（DOI 無し）— 本文（Wikisource の写し）。
+- 照合だけ・要旨だけ：Wobst 1974 *Am. Antiq.* 39:147（10.2307/279579）；Marlowe 2005 *Evol. Anthropol.* 14:54
+  （10.1002/evan.20046）；Hamilton et al. 2007 *Proc. R. Soc. B* 274:2195（10.1098/rspb.2007.0564）；Powell, Shennan & Thomas
+  2009 *Science* 324:1298（10.1126/science.1170165）；Derex et al. 2013 *Nature* 503:389（10.1038/nature12774）；Lehmann, Aoki &
+  Feldman 2011（10.1098/rstb.2010.0313）；Fogarty et al. 2017 *Hum. Nat.* 28:39（10.1007/s12110-016-9275-6）；Mesoudi 2011
+  （10.1371/journal.pone.0018239）；Oota et al. 2005 *PLoS Biol.* 3:e71（10.1371/journal.pbio.0030071）；Collard, Buchanan &
+  O'Brien 2013 *Curr. Anthropol.* 54:S388（10.1086/673881）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
