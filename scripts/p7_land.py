@@ -182,7 +182,10 @@ def cmd_arcs(paths: DataPaths, levels: list[int] | None, cap: str = "gap") -> No
         out["fishing"] = str(fpath)
         out["fishing_s_per_level"] = [min(fish_s), float(np.median(fish_s)), max(fish_s)]
     print(json.dumps({k: v for k, v in out.items() if k != "spec"}, indent=1))
-    _write(paths, "arcs.json" if levels is None else "arcs-subset.json", out, cap)
+    name = "arcs.json" if levels is None else "arcs-subset.json"
+    if cap not in ("gap", "time"):  # its own report: the time table's stays (docs/p7-sea.md)
+        name = name.replace("arcs", f"arcs-{cap}")
+    _write(paths, name, out, cap)
 
 
 def load_products(
