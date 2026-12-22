@@ -310,8 +310,26 @@ Modal（環境 `staging`、1 コア、6 GiB、12 時間、プリエンプト可�
 
 ## 7. 同一性と確かめ（回す前）
 
-（§7 は確かめの後に書く）
+- **同一性**（`PYTHONHASHSEED=0`、17f9512 の中身で回した；台本 `data/cache/runs/p7know-id-logs/identity.sh`、記録 `out.log`）：
+  - 地域の 4 本（`p7know-id-regional` 対 `p7m-id-merged`）：**IDENTICAL**。
+  - 世界のシード 0（`p7know-id-world/members/members/seed-0` 対 `p7fix-id2-world/members/members/seed-0`）：**IDENTICAL**。
+  - **P7 の短い窓**（`width`、−7,200 → −6,900 年：冬作・家畜の中心が −7,050 年に立ち広がり始める）：この段の
+    `p7know-id-win` 対 main（2b318f3）で回した `p7know-id-base`：`run/` の全ての表と `snapshots.npz` が **IDENTICAL**（`run.json` は
+    指紋だけ違う）、`trace.npz`・`series.json`・`mass.npy` は**バイトで同じ**。上の二つの基準は作物の知識を使わないので、作物の
+    鍵の同一性はこの窓で確かめた（全長は K1）。
+- `make check`：**1632 passed、42 deselected**（ruff・mypy も通る；記録 `p7know-id-logs/check.log`）。新しい試験
+  `tests/systems/test_knowledge.py`（10）：金属の表、畑の担い手、作れるは中心だけ・使えるは広がる、牧畜は運ばない、持ち手の失いと
+  覚え直し・空いた中心、作物の失いの表、道具の系が作物の乱数を変えない、既定は切、hazard の枠。
+- **`know` の煙の試し**（手元、−1,200 → −700 年、新しい始まりなので値は意味を持たない；`p7know-smoke-know`）：出力
+  （`tools.npz`・`final_knowledge.npz`・`trace.npz` の `tools`・`crop_knowledge_loss`・`tool_knowledge`）と指標・判定の台本が動く
+  ことだけ確かめた。RSS 最大 3.74 GB、道具の系は 500 年で 2 秒。
+- 幽霊の診断（§2）は `scripts/p7_know.py ghost` で参照の実行から（読むだけ）。
 
 ## 8. 実行（Modal）
 
-（§8 は spawn の後に書く）
+- 5 本（§6.1）を Modal（環境 `staging`、1 コア、6 GiB、12 時間、プリエンプト可、シード 0、−7,200 → 0）。イメージの commit は
+  この §7 を足した登録の commit。名は `p7know-modal-<variant>`（新しい名）。
+- spawn は `data/cache/runs/p7know-modal-logs/spawn.sh <commit>`、集めるのは一つの自分で終わる背景の台本 `collect.sh`（この
+  worktree から、10 分ごと、上限 16 時間）。終われば `scripts/p7_know.py metrics`（`--ref` = `p7width-modal-width`）と `judge`。
+- 各本の spawn の時（`spawn.log`）と容器の始まり（`modal container list --env staging` の記録 `containers.log`、終わり −
+  `container_s`）を記録する。
