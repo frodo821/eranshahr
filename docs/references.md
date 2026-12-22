@@ -1256,6 +1256,62 @@ Fuller et al. 2009・2014・2021、Kennett 2017・2020、Benz 2001、Winchell 20
   https://doi.org/10.1007/s10745-009-9249-y 。読めなかったもの：Waddell 1972、Ruthenberg 1980、Coursey 1967、Nye & Greenland
   1960、Beckerman 1987、Hames & Vickers 1983、Conklin 1957 の原本、Koch の補足 Table S1。
 
+### P7 swid：湿った熱帯の焼畑の広がりを限ったもの（`docs/p7-swid.md` §4、2026-12-22 に Crossref で照合して読んだもの）
+
+上の節にある文献（Denevan 2003、Clement et al. 2015、Gross 1975、Saraydar & Shimada 1971）もこの段で読み直した（読んだ所は
+`docs/p7-swid.md` §4.1）。下請けの調査が本文を読み、DOI は全て Crossref で第一著者・年・題・誌名を照合した。新しく足したもの：
+
+- Carneiro, R. L. (1979). Forest clearance among the Yanomamö: observations and implications. *Antropológica*, 52, 39–76
+  （DOI 無し）。https://biblat.unam.mx/hevila/AntropologicaCaracas/1979/no52/2.pdf — pp. 41・59・68–72 頃（OCR の本文）。上の節の
+  「Carneiro 1979b」（Denevan の訳の二次）の原典。
+- Denevan, W. M. (2010 [1992]). Machados de pedra versus machados de metal: a ambiguidade da agricultura de coivara na Amazônia
+  pré-histórica (trad. D. P. Schaan & A. P. Schaan). *Amazônica – Revista de Antropologia*, 2(2), 358–370.
+  https://doi.org/10.18542/amazonica.v2i2.403 — pp. 361–367（Crossref の初めの頁は 314、PDF の刷りは 358–370：**食い違い**）。原文は
+  *Journal of the Steward Anthropological Society*, 20, 153–165 (1992)（読めず）。上の節の「Denevan 1992（書誌は要確認）」の書誌。
+- Halstead, P. (2018). Forest clearance and land use by early farmers in Europe: insights from north Greek oral history.
+  *Quaternary International*, 496, 42–50. https://doi.org/10.1016/j.quaint.2017.04.010 — §1–2（受理稿）。上の節の「Halstead 2018
+  （題は要確認）」の題はこれ（Crossref で照合）。
+- McMichael, C. H., Palace, M. W., Bush, M. B., et al. (2014). Predicting pre-Columbian anthropogenic soils in Amazonia.
+  *Proceedings of the Royal Society B*, 281, 20132475. https://doi.org/10.1098/rspb.2013.2475 — 要旨・Results（PMC）。
+- McMichael, C. H., Piperno, D. R., & Bush, M. B. (2015). Comment on Clement et al. 2015 'The domestication of Amazonia before
+  European conquest'. *Proceedings of the Royal Society B*, 282, 20151837. https://doi.org/10.1098/rspb.2015.1837 — 本文（PMC）。
+- Bush, M. B., Silman, M. R., de Toledo, M. B., et al. (2007). Holocene fire and occupation in Amazonia: records from two lake
+  districts. *Philosophical Transactions of the Royal Society B*, 362, 209–218. https://doi.org/10.1098/rstb.2006.1980 — 考察（PMC）。
+- Bush, M. B., Silman, M. R., McMichael, C., & Saatchi, S. (2008). Fire, climate change and biodiversity in Amazonia: a
+  Late-Holocene perspective. *Philosophical Transactions of the Royal Society B*, 363, 1795–1802.
+  https://doi.org/10.1098/rstb.2007.0014 — §2a、Fig. 1（PMC）。
+- Piperno, D. R., McMichael, C. N. H., Pitman, N. C. A., et al. (2021). A 5,000-year vegetation and fire history for tierra
+  firme forests in the Medio Putumayo-Algodón watersheds, northeastern Peru. *PNAS*, 118, e2022213118.
+  https://doi.org/10.1073/pnas.2022213118 — 序論・考察（PMC）。
+- Watling, J., Iriarte, J., Mayle, F. E., et al. (2017). Impact of pre-Columbian "geoglyph" builders on Amazonian forests. *PNAS*,
+  114, 1868–1873. https://doi.org/10.1073/pnas.1614359114 — 要旨・考察（PMC）。
+- Putz, F. E., et al. (2023). Tree felling with stone axes: pre-bending matters but feller sex does not. *Forests*, 14, 202.
+  https://doi.org/10.3390/f14020202 — Methods・Results。
+- Carneiro, R. L. (1970). A theory of the origin of the state. *Science*, 169, 733–738.
+  https://doi.org/10.1126/science.169.3947.733 — pp. 734–736、注 19。
+- Seidensticker, D., Hubau, W., Verschuren, D., et al. (2021). Population collapse in Congo rainforest from 400 CE urges
+  reassessment of the Bantu Expansion. *Science Advances*, 7, eabd8352. https://doi.org/10.1126/sciadv.abd8352 — 要旨・考察。
+- Garcin, Y., Deschamps, P., Ménot, G., et al. (2018). Early anthropogenic impact on Western Central African rainforests 2,600 y
+  ago. *PNAS*, 115, 3261–3266. https://doi.org/10.1073/pnas.1715336115 — 要旨・考察（PMC）。
+- 要旨だけ：DeBoer, W. R. (1981). Buffer zones in the cultural ecology of aboriginal Amazonia: an ethnohistorical approach.
+  *American Antiquity*, 46, 364–377. https://doi.org/10.2307/280216 （10.2307/280589 は別の書評）；Beckerman, S. (1979). The
+  abundance of protein in Amazonia: a reply to Gross. *American Anthropologist*, 81, 533–560.
+  https://doi.org/10.1525/aa.1979.81.3.02a00020 ；Chagnon, N. A., & Hames, R. B. (1979). Protein deficiency and tribal warfare in
+  Amazonia: new data. *Science*, 203, 910–913. https://doi.org/10.1126/science.570302 ；McMichael, C. H., et al. (2012). Sparse
+  pre-Columbian human habitation in western Amazonia. *Science*, 336, 1429–1431. https://doi.org/10.1126/science.1219982 ；
+  Piperno, D. R., McMichael, C., & Bush, M. B. (2015). *The Holocene*, 25, 1588. https://doi.org/10.1177/0959683615588374 。
+- 二次だけ（引いた文献の名指しで読んだ）：Townsend, W. H. (1969). Stone and steel tool use in a New Guinea society. *Ethnology*,
+  8, 199. https://doi.org/10.2307/3772981 （Carneiro 1979 の引用）；Denevan, W. M. (1996). A bluff model of riverine settlement in
+  prehistoric Amazonia. *Annals of the AAG*, 86, 654–681. https://doi.org/10.1111/j.1467-8306.1996.tb01771.x （Denevan 2003 の
+  要約）；Carneiro, R. L. (1960). In *Men and Cultures*. https://doi.org/10.9783/9781512819526-037 （Denevan 2003 の引用）；
+  Colchester 1984（10.1007/bf01540593、Denevan 2010 の引用）。
+- 照合したが読めなかったもの：Meggers, B. J. (1954). *American Anthropologist*, 56. https://doi.org/10.1525/aa.1954.56.5.02a00060 ；
+  Levis et al. 2018（10.3389/fevo.2017.00171）；Mathieu & Meyer 1997（10.1179/009346997792208122）；Saraydar & Shimada 1973
+  （10.2307/279722）；Sombroek et al. 2001 *Ambio* 30（10.1579/0044-7447-30.7.388）；Piperno et al. 2019 *Anthropocene*
+  （10.1016/j.ancene.2019.100211）；Piperno et al. 2024 *Quat. Int.* 691（10.1016/j.quaint.2024.01.011）。DOI 無し・読めず：
+  Beckerman 1987、Carneiro 1979a（Kramer 編）、Denevan 2001 の本、Hill & Kaplan 1989、Salisbury 1962、Arellano（*Indiana*、
+  要旨だけ：北エクアドルの川の間 500–1500 年 ≤ 1.71 人/km²、書誌は要確認）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）
