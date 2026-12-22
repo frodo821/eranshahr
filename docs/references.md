@@ -1206,6 +1206,56 @@ Fuller et al. 2009・2014・2021、Kennett 2017・2020、Benz 2001、Winchell 20
 - 読めなかったもの（数は使わない）：Fuller & Qin 2010、Fuller, Harvey & Qin 2007、Stevens & Fuller 2018、Kirkby 1973（Turchin を
   通してだけ）、Tengberg 2012、Bray 1984・1986。
 
+### P7 width：roots の成熟の収量と湿った熱帯の焼畑の密度（`docs/p7-width.md` §4、2026-12-22 に Crossref で照合して読んだもの）
+
+上の節にある文献（Rappaport 1968/1984、Carneiro 1961・1983、Sahlins 1972、Geertz 1963、FAO SB24、Pingali et al. 1987、Bogaard
+2004b）も使った。読んだ所は `docs/p7-width.md` §4.2・§4.4。下請けの調査が本文を読み、DOI は全て Crossref で題・第一著者・年を
+照合した。新しく足したもの：
+
+- **収量**：Hunt, R. C. (2000). Labor productivity and agricultural development: Boserup revisited. *Human Ecology*, 28,
+  251–277. https://doi.org/10.1023/A:1007072120891 — pp. 255–256（Carneiro 1961 の数の二次）。Posey, D. A., Frechione, J.,
+  et al. (1984). Ethnoecology as applied anthropology in Amazonian development. *Human Organization*, 43, 95–107.
+  https://doi.org/10.17730/humo.43.2.908kp82611x0w860 — pp. 102–103（Frechione 1981・Smole 1976 の二次）。Fraser, J. A.,
+  Alves-Pereira, A., Junqueira, A. B., Peroni, N., & Clement, C. R. (2012). Convergent adaptations: bitter manioc cultivation
+  systems in fertile anthropogenic dark earths and floodplain soils in Central Amazonia. *PLOS ONE*, 7, e43636.
+  https://doi.org/10.1371/journal.pone.0043636 — Table 1・Methods。Abrell, T., Naudin, K., Bianchi, F. J. J. A., Aragão, D. V.,
+  Tittonell, P., & Corbeels, M. (2024). Shifting cultivation in decline. *Agriculture, Ecosystems & Environment*, 360, 108793.
+  https://doi.org/10.1016/j.agee.2023.108793 — §2.6・§3.7。Bourke, R. M., & Harwood, T. (eds.) (2009). *Food and Agriculture in
+  Papua New Guinea*. ANU E Press. https://doi.org/10.22459/FAPNG.08.2009 — §2.4（Tables 2.4.1–2.4.3）、Tables 1.10.2・1.11.1、
+  p. 43。Frossard, E., et al. (2017). The challenge of improving soil fertility in yam cropping systems of West Africa.
+  *Frontiers in Plant Science*, 8, 1953. https://doi.org/10.3389/fpls.2017.01953 — 本文（PMC）。Fresco, L. O. (1986).
+  *Cassava in Shifting Cultivation*. 学位論文、Wageningen / Royal Tropical Institute（DOI 無し）— Table 9.1 pp. 181–182、
+  pp. 185–186。Carneiro, R. L.「Kuikuru」. *Encyclopedia of World Cultures*（encyclopedia.com、DOI 無し、巻・年は見えない）。
+  FAO (1990). *Roots, Tubers, Plantains and Bananas in Human Nutrition*. Food and Nutrition Series 24（DOI 無し）— Tables 4.1・
+  4.4。USDA ARS (2016). *National Nutrient Database for Standard Reference*, Release 28（DOI 無し）— ABBREV。Tondeur, G. (1955).
+  Shifting cultivation in the Belgian Congo. *Unasylva*, 9(2)（DOI 無し）。
+- **密度**：Denevan, W. M. (1976). The aboriginal population of Amazonia. In *The Native Population of the Americas in 1492*
+  (pp. 205–234). University of Wisconsin Press（DOI 無し）；スペイン語訳 (1980). La población aborigen de la Amazonía en 1492.
+  *Amazonía Peruana*, 3(5), 3–41. https://doi.org/10.52980/revistaamazonaperuana.vi5.228 — Tables 7.1–7.3、pp. 12–25。
+  Denevan, W. M. (1992). The pristine myth. *Annals of the AAG*, 82, 369–385. https://doi.org/10.1111/j.1467-8306.1992.tb01965.x
+  — p. 370。Denevan, W. M. (2003). The native population of Amazonia in 1492 reconsidered. *Revista de Indias*, 63, 175–188.
+  https://doi.org/10.3989/revindias.2003.i227.557 — pp. 181–182、注 64・74。Denevan, W. M. (2014). Estimating Amazonian Indian
+  numbers in 1492. *Journal of Latin American Geography*, 13, 207–221. https://doi.org/10.1353/lag.2014.0036 （要旨だけ）。
+  Clement, C. R., Denevan, W. M., Heckenberger, M. J., et al. (2015). The domestication of Amazonia before European conquest.
+  *Proc. R. Soc. B*, 282, 20150813. https://doi.org/10.1098/rspb.2015.0813 — §4。Koch, A., Brierley, C., Maslin, M. M., &
+  Lewis, S. L. (2019). Earth system impacts of the European arrival and Great Dying in the Americas after 1492. *Quaternary
+  Science Reviews*, 207, 13–36. https://doi.org/10.1016/j.quascirev.2018.12.004 — p. 19、Table 2。McKey, D., Rostain, S.,
+  Iriarte, J., Glaser, B., et al. (2010). Pre-Columbian agricultural landscapes… *PNAS*, 107, 7823–7828.
+  https://doi.org/10.1073/pnas.0908925107 — 本文（PMC）。Meggers, B. J. (2008). Suposiciones de grandes y densas poblaciones
+  prehistóricas en la Amazonía… *Amazonía Peruana*, 15(31), 23–58. https://doi.org/10.52980/revistaamazonaperuana.vi31.48 —
+  pp. 43–44、Tabla 1。Arroyo-Kalin, M., & Riris, P. (2021). Did pre-Columbian populations of the Amazonian biome reach carrying
+  capacity during the Late Holocene? *Phil. Trans. R. Soc. B*, 376, 20190715. https://doi.org/10.1098/rstb.2019.0715 （Crossref
+  の年は 2020）— 本文（数は無い）。Johnston, K. J. (2003). The intensification of pre-industrial cereal agriculture in the
+  tropics. *Journal of Anthropological Archaeology*, 22, 126–161. https://doi.org/10.1016/s0278-4165(03)00013-8 — p. 135・138、
+  Table 2（二次）。FAO (1984). *Changes in Shifting Cultivation in Africa*. FAO Forestry Paper 50（DOI 無し）— pp. 10–15・37–39、
+  Tables 2・3。
+- 照合したが読めなかったもの（数は使わない）：Wilson, W. M., & Dufour, D. L. (2002). Why "bitter" cassava? *Economic Botany*,
+  56, 49–57. https://doi.org/10.1663/0013-0001(2002)056[0049:WBCPOB]2.0.CO;2 ；Nye, M. M. (1991). The mis-measure of manioc.
+  *Economic Botany*, 45, 47–57. https://doi.org/10.1007/BF02860049 ；Gross, D. R. (1975). *American Anthropologist*, 77,
+  526–549. https://doi.org/10.1525/aa.1975.77.3.02a00040 ；Mertz, O., et al. (2009). *Human Ecology*, 37, 281–289.
+  https://doi.org/10.1007/s10745-009-9249-y 。読めなかったもの：Waddell 1972、Ruthenberg 1980、Coursey 1967、Nye & Greenland
+  1960、Beckerman 1987、Hames & Vickers 1983、Conklin 1957 の原本、Koch の補足 Table S1。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -65,3 +66,31 @@ def test_earlier_variants_unchanged() -> None:
     _, changes = p7_burn.scenario("yield")
     assert "k2_factor" not in changes
     assert "roots_yield" not in changes
+
+
+def test_roots_variant_sets_the_roots_yield_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from eranshahr.systems.livelihoods_world import WorldLandParams
+
+    real, changes0 = p7_burn._WIN_SCENARIO("infield-g", {})
+
+    class Fake:  # the window scenario without its inputs: only the production params
+        options = real.options
+
+        def system_params(self, p: object) -> dict[str, object]:
+            return {"production": _Prod(WorldLandParams())}
+
+    monkeypatch.setattr(p7_burn, "_WIN_SCENARIO", lambda cap, vital: (Fake, dict(changes0)))
+    sc, changes = p7_burn.scenario("width-roots2")
+    base, _ = p7_burn.scenario("width")
+    assert changes["roots_yield"] == 0.20
+    p = sc().system_params(None)["production"].world
+    q = base().system_params(None)["production"].world
+    assert float(param(p.roots_yield)) == 0.20
+    assert float(param(q.roots_yield)) == 0.12
+    assert q.yield_ramp is not None
+    assert dataclasses.replace(p, roots_yield=q.roots_yield) == q
+
+
+@dataclasses.dataclass(frozen=True)
+class _Prod:
+    world: object

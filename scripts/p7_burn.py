@@ -103,6 +103,10 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "width-k2x6.4": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
                      "choice": True, "diagnostics": True, "yield": "main", "width": True,
                      "k2": 6.4},
+    # docs/p7-width.md §4.3: the roots' mature yield from the literature (range only)
+    "width-roots2": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                     "choice": True, "diagnostics": True, "yield": "main", "width": True,
+                     "roots_yield": 0.20},
 }  # fmt: skip
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3. ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
