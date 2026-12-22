@@ -647,6 +647,42 @@ def cmd_judge(paths: DataPaths) -> None:
     _write(paths, "judge.json", {"results": res})
 
 
+def cmd_jobs(paths: DataPaths, prefix: str) -> None:
+    """Per Modal job (run dirs ``runs/<prefix>*``): spawn, container start and finish
+    (UTC), the wait from spawn to start, the container time, RSS and the cost floor."""
+    import datetime as dt
+
+    def utc(x: float | None) -> str | None:
+        return None if x is None else dt.datetime.fromtimestamp(x, dt.UTC).isoformat()[:19]
+
+    rows = []
+    for d in sorted(paths.cache_dir("runs").glob(f"{prefix}*")):
+        f = d / "meta.json"
+        if not f.is_file():
+            continue
+        m = json.loads(f.read_text())
+        st = m.get("started_at")
+        rows.append({
+            "job": d.name, "returncode": m.get("returncode"), "spawned": utc(m.get("spawned_at")),
+            "started": utc(st), "finished": utc(m.get("finished_at")),
+            "wait_s": None if st is None else st - m["spawned_at"],
+            "container_h": m["container_s"] / 3600.0, "max_rss_gb": m["max_rss_gb"],
+            "cost_usd_floor": m["cost_usd_floor"],
+        })  # fmt: skip
+    tot = {
+        "jobs": len(rows),
+        "container_h": sum(r["container_h"] for r in rows),
+        "cost_usd_floor": sum(r["cost_usd_floor"] for r in rows),
+        "container_h_range": [min((r["container_h"] for r in rows), default=None),
+                              max((r["container_h"] for r in rows), default=None)],
+        "max_rss_gb": max((r["max_rss_gb"] for r in rows), default=None),
+        "first_spawn": min((r["spawned"] for r in rows), default=None),
+        "last_finish": max((r["finished"] or "" for r in rows), default=None),
+    }  # fmt: skip
+    print(json.dumps(tot, indent=1))
+    _write(paths, f"jobs-{prefix}.json", {"total": tot, "jobs": rows})
+
+
 def sample_states_subset(lines: Any, states: np.ndarray, keep: np.ndarray) -> np.ndarray:
     """``states`` (per sample of ``lines``) of the lines where ``keep``."""
     s_keep = np.repeat(keep, np.diff(lines.offset))
@@ -670,6 +706,8 @@ def main() -> None:
     dc.add_argument("--old", default=STAGE2_MERGED)
     dc.add_argument("--new", default="runs/p7-sea-drift-merged")
     sub.add_parser("judge")
+    jb = sub.add_parser("jobs")
+    jb.add_argument("--prefix", default="p7sea-drift-L")
     dr = sub.add_parser("drift")
     dr.add_argument("--merged", default=STAGE2_MERGED)
     dr.add_argument("--arcs", default="time")
@@ -690,6 +728,8 @@ def main() -> None:
         cmd_drift_compare(paths, args.old, args.new)
     elif args.cmd == "judge":
         cmd_judge(paths)
+    elif args.cmd == "jobs":
+        cmd_jobs(paths, args.prefix)
     elif args.cmd == "straits":
         cmd_straits(paths, tuple(args.levels), args.arcs)
 
