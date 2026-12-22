@@ -384,3 +384,105 @@ def test_ice_cuts_crops_and_herds_not_foragers() -> None:
     run(w, [prod], {"population": pop}, years=5)
     # 0.0125 a year at the fully covered nodes: over land_change (0.02) every 2 years
     assert prod.land_computed == [0.0, 2.0, 4.0]
+
+
+def test_yield_ramp() -> None:
+    """``y_i(t)`` (``docs/p7-yield.md``): off (``None``) or a ramp at 1 changes nothing, bit
+    for bit; a factor ``r`` of the winter cereals multiplies their yields where they are the
+    only field crop (``rain``, ``canal``) and nothing else; ``ln r`` is linear between the
+    points and constant outside; the land potential is recomputed when the factor changes."""
+    from eranshahr.systems.livelihoods_world import YieldRamp, ramp_factor
+
+    ramp = YieldRamp({"winter_cereals": ((-100.0, 0.25), (100.0, 1.0))})
+    assert ramp_factor(None, "winter_cereals", 0.0) == 1.0
+    assert ramp_factor(ramp, "rice", 0.0) == 1.0
+    assert ramp_factor(ramp, "winter_cereals", -500.0) == pytest.approx(0.25)
+    assert ramp_factor(ramp, "winter_cereals", 0.0) == pytest.approx(0.5)
+    assert ramp_factor(ramp, "winter_cereals", 900.0) == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="ascend"):
+        YieldRamp({"rice": ((0.0, 0.5), (0.0, 1.0))})
+    with pytest.raises(ValueError, match="positive"):
+        YieldRamp({"rice": ((0.0, 0.0),)})
+
+    alone = {crop_layer(c): 0.0 for c in ("rice", "millet", "roots", "maize", "potato")}
+    w = world_sphere(temperature=12.0, precipitation=500.0, cropland_fraction=0.2,
+                     irrigated_fraction=0.1, layers=alone)  # fmt: skip
+    pop = uniform_population(w, 2e-6)
+
+    def lv(world_params: WorldLandParams, t0: float = -100.0) -> Any:
+        sim = run(w, [ProductionSystem(global_params(world_params))], {"population": pop}, t0=t0)
+        return sim.state["livelihoods"].value
+
+    base = lv(WorldLandParams())
+    one = lv(WorldLandParams(yield_ramp=YieldRamp({"winter_cereals": ((0.0, 1.0),)})))
+    assert np.array_equal(base.potential, one.potential)
+    on = lv(WorldLandParams(yield_ramp=ramp))  # r = 0.25 at -100
+    for k, name in enumerate(NAMES):  # no other field crop: the shares do not move
+        if name in ("rain", "canal", "stream", "qanat"):
+            assert np.allclose(on.potential[k], 0.25 * base.potential[k]), name
+        else:
+            assert np.array_equal(on.potential[k], base.potential[k]), name
+    assert base.potential[NAMES.index("rain")].sum() > 0
+    assert np.array_equal(on.reference, base.reference)  # the labour does not change
+    # with a rival crop the share follows v^m: the ramped crop loses land as well
+    rival = world_sphere(
+        temperature=12.0,
+        precipitation=500.0,
+        cropland_fraction=0.2,
+        layers={k: v for k, v in alone.items() if "millet" not in k},
+    )
+    sims = [run(rival, [ProductionSystem(global_params(q))], {"population": pop}, t0=-100.0)
+            for q in (WorldLandParams(), WorldLandParams(yield_ramp=ramp))]  # fmt: skip
+    b, r = (s.state["livelihoods"].value.potential for s in sims)
+    i, j = NAMES.index("rain"), NAMES.index("millet")
+    assert r[i].sum() < 0.25 * b[i].sum()
+    assert r[j].sum() > b[j].sum()
+    prod = ProductionSystem(global_params(WorldLandParams(yield_ramp=ramp)))
+    run(w, [prod], {"population": pop}, years=3, t0=-1.0)
+    assert prod.land_computed == [-1.0, 0.0, 1.0]
+    flat = ProductionSystem(global_params(WorldLandParams(yield_ramp=ramp)))
+    run(w, [flat], {"population": pop}, years=3, t0=200.0)
+    assert flat.land_computed == [200.0]
+
+
+def test_yield_ramp_dates() -> None:
+    """The date groves' potential takes the ``date_palm`` factor (``docs/p7-yield.md``)."""
+    from eranshahr.systems.livelihoods_world import YieldRamp
+
+    w = world_sphere(temperature=26.0, precipitation=80.0, cropland_fraction=0.2,
+                     irrigated_fraction=0.3)  # fmt: skip
+    pop = uniform_population(w, 2e-6)
+    ramp = YieldRamp({"date_palm": ((0.0, 0.5),)})
+    b, r = (
+        run(w, [ProductionSystem(global_params(q))], {"population": pop})
+        .state["livelihoods"]
+        .value.potential
+        for q in (WorldLandParams(), WorldLandParams(yield_ramp=ramp))
+    )
+    k = NAMES.index("dates")
+    assert b[k].sum() > 0
+    assert np.allclose(r[k], 0.5 * b[k])
+    others = [i for i in range(len(NAMES)) if i != k]
+    assert np.array_equal(r[others], b[others])
+
+
+def test_registered_yield_ramps() -> None:
+    """``docs/p7-yield.md`` §3.2: the registered ramps start at each key's first completion,
+    are 1 at 0 CE except maize (Turchin et al. 2021: 624 of 800 kg/ha) and give the maize
+    curve's 15 and 116 kg/ha at 3000 and 2000 BCE."""
+    from eranshahr.data.domestication import DOMESTICATION_CENTRES, first_year
+    from eranshahr.data.yield_ramp import YIELD_RAMPS
+    from eranshahr.systems.livelihoods_world import ramp_factor
+
+    for name, ramp in YIELD_RAMPS.items():
+        for key in ramp.points:
+            want = 0.7794 if key == "maize" else 1.0
+            assert ramp_factor(ramp, key, 0.0) == pytest.approx(want, abs=1e-4), (name, key)
+            if key != "maize":
+                assert ramp.points[key][0][0] == first_year(key, DOMESTICATION_CENTRES)
+    main = YIELD_RAMPS["main"]
+    assert set(main.points) == {"winter_cereals", "rice", "millet", "maize"}
+    assert ramp_factor(main, "maize", -3000.0) * 800 == pytest.approx(15.2, abs=0.1)
+    assert ramp_factor(main, "maize", -2000.0) * 800 == pytest.approx(115.6, abs=0.1)
+    assert ramp_factor(main, "maize", -6750.0) == ramp_factor(main, "maize", -3000.0)
+    assert ramp_factor(main, "rice", -4050.0) == pytest.approx(0.85)

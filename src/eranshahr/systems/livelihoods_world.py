@@ -58,6 +58,13 @@ nothing on ice. Placeholder values. ``H° = ρ (L - C) m``, ``Λ = q_H H°`` wit
 ``crop_availability[inhabited]`` (:data:`~eranshahr.data.crop_ranges.CROPS_1CE`: no one in
 Antarctica, New Zealand or remote Oceania around 1 CE; a missing layer: everywhere).
 
+**Yield ramp** ``y_i(t)`` (``docs/p7-yield.md``, :class:`YieldRamp`, off by default:
+``WorldLandParams.yield_ramp`` is ``None``): each crop's yield per m² is the table's mature
+value times ``r_k(t)``, a factor of the calendar year per knowledge key ``k`` (the crop of
+the livelihood), interpolated geometrically (linear in ``ln r``) between dated points and
+constant outside them. It multiplies the yields ``v_k`` before the cropland is shared (the
+crop choice sees the ramped yields) and the date groves' potential.
+
 The yields and climate ranges of the new crops are **placeholders** (【仮置】, sources in
 the docstrings and ``docs/global.md`` §6 G4): orders of magnitude from the literature,
 not fitted to any region.
@@ -65,8 +72,10 @@ not fitted to any region.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import pairwise
 from math import inf
 from typing import Final
 
@@ -90,7 +99,9 @@ __all__ = [
     "WORLD_LIVELIHOODS",
     "WorldLand",
     "WorldLandParams",
+    "YieldRamp",
     "crop_layer",
+    "ramp_factor",
 ]
 
 SUMMER_RAIN_SHARE: Final = "summer_rain_share"
@@ -105,6 +116,37 @@ def crop_layer(crop: str) -> str:
 
 
 @dataclass(frozen=True)
+class YieldRamp:
+    """``y_i(t) = y_i r_k(t)`` (module docstring, ``docs/p7-yield.md``): ``points[k]`` the
+    dated factors ``((year, r), ...)`` of knowledge key ``k`` (calendar years, ascending;
+    ``r > 0``, the share of the table's mature yield). Between two points ``ln r`` is
+    linear in the year; before the first and after the last the factor is constant. A key
+    without points keeps its full yield (``r = 1``)."""
+
+    points: Mapping[str, tuple[tuple[float, float], ...]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for key, pts in self.points.items():
+            if not pts:
+                raise ValueError(f"yield ramp {key!r} has no points")
+            years = [float(t) for t, _ in pts]
+            if any(b <= a for a, b in pairwise(years)):
+                raise ValueError(f"yield ramp {key!r}: the years must ascend, got {years}")
+            if any(not float(r) > 0.0 for _, r in pts):
+                raise ValueError(f"yield ramp {key!r}: the factors must be positive")
+
+
+def ramp_factor(ramp: YieldRamp | None, key: str, t: float) -> float:
+    """``r_k(t)`` (:class:`YieldRamp`); 1 without a ramp or without points for ``key``."""
+    if ramp is None or key not in ramp.points:
+        return 1.0
+    pts = ramp.points[key]
+    years = np.array([float(y) for y, _ in pts])
+    logs = np.log(np.array([float(r) for _, r in pts]))
+    return float(np.exp(np.interp(float(t), years, logs)))
+
+
+@dataclass(frozen=True)
 class WorldLandParams:
     """Parameters of the global livelihoods (module docstring). Yields are gross, kg
     grain-equivalent per m² of cropland a year (fallow included); temperatures are mean
@@ -112,6 +154,9 @@ class WorldLandParams:
 
     crop_choice: Param = 4.0
     """``m``: field crops share the cropland in proportion to ``v^m`` (【仮置】)."""
+    yield_ramp: YieldRamp | None = None
+    """``y_i(t)`` (:class:`YieldRamp`, ``docs/p7-yield.md``); ``None``: the mature yields
+    from the crop's first year (the default)."""
     winter_crop: str = "winter_cereals"
     # paddy rice
     paddy_yield: Param = 0.1
@@ -241,6 +286,10 @@ class WorldLand:
         out: NDArray[np.float64] = np.clip(v, 0.0, 1.0)
         return out
 
+    def ramp(self, key: str) -> float:
+        """``r_k(t)`` of this year (:class:`YieldRamp`; 1 when off)."""
+        return ramp_factor(self.p.yield_ramp, key, float(self.env.ctx.t))
+
     @cached_property
     def date_climate(self) -> NDArray[np.float64]:
         """Where the date palm fruits: dry warm seasons (``range_rules``)."""
@@ -326,6 +375,8 @@ class WorldLand:
         out: NDArray[np.float64] = (
             param(p.yield_max) * e.crops * e.f_t * f_w * self.avail(self.p.winter_crop)
         )
+        if self.p.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp(self.p.winter_crop)
         return out
 
     @cached_property
@@ -333,6 +384,8 @@ class WorldLand:
         out: NDArray[np.float64] = (
             param(self.p.paddy_yield) * self.env.crops * ramp(self.env.tmp, *self.p.paddy_temp)
         ) * self.avail("rice")
+        if self.p.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp("rice")
         return out
 
     @cached_property
@@ -354,6 +407,8 @@ class WorldLand:
             * water_factor(self.p_summer, *q.millet_water)
             * self.avail("millet")
         )
+        if q.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp("millet")
         return out
 
     @cached_property
@@ -366,6 +421,8 @@ class WorldLand:
             * ramp(e.prc, *q.roots_water)
             * self.avail("roots")
         )
+        if q.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp("roots")
         return out
 
     @cached_property
@@ -374,6 +431,8 @@ class WorldLand:
         out: NDArray[np.float64] = (
             param(q.milpa_yield) * e.crops * trapezoid(e.tmp, *q.milpa_temp) * self.avail("maize")
         )
+        if q.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp("maize")
         return out
 
     @cached_property
@@ -393,6 +452,8 @@ class WorldLand:
             * water_factor(e.prc, *q.andean_water)
             * self.avail("potato")
         )
+        if q.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp("potato")
         return out
 
     @cached_property
@@ -401,6 +462,8 @@ class WorldLand:
         out: NDArray[np.float64] = (
             param(e.params.yield_max) * e.psi * e.crops * e.f_t * self.avail(self.p.winter_crop)
         )
+        if self.p.yield_ramp is not None:  # docs/p7-yield.md
+            out = out * self.ramp(self.p.winter_crop)
         return out
 
     # -- the shares of the cropland --------------------------------------------------------
@@ -503,7 +566,12 @@ def _dates(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     from eranshahr.systems.livelihoods import REGIONAL_LIVELIHOODS
 
     dates = next(lv for lv in REGIONAL_LIVELIHOODS if lv.name == "dates")
-    return dates.potential(e)
+    lam, ref = dates.potential(e)
+    if e.global_rules:
+        w = _world(e)
+        if w.p.yield_ramp is not None:  # docs/p7-yield.md
+            lam = lam * w.ramp("date_palm")
+    return lam, ref
 
 
 def _hunter(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:

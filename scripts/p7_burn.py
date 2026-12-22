@@ -84,8 +84,15 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "fallow-phi": {"fallow": True, "choice": True, "diagnostics": True},
     "theta-both-e10": {"fallow": True, "burn": EPSILON * 10.0, "per_area": True,
                        "burnt_only": True, "choice": True, "diagnostics": True},
+    # docs/p7-yield.md: the P7 main setting (theta-both) with the yield ramp y_i(t)
+    "yield": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+              "choice": True, "diagnostics": True, "yield": "main"},
+    "yield-lo": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                 "choice": True, "diagnostics": True, "yield": "lo"},
+    "yield-hi": {"fallow": True, "burn": EPSILON, "per_area": True, "burnt_only": True,
+                 "choice": True, "diagnostics": True, "yield": "hi"},
 }  # fmt: skip
-"""docs/p7-burn.md §2, docs/p7-theta.md §2 and docs/p7-choice.md §2."""
+"""docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2 and docs/p7-yield.md §3."""
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
 BURN_SHARE = ("burn_share",)
 """docs/p7-choice.md: ``s_b`` (the variants with ``burnt_only``)."""
@@ -147,7 +154,22 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
     class Burn(base):  # type: ignore[misc,valid-type]
         options = new_opts
 
-    return Burn, changes
+    if spec.get("yield") is None:
+        return Burn, changes
+    from eranshahr.data.yield_ramp import YIELD_RAMPS
+
+    ramp = YIELD_RAMPS[spec["yield"]]
+    changes = {**changes, "yield_ramp": spec["yield"]}
+
+    class Yield(Burn):  # docs/p7-yield.md
+        def system_params(self, p: Any) -> dict[str, Any]:
+            out: dict[str, Any] = super().system_params(p)
+            prod = out["production"]
+            world = dataclasses.replace(prod.world, yield_ramp=ramp)
+            out["production"] = dataclasses.replace(prod, world=world)
+            return out
+
+    return Yield, changes
 
 
 def cmd_window(args: argparse.Namespace) -> None:
