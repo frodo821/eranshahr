@@ -99,6 +99,7 @@ __all__ = [
     "build_line_water",
     "candidate_lines",
     "candidate_pairs",
+    "coastal_nodes",
     "level_arcs",
     "line_checks",
     "line_gaps",
