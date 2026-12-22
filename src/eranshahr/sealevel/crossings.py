@@ -93,11 +93,14 @@ __all__ = [
     "CrossingTable",
     "EraField",
     "LevelArcs",
+    "LineWater",
     "arc_times",
     "build_crossings",
+    "build_line_water",
     "candidate_lines",
     "candidate_pairs",
     "level_arcs",
+    "line_checks",
     "line_gaps",
     "lines_of_pairs",
     "sample_states",
@@ -161,6 +164,18 @@ class CrossingParams:
     land_max_m: float = math.inf
     """``"time"`` mode: the most land on an arc's line (walked at its ends; owner's
     decision of 2026-12-18: 150 km in the P7 product). ``inf``: no limit."""
+    islet_land: str = "any"
+    """Which land between the first and last water of a line counts towards an islet
+    (``islet_max_m``): ``"any"`` (all of it; the products built before
+    ``docs/p7-sea.md``) or ``"foreign"`` (only land whose nearest mesh node is neither
+    end of the line: the end nodes' own land, e.g. the island of a node whose centre lies
+    offshore, is walked, not an islet; the land of a third node is, and the crossing goes
+    through that node's own lines). Enters the spec only when not ``"any"``."""
+    coast_nodes: str = "legacy"
+    """Which nodes are coastal (the candidates' ends, :func:`coastal_nodes`):
+    ``"legacy"`` (the extraction that depends on the edge order; the products built
+    before ``docs/p7-sea.md``) or ``"all"`` (every mesh neighbour counts). Enters the
+    spec only when not ``"legacy"``, so the existing products keep their keys."""
 
     def __post_init__(self) -> None:
         for name in ("gap_max_m", "pair_max_m", "sample_m", "shallow_m"):
@@ -181,6 +196,10 @@ class CrossingParams:
             raise ValueError("islet_max_m must be >= 0")
         if not all(v > 0 for v in self.speeds) or not all(e > 0 for e in self.ells_m):
             raise ValueError("speeds and ells must be positive")
+        if self.islet_land not in ("any", "foreign"):
+            raise ValueError(f"islet_land must be 'any' or 'foreign', got {self.islet_land!r}")
+        if self.coast_nodes not in ("legacy", "all"):
+            raise ValueError(f"coast_nodes must be 'legacy' or 'all', got {self.coast_nodes!r}")
 
     def spec(self) -> dict[str, Any]:
         """The parameters as they enter a cache key: in ``"gap"`` mode without the
@@ -189,6 +208,10 @@ class CrossingParams:
         if self.cap == "gap":
             for k in TIME_MODE_FIELDS:
                 d.pop(k)
+        if self.coast_nodes == "legacy":
+            d.pop("coast_nodes")
+        if self.islet_land == "any":
+            d.pop("islet_land")
         return d
 
 
@@ -228,6 +251,9 @@ class CrossingLines:
     ey: NDArray[np.float32]
     black_sea: NDArray[np.bool_]
     grid_shape: tuple[int, int]
+    owner: NDArray[np.int32] | None = None
+    """Per sample its nearest mesh node (``None``: not computed; needed for
+    :attr:`CrossingParams.islet_land` ``"foreign"``)."""
 
     @property
     def n_lines(self) -> int:
@@ -262,6 +288,7 @@ class CrossingLines:
             self.ey[s_keep],
             self.black_sea[s_keep],
             self.grid_shape,
+            None if self.owner is None else self.owner[s_keep],
         )
 
 
@@ -275,15 +302,27 @@ def line_gaps(lines: CrossingLines, water: NDArray[np.bool_]) -> NDArray[np.floa
     return out
 
 
-def coastal_nodes(table: SeaLevelTable, edges: NDArray[np.int64]) -> NDArray[np.bool_]:
+def coastal_nodes(
+    table: SeaLevelTable, edges: NDArray[np.int64], *, order_free: bool = False
+) -> NDArray[np.bool_]:
     """Nodes that are land at some level and coastal at some level (water in the node,
-    or a mesh neighbour with water)."""
+    or a mesh neighbour with water).
+
+    ``order_free=False`` (legacy, the products built before ``docs/p7-sea.md``): the
+    neighbour test is a buffered fancy-index ``|=``, so a node listed in several edges
+    keeps only its **last** edge's value and the set depends on the edge order (P7 mesh:
+    8,753 nodes; 9,550 with every neighbour counted). ``True``: every neighbour counts
+    (``np.logical_or.at``), whatever the order (:attr:`CrossingParams.coast_nodes`)."""
     land = (table.ocean + table.detached < 1.0).any(axis=0)
     wet_any = (table.ocean + table.detached > 0.0).any(axis=0)
     near = wet_any.copy()
     e = np.asarray(edges, dtype=np.int64)
-    near[e[:, 0]] |= wet_any[e[:, 1]]
-    near[e[:, 1]] |= wet_any[e[:, 0]]
+    if order_free:
+        np.logical_or.at(near, e[:, 0], wet_any[e[:, 1]])
+        np.logical_or.at(near, e[:, 1], wet_any[e[:, 0]])
+    else:
+        near[e[:, 0]] |= wet_any[e[:, 1]]
+        near[e[:, 1]] |= wet_any[e[:, 0]]
     out: NDArray[np.bool_] = land & near
     return out
 
@@ -294,10 +333,11 @@ def candidate_lines(
     grid: BedGrid,
     params: CrossingParams,
     radius: float,
+    owners: cKDTree | None = None,
 ) -> CrossingLines:
     """The lines between candidate nodes (module docstring) on the bed ``grid``."""
     lo, hi = candidate_pairs(nodes_unit, candidates, params, radius)
-    return lines_of_pairs(nodes_unit, lo, hi, grid, params, radius)
+    return lines_of_pairs(nodes_unit, lo, hi, grid, params, radius, owners)
 
 
 def candidate_pairs(
@@ -326,8 +366,11 @@ def lines_of_pairs(
     grid: BedGrid,
     params: CrossingParams,
     radius: float,
+    owners: cKDTree | None = None,
 ) -> CrossingLines:
-    """The lines (module docstring) of the node pairs ``(lo, hi)``."""
+    """The lines (module docstring) of the node pairs ``(lo, hi)``. ``owners``: a tree
+    over the mesh nodes' unit vectors; given, each sample records its nearest node
+    (:attr:`CrossingLines.owner`)."""
     pa, pb = np.asarray(nodes_unit)[lo], np.asarray(nodes_unit)[hi]
     om = np.arccos(np.clip(np.einsum("ij,ij->i", pa, pb), -1.0, 1.0))
     length = om * radius
@@ -363,7 +406,10 @@ def lines_of_pairs(
     bed = grid.bed.reshape(-1)[cell].astype(np.float32)
     w, s, e, nn = BLACK_SEA_BOX
     black = (lon >= w) & (lon <= e) & (lat >= s) & (lat <= nn)
-    return CrossingLines(lo, hi, length, offset, length / n, cell, bed, ex, ey, black, (ny, nx))
+    owner = None if owners is None else np.asarray(owners.query(p)[1], dtype=np.int32)
+    return CrossingLines(
+        lo, hi, length, offset, length / n, cell, bed, ex, ey, black, (ny, nx), owner
+    )
 
 
 # ---------------------------------------------------------------------- levels
@@ -474,17 +520,17 @@ def _runs(
     return idx[starts], idx[ends - 1] + 1, ln[starts]
 
 
-def level_arcs(
+def line_checks(
     lines: CrossingLines,
     states: NDArray[np.uint8],
-    level: int,
     land_fraction: NDArray[np.float64],
-    era: EraCells | None,
     params: CrossingParams,
-) -> LevelArcs:
-    """The arcs at ``level`` from the samples' ``states`` (:func:`sample_states`), the
-    table's land fraction and the era field's cells (``None``: no field, every arc is
-    undetermined: ``era_missing``)."""
+) -> dict[str, NDArray[Any]]:
+    """Per line the quantities :func:`level_arcs` judges an arc by at one level (module
+    docstring): ``gap`` and ``land`` (m), ``islet`` (the longest land run between the
+    first and last water sample, m), and the tests ``has_water``, ``gap_ok``,
+    ``land_ok``, ``islet_ok``, ``ends_ok`` and their conjunction ``ok`` (the line is an
+    arc at the level)."""
     p = params
     line_of = lines.line_of_sample
     nl = lines.n_lines
@@ -510,19 +556,51 @@ def level_arcs(
         & (np.arange(len(states)) > first[line_of])
         & (np.arange(len(states)) < last[line_of])
     )
+    if p.islet_land == "foreign":
+        if lines.owner is None:
+            raise ValueError("islet_land 'foreign' needs the samples' nearest nodes")
+        own = (lines.owner == lines.i[line_of]) | (lines.owner == lines.j[line_of])
+        inside &= ~own
     s0, s1, sl = _runs(inside, line_of)
     islet = np.zeros(nl)
     if len(s0):
         np.maximum.at(islet, sl, (s1 - s0) * lines.ds[sl])
     lf = np.asarray(land_fraction, dtype=np.float64)
-    ok = (
-        has
-        & (gap <= p.gap_max_m * (1 + 1e-12))
-        & (land_len <= p.land_max_m * (1 + 1e-12))
-        & (islet <= p.islet_max_m * (1 + 1e-12))
-        & (lf[lines.i] > p.min_land)
-        & (lf[lines.j] > p.min_land)
-    )
+    gap_ok = gap <= p.gap_max_m * (1 + 1e-12)
+    land_ok = land_len <= p.land_max_m * (1 + 1e-12)
+    islet_ok = islet <= p.islet_max_m * (1 + 1e-12)
+    ends_ok = (lf[lines.i] > p.min_land) & (lf[lines.j] > p.min_land)
+    return {
+        "gap": gap,
+        "land": land_len,
+        "islet": islet,
+        "has_water": has,
+        "gap_ok": gap_ok,
+        "land_ok": land_ok,
+        "islet_ok": islet_ok,
+        "ends_ok": ends_ok,
+        "ok": has & gap_ok & land_ok & islet_ok & ends_ok,
+    }
+
+
+def level_arcs(
+    lines: CrossingLines,
+    states: NDArray[np.uint8],
+    level: int,
+    land_fraction: NDArray[np.float64],
+    era: EraCells | None,
+    params: CrossingParams,
+) -> LevelArcs:
+    """The arcs at ``level`` from the samples' ``states`` (:func:`sample_states`), the
+    table's land fraction and the era field's cells (``None``: no field, every arc is
+    undetermined: ``era_missing``)."""
+    p = params
+    line_of = lines.line_of_sample
+    nl = lines.n_lines
+    water = states > 0
+    chk = line_checks(lines, states, land_fraction, p)
+    gap, land_len = chk["gap"], chk["land"]
+    ok = chk["ok"]
     arc_line = np.flatnonzero(ok).astype(np.int64)
     arc_of_line = np.full(nl, -1, dtype=np.int64)
     arc_of_line[arc_line] = np.arange(len(arc_line))
@@ -939,6 +1017,7 @@ def _time_mode_lines(
     levels: list[int],
     seeds: tuple[tuple[float, float], ...],
     former: NDArray[np.bool_],
+    owners: cKDTree | None = None,
 ) -> tuple[list[CrossingLines], dict[str, Any]]:
     """The lines of ``"time"`` mode in chunks, without the lines that are an arc at no
     level: the water of a level grows with the level (ocean and detached sea both
@@ -959,7 +1038,9 @@ def _time_mode_lines(
     size = p.chunk_lines or max(len(lo), 1)
     chunks: list[CrossingLines] = []
     for a in range(0, len(lo), size):
-        lines = lines_of_pairs(nodes_unit, lo[a : a + size], hi[a : a + size], grid, p, radius)
+        lines = lines_of_pairs(
+            nodes_unit, lo[a : a + size], hi[a : a + size], grid, p, radius, owners
+        )
         g_hi = line_gaps(lines, w_hi)
         keep = (
             (line_gaps(lines, w_lo) <= p.gap_max_m * (1 + 1e-12))
@@ -997,14 +1078,19 @@ def build_crossings(
     seeds = seeds if seeds is not None else (OCEAN_SEED,)
     if former is None:
         former, _d, _i = sea_masks(grid, 0.0, (*seeds, *MARGINAL_SEAS.values()))
-    cand = coastal_nodes(table, edges)
+    cand = coastal_nodes(table, edges, order_free=p.coast_nodes == "all")
     lv = [int(x) for x in (levels if levels is not None else table.levels.tolist())]
     t0 = time.perf_counter()
     extra: dict[str, Any] = {}
+    owners = (
+        cKDTree(np.asarray(nodes_unit, dtype=np.float64)) if p.islet_land == "foreign" else None
+    )
     if p.cap == "gap":
-        chunks = [candidate_lines(nodes_unit, cand, grid, p, radius)]
+        chunks = [candidate_lines(nodes_unit, cand, grid, p, radius, owners)]
     else:
-        chunks, extra = _time_mode_lines(grid, nodes_unit, cand, p, radius, lv, seeds, former)
+        chunks, extra = _time_mode_lines(
+            grid, nodes_unit, cand, p, radius, lv, seeds, former, owners
+        )
     n_lines = sum(c.n_lines for c in chunks)
     n_samples = sum(c.n_samples for c in chunks)
     if progress is not None:
@@ -1083,3 +1169,102 @@ def build_crossings(
         tuple(float(e) for e in p.ells_m),
         full_spec,
     )
+
+
+# ---------------------------------------------------------------------- line water
+
+
+@dataclass(frozen=True, eq=False)
+class LineWater:
+    """Whether the 60" line of each node pair (``pairs`` ``(p, 2)``, ``i < j``, sorted)
+    has water at each level (``water`` ``(levels, p)``): the samples of
+    :func:`lines_of_pairs` on the level's ocean or detached sea, as the crossing table
+    sees them (``docs/p7-sea.md``). The strait arcs of the walk table are meant for the
+    pairs whose 60" line sees no water (:meth:`~eranshahr.sealevel.walk.WalkTable.strait_arcs`):
+    a pair whose line sees water was judged by the crossing table (an arc, or none: too
+    slow, an islet of a third node, too much land)."""
+
+    levels: NDArray[np.int64]
+    pairs: NDArray[np.int64]
+    water: NDArray[np.bool_]
+    spec: dict[str, Any] = field(default_factory=dict)
+
+    def index(self, level: int) -> int:
+        k = int(np.searchsorted(self.levels, int(level)))
+        if not (0 <= k < len(self.levels)) or int(self.levels[k]) != int(level):
+            raise KeyError(f"no line water for level {level}")
+        return k
+
+    def seen(self, level: int) -> NDArray[np.int64]:
+        """``(s, 2)``: the pairs whose 60" line has water at ``level``."""
+        out: NDArray[np.int64] = self.pairs[self.water[self.index(level)]]
+        return out
+
+    def save(self, path: Path) -> None:
+        write_arrays(
+            path,
+            {
+                "levels": self.levels,
+                "pairs": self.pairs,
+                "water": np.packbits(self.water, axis=1),
+                "n_pairs": np.array([len(self.pairs)], dtype=np.int64),
+                "spec": np.frombuffer(json.dumps(self.spec, sort_keys=True).encode(), np.uint8),
+            },
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> LineWater:
+        a = read_arrays(path)
+        spec = json.loads(np.asarray(a["spec"], dtype=np.uint8).tobytes().decode())
+        n = int(a["n_pairs"][0])
+        water = np.unpackbits(a["water"], axis=1, count=n).astype(bool)
+        return cls(
+            np.asarray(a["levels"], dtype=np.int64),
+            np.asarray(a["pairs"], dtype=np.int64),
+            water,
+            spec,
+        )
+
+
+def build_line_water(
+    grid: BedGrid,
+    nodes_unit: NDArray[np.float64],
+    pairs: NDArray[np.int64],
+    levels: Iterable[int],
+    params: CrossingParams | None = None,
+    *,
+    radius: float = 6_371_008.8,
+    former: NDArray[np.bool_] | None = None,
+    seeds: tuple[tuple[float, float], ...] | None = None,
+    spec: dict[str, Any] | None = None,
+    progress: Progress | None = None,
+) -> LineWater:
+    """:class:`LineWater` of ``pairs`` at ``levels``, with the sea masks of
+    :func:`build_crossings` (same ``former`` and ``seeds`` defaults) and its lines
+    (``params.sample_m``)."""
+    from eranshahr.sealevel.tables import MARGINAL_SEAS, OCEAN_SEED
+
+    p = params or CrossingParams()
+    seeds = seeds if seeds is not None else (OCEAN_SEED,)
+    if former is None:
+        former, _d, _i = sea_masks(grid, 0.0, (*seeds, *MARGINAL_SEAS.values()))
+    pr = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
+    lo, hi = np.minimum(pr[:, 0], pr[:, 1]), np.maximum(pr[:, 0], pr[:, 1])
+    order = np.lexsort((hi, lo))
+    lo, hi = lo[order], hi[order]
+    lines = lines_of_pairs(nodes_unit, lo.astype(np.int32), hi.astype(np.int32), grid, p, radius)
+    lv = [int(x) for x in levels]
+    water = np.zeros((len(lv), len(lo)), dtype=bool)
+    t0 = time.perf_counter()
+    for k, level in enumerate(lv):
+        oc, de, _inl = sea_masks(grid, float(level), seeds, former=former)
+        st = sample_states(lines, oc, de)
+        water[k] = np.bincount(lines.line_of_sample, weights=st > 0, minlength=len(lo)) > 0
+        if progress is not None:
+            progress(
+                f"line water {level:+d} m: {int(water[k].sum())} of {len(lo)} "
+                f"({time.perf_counter() - t0:.0f} s)"
+            )
+    full = {"kind": "line-water", "version": CROSSINGS_VERSION, "sample_m": p.sample_m,
+            **(spec or {})}  # fmt: skip
+    return LineWater(np.asarray(lv, dtype=np.int64), np.stack([lo, hi], axis=1), water, full)

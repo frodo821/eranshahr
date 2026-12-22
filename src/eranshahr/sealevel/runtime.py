@@ -61,7 +61,7 @@ from eranshahr.layers.base import Layer, Sample
 from eranshahr.layers.names import LAND_FRACTION, WATER_DEPTH
 from eranshahr.mesh.fields import MeshField
 from eranshahr.mesh.spec import Mesh
-from eranshahr.sealevel.crossings import FLAG_BITS, CrossingTable
+from eranshahr.sealevel.crossings import FLAG_BITS, CrossingTable, LineWater
 from eranshahr.sealevel.curve import level_step
 from eranshahr.sealevel.tables import SeaLevelTable
 from eranshahr.sealevel.walk import WalkTable
@@ -113,6 +113,12 @@ class EraCoast:
     """The 15" walk table (:mod:`eranshahr.sealevel.walk`): its walk components replace
     the table's land components, its wet arcs are not walked and its strait arcs are
     added (``None``: the S0 components, as before)."""
+    line_water: LineWater | None = None
+    """Which walk pairs' 60" lines see water per level (``docs/p7-sea.md``): given, a
+    strait arc is added only for a wet pair whose 60" line sees **no** water at the step
+    (the walk table's design: a channel narrower than the 60" grid); a pair whose line
+    sees water was judged by the crossing table. ``None`` (legacy): every wet pair the
+    crossing table holds no row for at the step gets one (``docs/p7-integ.md`` #1)."""
 
     def step(self, t: float) -> int:
         lo, hi = int(self.table.levels[0]), int(self.table.levels[-1])
@@ -311,7 +317,13 @@ class SeaCrossings(Effect):
     def checkpoint_key(self) -> dict[str, Any]:
         """What a checkpoint records of this effect (the arcs it adds and how they cost;
         :mod:`eranshahr.engine.checkpoint`)."""
-        return {"choice": dataclasses.asdict(self.choice), "walk": self.coast.walk is not None}
+        out: dict[str, Any] = {
+            "choice": dataclasses.asdict(self.choice),
+            "walk": self.coast.walk is not None,
+        }
+        if self.coast.line_water is not None:  # only when used: the old keys stay
+            out["line_water"] = True
+        return out
 
     def routing(self, graph: RoutingGraph, ctx: EffectContext) -> RoutingGraph:
         k = self.coast.step(ctx.t)
@@ -346,13 +358,16 @@ def _with_strait_arcs(
 ) -> dict[str, NDArray[Any]]:
     """``arcs`` plus the walk table's strait arcs at ``k`` (both directions): wet pairs
     with land ends that the crossing table does not hold at ``k`` in either direction
-    (its 60" samples saw no water there), the still-water time ``gap / v``, flagged
+    (its 60" samples saw no water there; with :attr:`EraCoast.line_water`, also not a
+    pair whose 60" line sees water at ``k``), the still-water time ``gap / v``, flagged
     undetermined, within the table's voyage-time cap and its ``land_max_m`` if any. A
     pair the table holds was judged with the currents (at every ``ell`` and speed): if
     that arc is slower than the cap or impassable, the pair has no arc, it is not given
     the still-water time (``docs/p7-integ.md`` #1; before, the cap was applied first)."""
     assert coast.crossings is not None
     judged = coast.crossings.pairs_at(k)
+    if coast.line_water is not None:
+        judged = np.concatenate([judged, coast.line_water.seen(k)])
     pairs, gap = walk.strait_arcs(k, land, judged)
     if len(pairs) == 0:
         return arcs

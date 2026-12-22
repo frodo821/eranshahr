@@ -132,7 +132,25 @@ def load_inputs(paths: DataPaths, *, arcs: str = P7_ARCS, walk: bool = P7_WALK) 
         wpath, _wspec, _wm, _wt = p7_fix.walk_path(paths)
         coast = dataclasses.replace(coast, walk=p7_fix.load_walk(paths))
         keys["walk"] = wpath.name
+        coast, keys = _with_line_water(paths, coast, keys, arcs)
     return dataclasses.replace(inputs, coast=coast, keys=keys)
+
+
+def _with_line_water(
+    paths: DataPaths, coast: Any, keys: dict[str, str], arcs: str
+) -> tuple[Any, dict[str, str]]:
+    """With the ``time2`` crossing table, the strait arcs follow the walk table's design
+    (only pairs whose 60" line sees no water, ``docs/p7-sea.md``): the coast gets the
+    line-water product and the keys its name."""
+    if arcs != "time2":
+        return coast, keys
+    import dataclasses
+
+    import p7_seafix
+
+    lpath, _spec = p7_seafix.line_water_path(paths)
+    coast = dataclasses.replace(coast, line_water=p7_seafix.load_line_water(paths))
+    return coast, {**keys, "line_water": lpath.name}
 
 
 def run_inputs(d: Path, paths: DataPaths | None = None) -> tuple[str, bool]:
@@ -150,7 +168,7 @@ def run_inputs(d: Path, paths: DataPaths | None = None) -> tuple[str, bool]:
     import p7_land
 
     paths = paths or DataPaths.default()
-    by_name = {p7_land.products_path(paths, None, cap)[0].name: cap for cap in ("time", "gap")}
+    by_name = {p7_land.products_path(paths, None, cap)[0].name: cap for cap in p7_land.CAPS}
     if keys["crossings"] not in by_name:
         raise ValueError(f"{d}: crossing table {keys['crossings']} is neither P7 product")
     return by_name[keys["crossings"]], "walk" in keys
@@ -179,6 +197,7 @@ def load_coast(paths: DataPaths, *, arcs: str, walk: bool) -> tuple[Any, dict[st
         wpath, _wspec, _wm, _wt = p7_fix.walk_path(paths)
         coast = dataclasses.replace(coast, walk=p7_fix.load_walk(paths))
         keys["walk"] = wpath.name
+        coast, keys = _with_line_water(paths, coast, keys, arcs)
     return coast, keys
 
 
@@ -520,7 +539,8 @@ def main() -> None:
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--checkpoint-every", type=float, default=1000.0)
     r.add_argument("--resume", action="store_true")
-    r.add_argument("--arcs", default=P7_ARCS, choices=("time", "gap"), help="crossing arcs")
+    r.add_argument("--arcs", default=P7_ARCS, choices=("time", "gap", "time2"),
+                   help="crossing arcs (time2: docs/p7-sea.md)")  # fmt: skip
     r.add_argument("--no-walk", action="store_true", help="the S0 components (no walk table)")
     args = ap.parse_args()
     paths = DataPaths.default()

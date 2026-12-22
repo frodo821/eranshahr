@@ -341,20 +341,43 @@ def era5_wind(paths: DataPaths) -> tuple[Any, str]:
 # ---------------------------------------------------------------------- tables
 
 
-def table_inputs(paths: DataPaths, level: int) -> dict[str, Any]:
+COMPONENTS = ("s0", "walk")
+"""``--components``: the land components that choose the pairs (ends in different
+components) and judge the arrivals. ``s0``: the S0 table's (stage 1 and 2 as run);
+``walk``: the walk table's, which the runtime uses (``EraCoast.components`` with the
+walk table; ``docs/p7-sea.md``)."""
+
+
+def table_inputs(
+    paths: DataPaths, level: int, arcs: str = "time", components: str = "s0"
+) -> dict[str, Any]:
+    """The pairs of a drift table at ``level``: the directed rows of the crossing
+    product ``arcs`` (``p7_land`` cap) whose ends lie in different ``components``
+    (:data:`COMPONENTS`), unique and sorted."""
     import p7_land
     from eranshahr.sealevel.crossings import CrossingTable
     from eranshahr.sealevel.tables import SeaLevelTable
     from eranshahr.space.sphere import unit_to_lonlat
 
+    if components not in COMPONENTS:
+        raise ValueError(f"components must be one of {COMPONENTS}, got {components!r}")
     mesh, mpath = s0.p7_mesh(paths)
     tpath, _ = s0.table_path(paths, mpath, 5)
     table = SeaLevelTable.load(tpath)
-    cpath, _f, _s = p7_land.products_path(paths, None, "time")
+    cpath, _f, _s = p7_land.products_path(paths, None, arcs)
     ct = CrossingTable.load(cpath)
     a = int(np.searchsorted(ct.level, level, side="left"))
     b = int(np.searchsorted(ct.level, level, side="right"))
-    comp = table.component[table.index(level)]
+    walk_key = None
+    if components == "walk":
+        import p7_fix
+
+        wpath, _ws, _wm, _wt = p7_fix.walk_path(paths)
+        walk = p7_fix.load_walk(paths)
+        comp = walk.component[walk.index(level)]
+        walk_key = wpath.stem
+    else:
+        comp = table.component[table.index(level)]
     src, dst = ct.src[a:b].astype(np.int64), ct.dst[a:b].astype(np.int64)
     inter = (comp[src] != comp[dst]) & (comp[src] >= 0) & (comp[dst] >= 0)
     pairs = np.unique(np.stack([src[inter], dst[inter]], axis=1), axis=0)
@@ -369,6 +392,9 @@ def table_inputs(paths: DataPaths, level: int) -> dict[str, Any]:
         "dst": pairs[:, 1],
         "land": land,
         "components": comp,
+        "components_kind": components,
+        "walk_key": walk_key,
+        "arcs": arcs,
     }
 
 
@@ -393,17 +419,57 @@ def table_spec(inp: dict[str, Any], level: int, prm: Any, fields: dict[str, str]
         "n_particles": N_PARTICLES,
         "wind": None,
         "seed": 0,
+        # new inputs enter the key only when not the stage 1/2 ones, so the old tables
+        # keep their keys (docs/p7-sea.md)
+        **(
+            {"components": "walk", "walk": inp["walk_key"]}
+            if inp.get("components_kind", "s0") != "s0"
+            else {}
+        ),
     }
+
+
+ALL_MONTHS = tuple(range(1, 13))
+
+
+def table_months(months: list[int] | None) -> tuple[int, ...]:
+    """``--months`` as a sorted tuple of distinct months 1-12 (none given: all 12)."""
+    if not months:
+        return ALL_MONTHS
+    out = tuple(sorted(set(int(m) for m in months)))
+    if len(out) != len(months) or not all(1 <= m <= 12 for m in out):
+        raise SystemExit(f"--months must be distinct months 1-12, got {months}")
+    return out
+
+
+def check_cached(table: Any, level: int, src: np.ndarray, dst: np.ndarray,
+                 months: tuple[int, ...]) -> None:  # fmt: skip
+    """A cached drift table must be of the level, pairs, particles and months asked for
+    (a table built before the months entered the key may hold fewer months)."""
+    problems = []
+    if table.level != level:
+        problems.append(f"level {table.level}")
+    if not (np.array_equal(table.src, src) and np.array_equal(table.dst, dst)):
+        problems.append("other pairs")
+    if table.n_particles != N_PARTICLES:
+        problems.append(f"{table.n_particles} particles")
+    built = table.spec.get("months")
+    got = (tuple(int(m) for m in built) if built is not None
+           else tuple(int(m) for m in np.unique(table.month)))  # fmt: skip
+    if got != months:
+        problems.append(f"months {got} (recorded: {built is not None}), asked {months}")
+    if problems:
+        raise SystemExit(f"cached table does not match the request: {', '.join(problems)}")
 
 
 def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     from eranshahr.ocean.drift import DriftParams
-    from eranshahr.sealevel.drift_arcs import build_drift_table
+    from eranshahr.sealevel.drift_arcs import DriftTable, build_drift_table
 
     level = int(args.level)
     wind, wind_file = era5_wind(paths) if args.alpha > 0 else (None, None)
     t0 = time.perf_counter()
-    inp = table_inputs(paths, level)
+    inp = table_inputs(paths, level, args.arcs, args.components)
     water = load_mask(paths, level)
     current, era, fields = era_currents(paths, level)
     prm = DriftParams(
@@ -416,23 +482,27 @@ def cmd_table(paths: DataPaths, args: argparse.Namespace) -> None:
     spec["era_level"] = era
     if wind_file is not None:
         spec["wind"] = wind_file
+    months = table_months(args.months)
+    if months != ALL_MONTHS:
+        spec["months"] = list(months)  # 12 months: as before (the old keys stay)
     out = products_dir(paths) / f"drift-{level}-{cache_key(spec)}.npz"
+    src, dst = inp["src"], inp["dst"]
     if out.is_file() and args.limit is None:
+        check_cached(DriftTable.load(out), level, src, dst, months)
         print(f"cached: {out}")
         return
-    src, dst = inp["src"], inp["dst"]
     if args.limit is not None:
         rng = np.random.default_rng(0)
         keep = np.sort(rng.choice(len(src), size=min(args.limit, len(src)), replace=False))
         src, dst = src[keep], dst[keep]
-    months = tuple(args.months) if args.months else tuple(range(1, 13))
     print(f"inputs {time.perf_counter() - t0:.1f} s: {len(src)} pairs, era {era}", flush=True)
     key: tuple[str, ...] = (f"vp={args.vp:g}", f"alpha={args.alpha:g}", f"K={args.K:g}")
     if args.TL > 0:
         key = (*key, f"TL={args.TL:g}d")
     table, stats = build_drift_table(
         level, src, dst, inp["lonlat"], inp["land"], water, current, prm,
-        n_particles=N_PARTICLES, months=months, key=key, spec=spec, wind=wind,
+        n_particles=N_PARTICLES, months=months, key=key, spec={**spec, "months": list(months)},
+        wind=wind,
         progress=(lambda s: print(s, flush=True)) if args.verbose else None,
     )  # fmt: skip
     stats.update(
@@ -554,7 +624,14 @@ def cmd_stage1(
 
 
 def cmd_stage2(
-    paths: DataPaths, level: int, months: list[int], reports: str, share: float, verbose: bool
+    paths: DataPaths,
+    level: int,
+    months: list[int],
+    reports: str,
+    share: float,
+    verbose: bool,
+    arcs: str = "time",
+    components: str = "s0",
 ) -> None:
     """Stage 2 (§18): one level, the two settings, all pairs (``share`` < 1: smoke
     runs), the months given; tables ``part-L<level>-mMM-<i>.npz`` in ``reports``."""
@@ -562,7 +639,7 @@ def cmd_stage2(
         raise SystemExit(f"stage 2 levels are {STAGE2_LEVELS}")
     run_stage(
         paths, level, months, stage2_settings(), share, reports, STAGE2_RAMP_TILES,
-        STAGE2_AREA_RTOL, f"L{level}-", verbose,
+        STAGE2_AREA_RTOL, f"L{level}-", verbose, arcs, components,
     )  # fmt: skip
 
 
@@ -577,6 +654,8 @@ def run_stage(
     area_rtol: float | None,
     prefix: str,
     verbose: bool,
+    arcs: str = "time",
+    components: str = "s0",
 ) -> None:
     """The tables of ``settings`` at ``level`` for a share of the pairs, one month at a
     time (stage 1 and 2; months whose record exists are skipped)."""
@@ -589,7 +668,7 @@ def run_stage(
     t0 = time.perf_counter()
     out_dir = paths.cache_dir(reports)
     out_dir.mkdir(parents=True, exist_ok=True)
-    inp = table_inputs(paths, level)
+    inp = table_inputs(paths, level, arcs, components)
     keep = share_pairs(len(inp["src"]), share)
     src, dst = inp["src"][keep], inp["dst"][keep]
     water = load_mask(paths, level)
@@ -635,6 +714,8 @@ def run_stage(
         }  # fmt: skip
         if ramp_tiles != STAGE1_RAMP_TILES or area_rtol is not None or share != STAGE1_SHARE:
             rep.update(ramp_tiles_held=ramp_tiles, area_rtol=area_rtol, share=share)
+        if arcs != "time" or components != "s0":
+            rep.update(arcs=arcs, components=components)
         for i, ((_prm, key), (table, stats)) in enumerate(zip(settings, res, strict=True)):
             table.save(out_dir / f"part-{tag}-{i}.npz")
             rep["settings"].append({"key": list(key), **stats})
@@ -651,13 +732,21 @@ def cmd_stage1_merge(paths: DataPaths, tags: list[str]) -> None:
     rows: list[dict[str, Any]] = []
     for i, (_prm, key) in enumerate(stage1_settings()):
         parts = [DriftTable.load(out_dir / f"part-{t}-{i}.npz") for t in tags]
-        table = merge_parts(parts, inp["src"][keep])
+        table = merge_parts(
+            parts, inp["src"][keep], inp["dst"][keep], 0, [int(t[1:]) for t in tags]
+        )
         table.save(out_dir / f"table-{i}.npz")
         rows.append({"key": list(key), **summarise(table, inp["components"])})
     _report_to(paths, STAGE1_REPORTS, "summary.json", {"settings": rows})
 
 
-def cmd_stage2_merge(paths: DataPaths, sources: list[Path], reports: str) -> None:
+def cmd_stage2_merge(
+    paths: DataPaths,
+    sources: list[Path],
+    reports: str,
+    arcs: str = "time",
+    components: str = "s0",
+) -> None:
     """Merge stage 2's parts (``part-L<level>-mMM-<i>.npz``, searched under the run
     dirs ``sources``) into one table per level and setting, all twelve months each, in
     ``reports``; summarise each (§17.3's measures)."""
@@ -673,32 +762,52 @@ def cmd_stage2_merge(paths: DataPaths, sources: list[Path], reports: str) -> Non
             found[f.name] = f
     rows: list[dict[str, Any]] = []
     for level in STAGE2_LEVELS:
-        inp = table_inputs(paths, level)
+        inp = table_inputs(paths, level, arcs, components)
         for i, (_prm, key) in enumerate(stage2_settings()):
             names = [f"part-L{level}-m{m:02d}-{i}.npz" for m in range(1, 13)]
             missing = [n for n in names if n not in found]
             if missing:
                 raise ValueError(f"level {level}: missing {missing}")
-            table = merge_parts([DriftTable.load(found[n]) for n in names], inp["src"])
+            table = merge_parts([DriftTable.load(found[n]) for n in names], inp["src"],
+                                inp["dst"], level, list(range(1, 13)))  # fmt: skip
             table.save(out_dir / f"table-L{level}-{i}.npz")
             rows.append({"level": level, "key": list(key), **summarise(table, inp["components"])})
     _report_to(paths, reports, "summary.json",
-               {"settings": rows, "sources": [str(d) for d in sources]})  # fmt: skip
+               {"settings": rows, "sources": [str(d) for d in sources], "arcs": arcs,
+                "components": components})  # fmt: skip
 
 
-def merge_parts(parts: list[Any], src: np.ndarray) -> Any:
-    """One table from per-month parts of the same pairs."""
+def merge_parts(
+    parts: list[Any], src: np.ndarray, dst: np.ndarray, level: int, months: list[int]
+) -> Any:
+    """One table from per-month parts of the same pairs: part ``k`` must be of
+    ``level``, the pairs ``(src, dst)`` (sources **and** targets), ``N_PARTICLES``
+    particles and hold no month but ``months[k]`` (``docs/p7-sea.md``); anything else
+    stops the merge."""
     from eranshahr.sealevel.drift_arcs import DriftTable
 
+    if len(parts) != len(months) or len(set(months)) != len(months):
+        raise ValueError(f"{len(parts)} parts for the months {months}")
+    for k, (p, m) in enumerate(zip(parts, months, strict=True)):
+        bad = []
+        if p.level != level:
+            bad.append(f"level {p.level} != {level}")
+        if not np.array_equal(p.src, src):
+            bad.append("sources differ")
+        if not np.array_equal(p.dst, dst):
+            bad.append("targets differ")
+        if p.n_particles != N_PARTICLES:
+            bad.append(f"{p.n_particles} particles != {N_PARTICLES}")
+        got = set(np.unique(p.month).tolist())
+        if not got <= {m}:
+            bad.append(f"months {sorted(got)} in the part of month {m}")
+        if bad:
+            raise ValueError(f"part {k} (month {m}): {'; '.join(bad)}")
     a = parts[0]
-    if not all(np.array_equal(p.src, src) for p in parts):
-        raise ValueError("the parts are not of the expected pairs")
     cols = {
         c: np.concatenate([getattr(p, c) for p in parts])
         for c in ("pair", "month", "node", "n2", "n4", "n7", "hours4")
     }
-    if np.unique(cols["month"]).size != sum(np.unique(p.month).size for p in parts):
-        raise ValueError("a month is in more than one part")
     order = np.lexsort((cols["node"], cols["month"], cols["pair"]))
     c = {k: v[order] for k, v in cols.items()}
     return DriftTable(
@@ -737,6 +846,47 @@ def summarise(table: Any, comp: np.ndarray) -> dict[str, Any]:
     out["pairs_best_target_4d_ge_0.5"] = int((best >= 0.5).sum())
     out["pairs_best_target_4d_gt_0"] = int((best > 0).sum())
     out["pairs"] = n_tasks_pairs
+    out["split_best_month_4d"] = split_tally(per[:, 1:].astype(np.int64), table.n_particles)
+    return out
+
+
+SPLITS = 60
+SPLIT_SEED = 13
+
+
+def split_tally(
+    target: np.ndarray, n_particles: int, splits: int = SPLITS, seed: int = SPLIT_SEED
+) -> dict[str, Any]:
+    """The best month chosen and judged on different particles (``docs/p7-sea.md``):
+    per pair and month the ``target`` particles of ``n_particles`` (``(pairs, 12)``) are
+    split at random into two halves (hypergeometric: half the particles, without
+    replacement); the month with the most target particles in the first half is chosen
+    (ties: the earliest) and its share in the second half is the held-out share. Means
+    over ``splits`` splits (``numpy`` generator ``seed``): the selection-half and
+    held-out shares averaged over all pairs and over the pairs with any target particle
+    in some month, and the pairs with a held-out share of at least 0.5."""
+    rng = np.random.default_rng(seed)
+    half = n_particles // 2
+    t = np.asarray(target, dtype=np.int64)
+    reached = t.sum(axis=1) > 0
+    acc = {"select": 0.0, "held_out": 0.0, "select_reached": 0.0, "held_out_reached": 0.0,
+           "pairs_held_out_ge_0.5": 0.0}  # fmt: skip
+    rows = np.arange(len(t))
+    for _ in range(splits):
+        a = rng.hypergeometric(t, n_particles - t, half)
+        m = np.argmax(a, axis=1)
+        sel = a[rows, m] / half
+        held = (t[rows, m] - a[rows, m]) / (n_particles - half)
+        acc["select"] += float(sel.mean()) if len(t) else 0.0
+        acc["held_out"] += float(held.mean()) if len(t) else 0.0
+        acc["select_reached"] += float(sel[reached].mean()) if reached.any() else 0.0
+        acc["held_out_reached"] += float(held[reached].mean()) if reached.any() else 0.0
+        acc["pairs_held_out_ge_0.5"] += float((held >= 0.5).sum())
+    out: dict[str, Any] = {k: v / splits for k, v in acc.items()}
+    full = t.max(axis=1) / n_particles
+    out.update(best_same_particles=float(full.mean()) if len(t) else 0.0,
+               best_same_particles_reached=float(full[reached].mean()) if reached.any() else 0.0,
+               pairs_reached=int(reached.sum()), splits=splits, seed=seed)  # fmt: skip
     return out
 
 
@@ -1069,6 +1219,8 @@ def main() -> None:
     t.add_argument("--TL", type=float, default=0.0, help="random flight T_L (days); 0: walk")
     t.add_argument("--months", type=int, nargs="*")
     t.add_argument("--limit", type=int, default=None, help="a random sample of pairs (timing)")
+    t.add_argument("--arcs", default="time", help="crossing product (p7_land cap)")
+    t.add_argument("--components", choices=COMPONENTS, default="s0")
     t.add_argument("--verbose", action="store_true")
     s1 = sub.add_parser("stage1", help="stage 1 of the drift tables (§17)")
     s1.add_argument("--months", type=int, nargs="+", default=list(range(1, 13)))
@@ -1082,9 +1234,13 @@ def main() -> None:
     s2.add_argument("--reports", default=STAGE2_REPORTS)
     s2.add_argument("--share", type=float, default=1.0, help="smoke runs: a share of pairs")
     s2.add_argument("--verbose", action="store_true")
+    s2.add_argument("--arcs", default="time", help="crossing product (p7_land cap)")
+    s2.add_argument("--components", choices=COMPONENTS, default="s0")
     s2m = sub.add_parser("stage2-merge")
     s2m.add_argument("--from", dest="sources", type=Path, nargs="+", required=True)
     s2m.add_argument("--reports", required=True)
+    s2m.add_argument("--arcs", default="time", help="crossing product (p7_land cap)")
+    s2m.add_argument("--components", choices=COMPONENTS, default="s0")
     s1m = sub.add_parser("stage1-merge")
     s1m.add_argument("--tags", nargs="+", default=[f"m{m:02d}" for m in range(1, 13)])
     d = sub.add_parser("drifter")
@@ -1111,9 +1267,10 @@ def main() -> None:
         cmd_stage1(paths, args.months, args.verbose, args.reports, args.ramp_tiles,
                    args.area_rtol)  # fmt: skip
     elif args.cmd == "stage2":
-        cmd_stage2(paths, args.level, args.months, args.reports, args.share, args.verbose)
+        cmd_stage2(paths, args.level, args.months, args.reports, args.share, args.verbose,
+                   args.arcs, args.components)  # fmt: skip
     elif args.cmd == "stage2-merge":
-        cmd_stage2_merge(paths, args.sources, args.reports)
+        cmd_stage2_merge(paths, args.sources, args.reports, args.arcs, args.components)
     elif args.cmd == "stage1-merge":
         cmd_stage1_merge(paths, args.tags)
     elif args.cmd == "drifter":

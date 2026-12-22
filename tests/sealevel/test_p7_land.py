@@ -847,3 +847,43 @@ def test_a_checkpoint_does_not_resume_under_other_routing(tmp_path: Path) -> Non
     with pytest.raises(ValueError, match=r"caller\.inputs"):  # saved without them
         same.load_checkpoint(tmp_path / "ck.pkl", conditions={"inputs": {"walk": "a"}})
     same.load_checkpoint(path, conditions={"inputs": {"walk": "a"}}).run()
+
+
+def test_line_water_keeps_strait_arcs_to_pairs_the_60s_lines_do_not_see() -> None:
+    """``docs/p7-sea.md``: with the line-water product, a wet pair whose 60" line sees
+    water at the step is judged by the crossing table and gets no strait arc, even when
+    the table holds no row for it (an islet, too much land, the store cap); a pair whose
+    line sees no water keeps its strait arc. Without the product nothing changes."""
+    from eranshahr.sealevel.crossings import LineWater
+
+    old = _coast()
+    walk = _walk_table(old)
+    base = dataclasses.replace(old, walk=walk)
+    choice = CrossingChoice()
+    arcs0 = base.crossing_arcs(-1, choice)
+    st = arcs0["month"] == -1
+    s0, d0 = arcs0["src"][st].tolist(), arcs0["dst"][st].tolist()
+    strait = sorted({(min(a, b), max(a, b)) for a, b in zip(s0, d0, strict=True)})
+    assert len(strait) >= 2
+    pairs = np.array(strait, dtype=np.int64)
+    levels = np.asarray(old.table.levels, dtype=np.int64)
+    water = np.zeros((len(levels), len(pairs)), dtype=bool)
+    k = int(np.flatnonzero(levels == -1)[0])
+    water[k, 0] = True  # the first pair's 60" line sees water at -1 m
+    lw = LineWater(levels, pairs, water)
+    seen = dataclasses.replace(base, line_water=lw)
+    arcs1 = seen.crossing_arcs(-1, choice)
+    st1 = arcs1["month"] == -1
+    got = {(min(a, b), max(a, b)) for a, b in
+           zip(arcs1["src"][st1].tolist(), arcs1["dst"][st1].tolist(), strict=True)}  # fmt: skip
+    assert got == set(strait[1:])
+    # the table's own arcs are untouched
+    assert np.array_equal(arcs1["src"][~st1], arcs0["src"][~st])
+    # an all-False product is the legacy rule
+    blank = LineWater(levels, pairs, np.zeros_like(water))
+    none = dataclasses.replace(base, line_water=blank)
+    for name, v in none.crossing_arcs(-1, choice).items():
+        assert np.array_equal(v, arcs0[name])
+    # the checkpoint key records the product only when it is used
+    assert "line_water" not in SeaCrossings(base).checkpoint_key()
+    assert SeaCrossings(seen).checkpoint_key()["line_water"] is True
