@@ -45,10 +45,12 @@ def _write(paths: DataPaths, name: str, obj: Any, cap: str = "gap") -> None:
     print(f"wrote {d / name}", flush=True)
 
 
-CAPS = ("gap", "time")
+CAPS = ("gap", "time", "time2")
 """``--cap``: ``gap`` the S0/P7-2 arcs (``G_max`` 100 km), ``time`` the voyage-time arcs
 of ``docs/p7-land.md`` §9 (pre-filter ``G_pre`` 650 km, at most 150 km of land on a line,
-pairs 800 km: the owner's decision of 2026-12-18, §9.7)."""
+pairs 800 km: the owner's decision of 2026-12-18, §9.7), ``time2`` the same with the
+fixes of ``docs/p7-sea.md`` (every mesh neighbour counts for the coastal nodes; only a
+third node's land is an islet)."""
 TIME_PRE_FILTER_M: float = 650_000.0
 TIME_LAND_MAX_M: float = 150_000.0
 TIME_PAIR_MAX_M: float = TIME_PRE_FILTER_M + TIME_LAND_MAX_M
@@ -60,12 +62,18 @@ def crossing_params(cap: str = "gap") -> Any:
 
     if cap == "gap":
         return CrossingParams()
+    if cap not in CAPS:
+        raise ValueError(f"unknown crossing product {cap!r}")
+    fixes: dict[str, str] = (
+        {"coast_nodes": "all", "islet_land": "foreign"} if cap == "time2" else {}
+    )
     return CrossingParams(
         cap="time",
         gap_max_m=TIME_PRE_FILTER_M,
         pair_max_m=TIME_PAIR_MAX_M,
         chunk_lines=TIME_CHUNK_LINES,
         land_max_m=TIME_LAND_MAX_M,
+        **fixes,  # type: ignore[arg-type]
     )
 
 
@@ -174,7 +182,10 @@ def cmd_arcs(paths: DataPaths, levels: list[int] | None, cap: str = "gap") -> No
         out["fishing"] = str(fpath)
         out["fishing_s_per_level"] = [min(fish_s), float(np.median(fish_s)), max(fish_s)]
     print(json.dumps({k: v for k, v in out.items() if k != "spec"}, indent=1))
-    _write(paths, "arcs.json" if levels is None else "arcs-subset.json", out, cap)
+    name = "arcs.json" if levels is None else "arcs-subset.json"
+    if cap not in ("gap", "time"):  # its own report: the time table's stays (docs/p7-sea.md)
+        name = name.replace("arcs", f"arcs-{cap}")
+    _write(paths, name, out, cap)
 
 
 def load_products(

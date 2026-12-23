@@ -122,6 +122,8 @@ def _make_remote(runner_path: str) -> Any:
             "max_rss_gb": ru.ru_maxrss / 2**20,
             "machine": runner.machine_info(),
             "container_s": _time.time() - t_start,
+            "started_at": t_start,  # the container's clock (epoch s): spawn to start
+            "finished_at": _time.time(),
             "files": runner.file_digests(out),
         }
         (out / "remote.json").write_text(_json.dumps(rec, indent=1) + "\n")
@@ -353,6 +355,9 @@ class ModalExecutor:
                                     meta["request"]["memory_mib"]),
         )  # fmt: skip
         meta["files"] = {k[len("out/") :]: v for k, v in meta["files"].items()}
+        for k in ("started_at", "finished_at"):  # older containers do not record them
+            if k in rec:
+                meta[k] = rec[k]
         (run_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
         if rec["returncode"] != 0:
             raise RuntimeError(f"job failed ({rec['returncode']}); see {run_dir / 'log.txt'}")
