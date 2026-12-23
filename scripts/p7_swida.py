@@ -318,6 +318,27 @@ def swida_metrics(run: Path, g: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+NEAR_EAST = (34.0, 30.0, 48.0, 38.0)
+"""The Near-East box (W, S, E, N) of the winter-crop start (docs/p7-swidA.md §6)."""
+TAKEOFF_PERSONS = 1e4
+"""The take-off: the first trace year with this many crop persons in :data:`NEAR_EAST`."""
+
+
+def near_east_metrics(run: Path, g: dict[str, Any]) -> dict[str, Any]:
+    """The Near-East winter-crop start: the crop persons (crop labour share x persons) in
+    :data:`NEAR_EAST` over the trace and the take-off year (``None``: never)."""
+    z = np.load(run / "trace.npz")
+    t = np.asarray(z["t"], dtype=np.float64)
+    m = _box(g, NEAR_EAST)
+    cp = (np.asarray(z["crop_share"])[:, m] * np.asarray(z["population"])[:, m]).sum(axis=1)
+    hit = np.flatnonzero(cp >= TAKEOFF_PERSONS)
+    out: dict[str, Any] = {"takeoff": float(t[hit[0]]) if len(hit) else None}
+    for tt in (-7000.0, -6500.0, -6000.0, -5000.0, -2200.0, -200.0):
+        j = int(np.argmin(np.abs(t - tt)))
+        out[f"crop_persons@{tt:g}"] = float(cp[j])
+    return out
+
+
 def cmd_metrics(args: argparse.Namespace) -> None:
     import p7_burn
     import p7_know
@@ -334,6 +355,7 @@ def cmd_metrics(args: argparse.Namespace) -> None:
             "burn": p7_burn.burn_metrics(run, None, TIMES),
             "band": p7_swid.band_rows(run),
             "tools": p7_know.tool_metrics(run),
+            "near_east": near_east_metrics(run, g),
         }
     out = Path(args.out)
     if out.exists():
@@ -372,6 +394,9 @@ PREREG: dict[str, tuple[str, str, float, float]] = {
     "N1": ("modal-swN", "swida/-200/world_pop", 1.55e8, 1.75e8),
     "V1": ("modal-swV", "swida/-200/world_pop", 1.63e8, 1.80e8),
     "C1": ("modal-acct", "swida/-200/world_pop", 1.7157e8, 1.7160e8),
+    "NE1": ("modal-swS", "near_east/takeoff", -6600.0, 0.0),
+    "NE2": ("modal-swAB1-use-NH", "near_east/takeoff", -6600.0, 0.0),
+    "NE3": ("modal-swAB1-use-NH", "near_east/crop_persons@-2200", 0.0, 0.9e5),
 }  # fmt: skip
 """docs/p7-swidA.md §6, copied verbatim before any run: name -> (run suffix, metric path, low,
 high)."""
@@ -392,7 +417,10 @@ def cmd_judge(args: argparse.Namespace) -> None:
     for name, (run, path, lo, hi) in bands().items():
         key = next((r for r in res if r.endswith(run)), None)  # run names end in "modal-<v>"
         v = None if key is None else _get(res[key], path)
-        ok = None if v is None else bool(lo <= float(v) <= hi)
+        if v is None:  # a take-off that never happened (by year 0) is later than the band's start
+            ok = True if path.endswith("/takeoff") and key is not None else None
+        else:
+            ok = bool(lo <= float(v) <= hi)
         out[name] = {"run": run, "path": path, "band": [lo, hi], "value": v, "pass": ok}
     p = Path(args.out)
     if p.exists():

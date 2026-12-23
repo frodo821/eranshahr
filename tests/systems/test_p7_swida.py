@@ -286,3 +286,20 @@ def test_use_near_maker_and_make_spread() -> None:
     assert not known[far, 0].any()
     assert known[~far, 0].all()
     assert np.isnan(since[far, 0]).all()
+
+
+def test_pioneer_floor_starts_a_small_crop() -> None:
+    """docs/p7-swidA.md §3.10: with the first-settlement floor a node whose crop labour is
+    below ``m`` still works one settlement's land, so a winter-cereal settlement grows its
+    cropland faster; roots (already most of the labour) change less."""
+
+    def cropped(pioneer: bool, key: str) -> list[float]:
+        ip = swidden(labour_split=LabourSplitParams(LAND_SHARE, pioneer=pioneer))
+        return [ha(r, CROPPED) for r in settle_tools(ip, False, 10, (key,))]
+
+    off, on = cropped(False, "winter_cereals"), cropped(True, "winter_cereals")
+    assert off[0] == pytest.approx(on[0])  # the seed field in the first year
+    assert on[-1] > 3.0 * off[-1]
+    r_off, r_on = cropped(False, "roots"), cropped(True, "roots")
+    assert r_on[-1] == pytest.approx(r_off[-1], rel=0.15)
+    assert LabourSplitParams().pioneer is False
