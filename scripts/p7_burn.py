@@ -159,6 +159,8 @@ VARIANTS.update({  # docs/p7-swidA.md §3: everything on the acct main setting
     "swAB1-use-NH-gan": {**_SWA, "easy": "fixed", "use": True, "non_farm": True, "hunt": 1.0,
                          "ganges_bp": 2750.0},
 })  # fmt: skip
+VARIANTS.update({f"{v}-snap": {**VARIANTS[v], "snap_swida": True}
+                 for v in ("swS", "swA", "swAB1-use-NH")})  # fmt: skip
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -168,6 +170,8 @@ docs/p7-acct.md: ``land_once``, ``choice_m``, ``inhabited_only`` and ``pooled``.
 EXTRA = ("cropped_land", "fallow_land", "vegetation", "burn_fertility", "intensity_land")
 BURN_SHARE = ("burn_share",)
 """docs/p7-choice.md: ``s_b`` (the variants with ``burnt_only``)."""
+SWIDA_CLEARING = ("clearing_share", "clearing_labour", "clearing_wanted", "cleared_new")
+"""docs/p7-swidA.md §11: the clearing outputs snapshotted by the ``-snap`` variants."""
 DIAG = ("infield_edge", "infield_territory")
 """docs/p7-theta.md: the infield diagnostics (the variants with ``diagnostics``)."""
 
@@ -236,6 +240,9 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
     extra = EXTRA if ("fallow" in opts or "burn" in opts) else ()
     extra = (*extra, *(DIAG if spec.get("diagnostics") else ()))
     extra = (*extra, *(BURN_SHARE if spec.get("burnt_only") else ()))
+    if spec.get("snap_swida"):  # docs/p7-swidA.md §11: a and the clearing (outputs only)
+        extra = (*extra, *(("land_work_share",) if spec.get("split") else ()))
+        extra = (*extra, *(SWIDA_CLEARING if spec.get("clearing") else ()))
     changes = {**changes, "burn_variant": variant, "extra_snapshots": extra}
     o = base.options
     ip = dataclasses.replace(o.cropland.intensity, **opts)
