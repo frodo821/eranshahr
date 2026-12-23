@@ -160,8 +160,13 @@ class KnowledgeParams:
     migration: bool = True
     """Count migration's flows."""
     make_spread: str = "off"
-    """How can-make spreads (artefact keys): ``"off"`` (placed at the centres only; the only
-    rule so far)."""
+    """How can-make spreads (artefact keys): ``"off"`` (placed at the centres only) or
+    ``"migration"`` (``docs/p7-swidA.md`` R2: like can-use, by the year's migration flows
+    only, from the nodes that can make and farm, with the same ``I_0`` and ``s_min``)."""
+    use_radius_km: float | None = None
+    """``docs/p7-swidA.md`` R1 (artefact keys): a node can use a key only within this
+    great-circle distance (km) of a node that can make it; can-use is lost where no maker
+    is near (Rivers 1912). ``None`` (default): off."""
     holder_min: Param | None = None
     """``h_min`` (persons): the holder loss (module docstring); ``None``: off."""
     stream: str = "p7.know"
@@ -311,8 +316,8 @@ class Knowledge(System):
         for key in p.hazards:
             if key not in p.keys:
                 raise ValueError(f"hazard of {key!r}, not a knowledge key")
-        if p.make_spread != "off":
-            raise ValueError(f"make_spread {p.make_spread!r}: only 'off' is implemented")
+        if p.make_spread not in ("off", "migration"):
+            raise ValueError(f"make_spread {p.make_spread!r}: 'off' or 'migration'")
 
     def _centre_nodes(self, ctx: SystemContext, c: int) -> NDArray[np.intp]:
         if c not in self._nodes:
@@ -383,6 +388,94 @@ class Knowledge(System):
                 make_since[hit, k] = ctx.t
             if len(hit):
                 out[key] = len(hit)
+        return out
+
+    def _make_spread(
+        self,
+        ctx: SystemContext,
+        shares: Any,
+        known: NDArray[np.bool_],
+        since: NDArray[np.float64],
+        make: NDArray[np.bool_],
+        make_since: NDArray[np.float64],
+        holders: NDArray[np.bool_] | None,
+    ) -> dict[str, int]:
+        """R2 (``docs/p7-swidA.md``): can-make spreads with the year's migration flows from
+        the nodes that can make a key and farm (``s_min``), with probability
+        ``1 - exp(-I/I_0)`` (substream ``(stream, "make", key, t)``); a new maker can use
+        the key too. The nodes newly makeable per key."""
+        p = self.params
+        if shares is None or not p.migration or MIGRATION_FLOWS not in ctx.state:
+            return {}
+        keys = p.keys
+        n = known.shape[0]
+        carry = carrier_shares(shares, self.table, keys, p.carriers)
+        art = np.array([self.kind(k) == "artefact" for k in keys], dtype=bool)
+        carrying = make & (carry >= param(p.share_min)) & art[None, :]
+        if not carrying.any():
+            return {}
+        inflow = spread_inflow([ctx.state[MIGRATION_FLOWS]], carrying, n)
+        i_min, i_0 = param(p.inflow_min), param(p.inflow_scale)
+        out: dict[str, int] = {}
+        for k, key in enumerate(keys):
+            if not art[k]:
+                continue
+            ok = (~make[:, k]) & (inflow[:, k] >= i_min) & (inflow[:, k] > 0)
+            if holders is not None:
+                ok &= holders
+            cand = np.flatnonzero(ok)
+            if not len(cand):
+                continue
+            prob = -np.expm1(-inflow[cand, k] / i_0)
+            rng = ctx.substream(p.stream, "make", key, round(ctx.t))
+            base = int(rng.integers(0, 2**63, dtype=np.int64))
+            hit = cand[node_uniforms(base, cand) < prob]
+            make[hit, k] = True
+            make_since[hit, k] = ctx.t
+            fresh = hit[~known[hit, k]]
+            known[fresh, k] = True
+            since[fresh, k] = ctx.t
+            if len(fresh):
+                out[key] = len(fresh)
+        return out
+
+    def _near_maker(
+        self,
+        ctx: SystemContext,
+        known: NDArray[np.bool_],
+        since: NDArray[np.float64],
+        make: NDArray[np.bool_],
+    ) -> dict[str, int]:
+        """R1 (``docs/p7-swidA.md``): can-use only within :attr:`KnowledgeParams.
+        use_radius_km` of a maker (great circle on a sphere mesh, straight on a plane);
+        the nodes that lost can-use per key."""
+        from scipy.spatial import cKDTree
+
+        mesh = ctx.mesh
+        pts = np.asarray(mesh.nodes, dtype=np.float64)
+        d_m = float(self.params.use_radius_km) * 1e3  # type: ignore[arg-type]
+        if pts.shape[1] == 3:  # unit vectors: the chord of the arc
+            radius = float(getattr(mesh, "radius", 6_371_000.0))
+            lim = 2.0 * np.sin(min(d_m / (2.0 * radius), np.pi / 2))
+        else:
+            lim = d_m
+        out: dict[str, int] = {}
+        for k, key in enumerate(self.params.keys):
+            if self.kind(key) != "artefact":
+                continue
+            users = np.flatnonzero(known[:, k] & ~make[:, k])
+            if not len(users):
+                continue
+            makers = np.flatnonzero(make[:, k])
+            if len(makers):
+                dist, _ = cKDTree(pts[makers]).query(pts[users], k=1)
+                far = users[dist > lim * (1.0 + 1e-12)]
+            else:
+                far = users
+            if len(far):
+                known[far, k] = False
+                since[far, k] = np.nan
+                out[key] = len(far)
         return out
 
     def _before(self, ctx: SystemContext, prev: KnownKeys, shares: Any) -> None:
@@ -479,15 +572,22 @@ class Knowledge(System):
             gen = self._hazard(ctx, prev, known, since, make, make_since, holders)
             for key, got in gen.items():
                 spread[key] = spread.get(key, 0) + got
+        if p.make_spread == "migration" and make is not None and make_since is not None:
+            made = self._make_spread(ctx, shares, known, since, make, make_since, holders)
+            for key, got in made.items():
+                spread[key] = spread.get(key, 0) + got
         centre = self._switch_on(ctx, known, since, make, make_since, holders)
         lost: dict[str, int] = {}
+        if p.use_radius_km is not None and make is not None:  # R1 (docs/p7-swidA.md)
+            for key, c in self._near_maker(ctx, known, since, make).items():
+                lost[key] = lost.get(key, 0) + c
         if holders is not None:
             gone = ~holders
             if gone.any():
                 for k, key in enumerate(keys):
                     c = int(known[gone, k].sum())
                     if c:
-                        lost[key] = c
+                        lost[key] = lost.get(key, 0) + c
                 known[gone] = False
                 since[gone] = np.nan
                 if make is not None and make_since is not None:

@@ -1465,6 +1465,28 @@ class ProductionSystem(System):
                         from eranshahr.systems.fallow import BURN_SHARE  # docs/p7-choice.md
 
                         self.outputs = (*self.outputs, BURN_SHARE)
+                if getattr(ip, "clearing", None) is not None:  # docs/p7-swidA.md
+                    from eranshahr.systems.clearing import (
+                        CLEARED_BACK,
+                        CLEARED_NEW,
+                        CLEARING_LABOUR,
+                        CLEARING_SHARE,
+                        CLEARING_WANTED,
+                    )
+
+                    self.outputs = (*self.outputs, CLEARING_LABOUR, CLEARING_SHARE,
+                                    CLEARING_WANTED, CLEARED_NEW, CLEARED_BACK)  # fmt: skip
+                if getattr(ip, "labour_split", None) is not None:
+                    from eranshahr.systems.clearing import LAND_WORK_SHARE
+
+                    self.outputs = (*self.outputs, LAND_WORK_SHARE)
+                if (
+                    getattr(ip, "clearing", None) is not None
+                    or getattr(ip, "easy", None) is not None
+                ):
+                    from eranshahr.systems.knowledge import KNOWN_TOOLS
+
+                    self.optional = (*self.optional, KNOWN_TOOLS)
         if self.params.seasons is not None:  # docs/p7-cap.md §2k
             self.outputs = (*self.outputs, SUMMER_SHARES)
         self.step = 1.0
@@ -1481,6 +1503,23 @@ class ProductionSystem(System):
         self._fallow_out: dict[str, NDArray[np.float64]] | None = None  # docs/p7-burn.md
         self._infield_diag: dict[str, NDArray[np.float64]] | None = None  # docs/p7-theta.md
         self._omega: NDArray[np.float64] = np.ones(0)
+        # docs/p7-swidA.md (all unused while its options are off)
+        self._swida = False
+        self._free_land: Any = None
+        self._iron: Any = None
+        self._labour_factor: Any = None
+        self._n_land: Any = None
+        self._settle_workers: Any = None
+        self._a_prev: Any = None
+        self._h_crop: Any = None
+        self._wet: Any = None
+        self._territory: Any = None
+        self._cost_band: Any = None
+        self._used_share: Any = None
+        self._seed_rows: Any = None
+        self._system_act: Any = None
+        self._nu_settle: Any = None
+        self._land_extra: dict[str, Any] | None = None
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
         self._neighbours: Any = None
@@ -1761,6 +1800,10 @@ class ProductionSystem(System):
             digest.update(np.ascontiguousarray(known.known))
         if water_base is not None:
             digest.update(np.ascontiguousarray(water_base, dtype=np.float64))
+        if self._land_extra is not None:  # docs/p7-swidA.md
+            for name in sorted(self._land_extra):
+                digest.update(name.encode())
+                digest.update(np.ascontiguousarray(self._land_extra[name], dtype=np.float64))
         if self._whole:  # docs/p7-acct.md
             digest.update(b"whole_land")
         ramp = getattr(p.world, "yield_ramp", None)
@@ -1859,6 +1902,8 @@ class ProductionSystem(System):
             env.extra["known"] = known
         if water_base is not None:  # P7 cropland, water="arable"
             env.extra["water_base"] = water_base
+        if self._land_extra is not None:  # docs/p7-swidA.md
+            env.extra.update(self._land_extra)
         self._parts_out = None
         if self._whole:  # docs/p7-acct.md: each crop on all of its land, by land class
             from eranshahr.systems.livelihoods_world import LAND_PARTS, WHOLE_LAND
@@ -2192,6 +2237,10 @@ class ProductionSystem(System):
                 self._gentle = np.ones(n) if gentle is None else np.clip(
                     np.nan_to_num(gentle, nan=1.0), 0.0, 1.0)  # fmt: skip
                 free = arable_fraction(land, self._ice(ctx), None)
+                self._free_land = free
+                if getattr(cp, "non_farm", None) is not None:  # docs/p7-swidA.md
+                    nw, nwet, nsalt = self._non_farm_shares(ctx)
+                    free = free * np.clip(1.0 - nw - nwet - nsalt, 0.0, 1.0)
                 return free, free, free
             return arable, arable, arable
         safe = np.where(mass > 0, mass, 1.0)
@@ -2232,6 +2281,195 @@ class ProductionSystem(System):
         seed = np.where(seeded & (mass > 0), np.minimum(param(cp.seed_area) / safe, arable), 0.0)
         used: NDArray[np.float64] = np.maximum(worked, seed)
         return used, worked, arable
+
+    def _swida_land(self) -> bool:
+        """``docs/p7-swidA.md``: whether the other livelihoods' land changes (non-farm land
+        or the hunters on the fallow)."""
+        cp = self.params.cropland
+        return (
+            cp is not None
+            and cp.intensity is not None
+            and (
+                getattr(cp, "non_farm", None) is not None
+                or getattr(cp.intensity, "forage_fallow", None) is not None
+            )
+        )
+
+    def _other_land(
+        self, ctx: SystemContext, crop_used: NDArray[np.float64]
+    ) -> dict[str, NDArray[np.float64]]:
+        """``docs/p7-swidA.md``: the land of the livelihoods other than the crops, shares of
+        the node: ``lf_net = lf (1 - nu_w)`` with the non-farm land, and the hunters'
+        ``lf_net - nu_s - P - (1 - w_F) F`` (``forage_fallow``) or ``lf_net - nu_s - c``."""
+        from eranshahr.systems.fallow import CROPPED, FALLOW
+
+        cp = self.params.cropland
+        n = ctx.mesh.n_nodes
+        lf = (
+            np.clip(np.asarray(ctx.values(LAND_FRACTION.name), dtype=np.float64), 0.0, 1.0)
+            if ctx.has_layer(LAND_FRACTION.name)
+            else np.ones(n)
+        )
+        settle = np.zeros(n)
+        if getattr(cp, "non_farm", None) is not None:
+            nw, _nwet, _ns = self._non_farm_shares(ctx)
+            lf = lf * (1.0 - nw)
+            if self._nu_settle is not None:
+                settle = self._nu_settle
+        out: dict[str, NDArray[np.float64]] = {"lf_net": lf}
+        w_f = getattr(cp.intensity, "forage_fallow", None)
+        fb = self._fallow_out
+        if w_f is not None:
+            if fb is None or CROPPED not in fb:
+                raise ValueError("forage_fallow needs the fallow")
+            om = np.asarray(self._omega, dtype=np.float64)
+            p_node = np.asarray(fb[CROPPED]).sum(axis=1) * om
+            f_node = np.asarray(fb[FALLOW]).sum(axis=1) * om
+            hunt = lf - settle - p_node - (1.0 - float(w_f)) * f_node
+        else:
+            hunt = lf - settle - np.asarray(crop_used, dtype=np.float64)
+        out["hunt_land"] = np.clip(hunt, 0.0, 1.0)
+        return out
+
+    def _non_farm_shares(
+        self, ctx: SystemContext
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """``nu_w``, ``nu_wet`` and ``nu_salt`` ``(N,)``: the node land's shares under lakes,
+        wetland and salt pans (``docs/p7-swidA.md``; 0 where a layer is missing)."""
+        nf = self.params.cropland.non_farm
+        n = ctx.mesh.n_nodes
+        out = []
+        for name in (nf.water, nf.wet, nf.salt):
+            if ctx.has_layer(name):
+                v = np.asarray(ctx.values(name), dtype=np.float64)
+                out.append(np.clip(np.nan_to_num(v), 0.0, 1.0))
+            else:
+                out.append(np.zeros(n))
+        return out[0], out[1], out[2]
+
+    def _swida_setup(
+        self,
+        ctx: SystemContext,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        gross: NDArray[np.float64],
+        h: NDArray[np.float64],
+        farm: NDArray[np.float64],
+        workers: NDArray[np.float64],
+        arable: NDArray[np.float64],
+    ) -> NDArray[np.float64]:
+        """``docs/p7-swidA.md``: the year's tools, land workers, non-farm land and easy
+        land (``self._iron``, ``self._labour_factor``, ``self._n_land``, ``self._a_prev``,
+        ``self._wet``, ``self._territory``, ``self._cost_band``); scales the crops'
+        potentials ``lam``, ``ref``, ``gross`` (in place) to this year's dry land and
+        returns ``Ω`` (the dry land plus the wetland paddy may use)."""
+        from eranshahr.systems.clearing import CLEARING_SHARE, LAND_WORK_SHARE
+
+        p = self.params
+        cp = p.cropland
+        ip = cp.intensity
+        n = len(farm)
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        self._iron = None
+        self._labour_factor = None
+        self._n_land = np.zeros(n)
+        self._a_prev = None
+        self._h_crop = None
+        self._wet = None
+        self._territory = None
+        self._cost_band = None
+        self._used_share = np.zeros(n)
+        self._seed_rows = None
+        self._nu_settle = None
+        clearing, easy = getattr(ip, "clearing", None), getattr(ip, "easy", None)
+        if clearing is not None or easy is not None:
+            from eranshahr.systems.knowledge import KNOWN_TOOLS
+
+            iron = np.zeros(n, dtype=bool)
+            if KNOWN_TOOLS in ctx.state:
+                kt = ctx.state[KNOWN_TOOLS]
+                keys = [getattr(clearing, "iron_key", "iron")]
+                if clearing is not None and clearing.bronze_as_iron:
+                    keys.append(clearing.bronze_key)
+                for key in keys:
+                    if key in kt.keys:
+                        iron |= np.asarray(kt.known[:, kt.index(key)], dtype=bool)
+            self._iron = iron
+        ls = getattr(ip, "labour_split", None)
+        if ls is not None:
+            if ip.workers != "farm" or not getattr(ip, "land_once", False):
+                raise ValueError("labour_split needs workers='farm' and land_once")
+            h_crop = h[crops].sum(axis=0)
+            a_prev = np.full(n, float(ls.initial))
+            if LAND_WORK_SHARE in ctx.state:
+                av = np.asarray(ctx.state[LAND_WORK_SHARE], dtype=np.float64)
+                if av.shape == (n,):
+                    a_prev = av
+            q_prev = np.zeros(n)  # last year's clearing share of the land workers' days
+            if CLEARING_SHARE in ctx.state:
+                qv = np.asarray(ctx.state[CLEARING_SHARE], dtype=np.float64)
+                if qv.shape == (n,):
+                    q_prev = np.clip(qv, 0.0, 1.0)
+            # the settlements are the crop workers' (H_crop / m), each with m a (1 - q)
+            # land workers at upkeep (docs/p7-swidA.md, owner decision 2026-12-23)
+            base = h_crop
+            if ls.pioneer:  # at least one settlement where a crop is known
+                from eranshahr.systems.cropland import crop_keys, seed_mask
+
+                known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
+                knows = seed_mask(known, crop_keys(self.table), n)
+                m_set = float(ip.infield.settlement)
+                base = np.where(knows, np.maximum(h_crop, np.minimum(m_set, farm)), h_crop)
+            n_a = a_prev * base
+            self._settle_workers = base
+            self._labour_factor = np.where(base > 0, a_prev * (1.0 - q_prev), 0.0)
+            self._n_land = n_a
+            self._a_prev = a_prev
+            self._h_crop = h[crops]
+        elif clearing is not None:
+            raise ValueError("clearing needs labour_split")
+        omega = arable
+        nf = getattr(cp, "non_farm", None)
+        if nf is not None:
+            if not getattr(ip, "land_once", False) or ip.over != "land":
+                raise ValueError("non_farm needs over='land' and land_once")
+            mass = np.asarray(ctx.mass, dtype=np.float64)
+            pop = np.clip(np.asarray(ctx.state[POPULATION], dtype=np.float64), 0.0, None)
+            _nw, nwet, _ns = self._non_farm_shares(ctx)
+            ice = self._ice(ctx)
+            free_ice = 1.0 if ice is None else 1.0 - ice
+            settle = np.where(mass > 0, pop * float(nf.settlement_m2) / np.where(
+                mass > 0, mass, 1.0), 0.0) * free_ice  # fmt: skip
+            self._nu_settle = settle
+            dry = np.clip(arable - settle, 0.0, None)
+            scale = np.where(arable > 0, dry / np.where(arable > 0, arable, 1.0), 0.0)
+            lam[crops] *= scale[None, :]
+            ref[crops] *= scale[None, :]
+            gross[crops] *= scale[None, :]
+            if self._full_parts:
+                self._full_parts = {
+                    nm: [(c, lm * scale, ar * scale) for c, lm, ar in rows]
+                    for nm, rows in self._full_parts.items()
+                }
+            self._wet = self._free_land * nwet
+            omega = dry + self._wet
+        if easy is not None:
+            if easy.mode == "fixed":
+                e = np.ones(n)
+                if ctx.has_layer(easy.easy):
+                    e = np.clip(np.nan_to_num(np.asarray(ctx.values(easy.easy), dtype=np.float64),
+                                              nan=1.0), 0.0, 1.0)  # fmt: skip
+                assert self._iron is not None
+                self._territory = np.where(self._iron, 1.0, e)
+            else:
+                if clearing is None:
+                    raise ValueError("easy mode 'cost' needs clearing")
+                band = np.zeros(n)
+                if ctx.has_layer(easy.band):
+                    raw = np.asarray(ctx.values(easy.band), dtype=np.float64)
+                    band = np.clip(np.nan_to_num(raw), 0.0, 1.0)
+                self._cost_band = band
+        return omega
 
     def _intensity_split(
         self,
@@ -2287,8 +2525,18 @@ class ProductionSystem(System):
             upkeep = upkeep * (self._gentle + (1.0 - self._gentle) * float(ip.steep_upkeep))
         names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
-        self._omega = arable  # Ω's share of the node (a diagnostic of docs/p7-burn.md)
         self._people = farm > 0 if getattr(ip, "inhabited_only", False) else None
+        self._swida = any(
+            getattr(x, y, None) is not None
+            for x, y in ((ip, "clearing"), (ip, "labour_split"), (ip, "easy"), (cp, "non_farm"))
+        )
+        if self._swida:  # docs/p7-swidA.md
+            lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
+            arable = self._swida_setup(ctx, lam, ref, gross, h, farm, workers, arable)
+            arable_km2 = arable * mass / 1e6
+            if getattr(ip, "labour_split", None) is not None:  # settlements = H_crop / m
+                workers = self._settle_workers
+        self._omega = arable  # Ω's share of the node (a diagnostic of docs/p7-burn.md)
         if getattr(ip, "land_once", False) and ip.infield is None:
             raise ValueError("land_once needs the infield profile")
         if ip.infield is not None:  # ∂δ/∂S: the intensity profile around the settlements
@@ -2513,6 +2761,20 @@ class ProductionSystem(System):
                 class_area[cl] = np.maximum(class_area.get(cl, np.zeros(n)), ar)
                 pair_crop.append(ci)
                 pair_cls.append(cl)
+        if self._swida and self._wet is not None:  # docs/p7-swidA.md: wetland, paddy only
+            nf = p.cropland.non_farm
+            wet_m2 = self._wet * mass
+            for ci, k in enumerate(rows_k):
+                nm = self.table[k].name
+                if nm not in nf.wet_crops:
+                    continue
+                own = [ys[j] for j, c in enumerate(pair_crop) if c == ci]
+                if not own:
+                    continue
+                ys.append(np.max(np.stack(own), axis=0))  # its best yield per m² (【仮置】)
+                class_area["wetland"] = wet_m2
+                pair_crop.append(ci)
+                pair_cls.append("wetland")
         cls_names = list(class_area)
         cls_idx = np.array([cls_names.index(c) for c in pair_cls], dtype=np.int64)
         share = np.stack([np.clip(class_area[c] / om_safe, 0.0, 1.0) for c in cls_names])
@@ -2529,10 +2791,14 @@ class ProductionSystem(System):
         diag: dict[str, NDArray[np.float64]] | None = (
             {} if getattr(ip, "diagnostics", False) else None
         )
+        fert = self._fertility(ctx, n)
+        swida: dict[str, Any] = {}
+        if self._swida:
+            swida = {"labour_factor": self._labour_factor, "territory_share": self._territory}
         f_pair, a_now, inner = infield_plant(
             workers, arable_km2, food, g[pc], steep, prev, stock, ip.infield, ctx.dt,
-            width=ip.width, fertility=self._fertility(ctx, n), diagnostics=diag,
-            classes=cls_idx, class_share=share, weights=weights,
+            width=ip.width, fertility=fert, diagnostics=diag,
+            classes=cls_idx, class_share=share, weights=weights, **swida,
         )  # fmt: skip
         self._infield_diag = diag
         kc = len(rows_k)
@@ -2541,6 +2807,53 @@ class ProductionSystem(System):
             out = np.zeros((kc, n))
             np.add.at(out, pc, x)
             return out
+
+        eta = None
+        ls = getattr(ip, "labour_split", None)
+        if self._swida and ls is not None:  # η_i = ∂ln c_i*/∂ln N_A (docs/p7-swidA.md)
+            c_pm = []
+            for sgn in (1.0, -1.0):
+                fac = self._labour_factor * (1.0 + sgn * float(ls.step))
+                fp_s, _, _ = infield_plant(
+                    workers, arable_km2, food, g[pc], steep, prev, stock, ip.infield,
+                    ctx.dt, width=ip.width, fertility=fert, classes=cls_idx,
+                    class_share=share, weights=weights, labour_factor=fac,
+                    territory_share=self._territory, steady=True,
+                )  # fmt: skip
+                c_pm.append(by_crop(fp_s))
+            cl = getattr(ip, "clearing", None)
+            if cl is not None:  # the steady state's clearing budget (docs/p7-swidA.md)
+                from eranshahr.systems.clearing import clearing_days
+
+                tp_, tf_ = self._fallow_taus(ctx, names, n)
+                burned_ = getattr(ip.burn, "burned", ()) if ip.burn is not None else ()
+                pays = np.array([cl.all_crops or nm in burned_ for nm in names])
+                turn = np.where((tf_ > 0) & pays[:, None], 1.0 / (tp_ + tf_), 0.0)
+                iron = self._iron if self._iron is not None else np.zeros(n, dtype=bool)
+                forest = np.ones(n)
+                if cl.open_layer is not None and ctx.has_layer(cl.open_layer):
+                    s_o = np.asarray(ctx.values(cl.open_layer), dtype=np.float64)
+                    forest = 1.0 - np.clip(np.nan_to_num(s_o), 0.0, 1.0)
+                d_r = clearing_days(cl.x_regrown * forest, iron, cl)
+                om_ha = arable * mass / 1e4
+                for j, sgn in enumerate((1.0, -1.0)):
+                    budget = cl.season_share * cl.work_days * self._n_land * (
+                        1.0 + sgn * float(ls.step))  # fmt: skip
+                    cost = (c_pm[j] * turn).sum(axis=0) * om_ha * d_r
+                    over = cost > budget
+                    r = np.where(over, budget / np.where(over, cost, 1.0), 1.0)
+                    c_pm[j] = np.where(turn > 0, c_pm[j] * r[None, :], c_pm[j])
+            hi, lo = c_pm
+            dl = np.log1p(float(ls.step)) - np.log1p(-float(ls.step))
+            ok_e = (hi > 0) & (lo > 0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                eta = np.where(ok_e, (np.log(np.where(ok_e, hi, 1.0))
+                                      - np.log(np.where(ok_e, lo, 1.0))) / dl, 0.0)  # fmt: skip
+        if self._swida and self._cost_band is not None:  # B(ii): s* of Ω
+            m_set = float(ip.infield.settlement)
+            disc = np.pi * float(ip.infield.territory_km) ** 2
+            om_km2 = np.where(arable_km2 > 0, arable_km2, np.inf)
+            self._used_share = np.clip(workers / m_set * disc / om_km2, 0.0, 1.0)
 
         # the seed field where a crop is known (and, with inhabited_only, people live)
         known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
@@ -2571,15 +2884,60 @@ class ProductionSystem(System):
         has = f > 0
         fs = np.where(has, f, 1.0)
         gross_eff = np.where(has, om_m2[None, :] * by_crop(y_gross * f_pair) / fs, 0.0)
-        ref_area = np.where(ok_pair, (days[rows_k] / (1e4 * work))[pc][:, None], 0.0)
+        days_c = days[rows_k]
+        if self._swida and ls is not None:  # ℓ_cult = ℓ (1 - s_land) (docs/p7-swidA.md)
+            days_c = days_c * np.array([1.0 - float(ls.land_share.get(nm, 0.0)) for nm in names])
+        ref_area = np.where(ok_pair, (days_c / (1e4 * work))[pc][:, None], 0.0)
         ref_eff = np.where(has, om_m2[None, :] * by_crop(ref_area * f_pair) / fs, 0.0)
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
+        if self._swida:  # the seed field per crop (not charged for clearing)
+            self._seed_rows = np.where(crop_ok, (seed / n_ok)[None, :], 0.0)
         cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
+        if self._swida and self._system_act is not None:  # only the land cleared
+            f = self._system_act
         gross[crops] = gross_eff * cropped
         lam[crops] = nu[rows_k][:, None] * gross_eff * cropped
         ref[crops] = ref_eff * cropped
+        if self._swida and ls is not None and self._a_prev is not None:
+            self._land_work(lam, ref, gross, crops, eta, ls)
         self._infield = inner * arable
         return lam, ref, gross, f.sum(axis=0) * arable, a_now
+
+    def _land_work(
+        self,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        gross: NDArray[np.float64],
+        crops: NDArray[np.bool_],
+        eta: NDArray[np.float64] | None,
+        ls: Any,
+    ) -> None:
+        """``docs/p7-swidA.md``: the cultivators ``N_c = (1 - a) H`` of this year's ``a``
+        (last year's choice): ``Λ_i`` times ``(1 - a)^(1 - alpha_i)`` (in place); next year's
+        ``a`` (:func:`~eranshahr.systems.clearing.land_work_share`) into the year's states."""
+        from eranshahr.systems.clearing import LAND_WORK_SHARE, land_work_share
+
+        a_prev = self._a_prev
+        al = self.alpha[crops]
+        y0 = output(lam[crops], ref[crops], al, self._h_crop)
+        e = np.zeros_like(y0) if eta is None else eta
+        a_star = land_work_share(y0, al, e, ls.mu(), a_prev, ls.iterations)
+        rates = self.rates
+        if rates is None:
+            a_new = a_star
+        else:  # a moves toward a* at the crops' labour rate (weighted by their labour)
+            h = np.clip(self._h_crop, 0.0, None)
+            tot = h.sum(axis=0)
+            r_c = rates[crops][:, None]
+            rate = np.where(tot > 0, (h * r_c).sum(axis=0) / np.where(tot > 0, tot, 1.0),
+                            float(rates[crops].mean()))  # fmt: skip
+            a_new = a_star + (a_prev - a_star) * np.exp(-rate * 1.0)
+        fac = np.power(1.0 - a_prev[None, :], 1.0 - al[:, None])
+        lam[crops] = lam[crops] * fac
+        gross[crops] = gross[crops] * fac
+        if self._fallow_out is None:
+            self._fallow_out = {}
+        self._fallow_out[LAND_WORK_SHARE] = a_new
 
     def _fertility(self, ctx: SystemContext, n: int) -> NDArray[np.float64] | None:
         """``θ`` of the last year's burning (``docs/p7-burn.md``); ``None`` with burning
@@ -2651,8 +3009,15 @@ class ProductionSystem(System):
         ip = self.params.cropland.intensity
         fp, bp = ip.fallow, ip.burn
         self._fallow_out = None
+        self._system_act = None
         if fp is None and bp is None:
             return system
+        if (
+            getattr(ip, "clearing", None) is not None
+            or getattr(fp, "transfer", False)
+            or getattr(bp, "split_vegetation", False)
+        ):  # docs/p7-swidA.md
+            return self._clear_burn(ctx, system, names)
         from eranshahr.systems.fallow import (
             CROPPED,
             FALLOW,
@@ -2712,6 +3077,205 @@ class ProductionSystem(System):
 
                 c_all = system.sum(axis=0)
                 c_bb = (system * burned[:, None]).sum(axis=0)
+                out[BURN_SHARE] = np.where(
+                    c_all > 0, np.clip(c_bb / np.where(c_all > 0, c_all, 1.0), 0.0, 1.0), 0.0
+                )
+        else:
+            out[VEGETATION] = np.zeros(n)
+            out[FERTILITY] = np.zeros(n)
+        out[OMEGA] = np.asarray(self._omega, dtype=np.float64)
+        self._fallow_out = out
+        return cropped
+
+    def _clear_burn(
+        self, ctx: SystemContext, system: NDArray[np.float64], names: list[str]
+    ) -> NDArray[np.float64]:
+        """:meth:`_fallow_burn` with the clearing of ``docs/p7-swidA.md``: the wanted
+        clearing (fallow back to cropping, fallow passed between pools with ``transfer``,
+        new land) funded in that order from the land workers' clearing season
+        (:class:`~eranshahr.systems.clearing.ClearingParams`; all of it without), the
+        unfunded fallow kept fallow and the unfunded new land left out of the system land
+        (``self._system_act``), the vegetation and ``θ`` from the land actually cleared
+        (with ``split_vegetation``: ``Γ = V_n C_n + V_r C_r + x̄_F T_F``)."""
+        from eranshahr.systems.clearing import (
+            CLEARED_BACK,
+            CLEARED_NEW,
+            CLEARING_LABOUR,
+            CLEARING_SHARE,
+            CLEARING_WANTED,
+            ClearingParams,
+            clearing_days,
+            fund,
+            new_land_vegetation,
+        )
+        from eranshahr.systems.fallow import (
+            CROPPED,
+            FALLOW,
+            FERTILITY,
+            OMEGA,
+            VEGETATION,
+            fallow_step,
+            regrowth_rate,
+            vegetation_step,
+        )
+
+        ip = self.params.cropland.intensity
+        fp, bp = ip.fallow, ip.burn
+        cp: Any = getattr(ip, "clearing", None)
+        cfg = cp if cp is not None else ClearingParams()
+        kc, n = system.shape
+        dt = float(ctx.dt)
+        p0 = system.copy()
+        f0 = np.zeros_like(system)
+        if CROPPED in ctx.state and FALLOW in ctx.state:
+            pa = np.asarray(ctx.state[CROPPED], dtype=np.float64)
+            fa = np.asarray(ctx.state[FALLOW], dtype=np.float64)
+            if pa.shape == (n, kc) and fa.shape == (n, kc):
+                p0, f0 = pa.T.copy(), fa.T.copy()
+        prc = np.asarray(ctx.values(PRECIPITATION.name), dtype=np.float64)
+        tmp = np.asarray(ctx.values(TEMPERATURE.name), dtype=np.float64)
+        tau_p, tau_f = self._fallow_taus(ctx, names, n)
+        burned = np.array([bp is not None and nm in bp.burned for nm in names], dtype=bool)
+        transfer = bool(getattr(fp, "transfer", False))
+        if transfer and not getattr(fp, "pooled", False):
+            raise ValueError("transfer needs the pooled fallow")
+        pooled = fp is not None and getattr(fp, "pooled", False)
+        groups = _fallow_rules(fp, names, burned) if pooled else []
+
+        def dynamics(c1: NDArray[np.float64]) -> tuple[NDArray[np.float64], ...]:
+            if pooled:
+                return _pooled_fallow(p0, f0, c1, tau_p, tau_f, dt, groups)
+            cr, fa, bk = fallow_step(p0, f0, c1, tau_p, tau_f, dt)
+            return cr, fa, bk, np.clip(c1 - (p0 + f0), 0.0, None)
+
+        cropped, fallow, back, opened = dynamics(system)
+        rel = rel_p = np.zeros(n)
+        if transfer:  # the land the shrinking pools release (P and F in proportion)
+            for rows in groups:
+                c1 = system[rows].sum(axis=0)
+                pg0, fg0 = p0[rows].sum(axis=0), f0[rows].sum(axis=0)
+                c0 = pg0 + fg0
+                out_g = np.clip(c0 - c1, 0.0, None)
+                rel = rel + out_g
+                rel_p = rel_p + np.where(c0 > 0, out_g * pg0 / np.where(c0 > 0, c0, 1.0), 0.0)
+        want_new = opened.sum(axis=0)
+        moved = np.minimum(rel, want_new)  # the released land taken by growing pools
+        tau = np.where(want_new > 0, moved / np.where(want_new > 0, want_new, 1.0), 0.0)
+        pi_p = np.where(rel > 0, rel_p / np.where(rel > 0, rel, 1.0), 0.0)
+        t_free = opened * (tau * pi_p)[None, :]  # cropped land passed on: no clearing
+        t_fal = opened * (tau * (1.0 - pi_p))[None, :]  # fallow passed on
+        new = opened - t_free - t_fal  # new land
+        # the vegetation at the start of the year: x_n outside the fallow (V_n)
+        unused0 = np.clip(1.0 - p0.sum(axis=0), 0.0, 1.0)
+        x_start = unused0.copy()
+        if VEGETATION in ctx.state:
+            xs = np.asarray(ctx.state[VEGETATION], dtype=np.float64)
+            if xs.shape == (n,):
+                x_start = xs
+        x_start = np.minimum(np.clip(x_start, 0.0, None), unused0)
+        x_f = cfg.x_fallow
+        v_n = new_land_vegetation(x_start, f0.sum(axis=0), unused0, x_f)
+        v_r = cfg.x_regrown
+        om_ha = np.asarray(self._omega, dtype=np.float64) * np.asarray(ctx.mass) / 1e4
+        spent = wanted = np.zeros(n)
+        if cp is not None:
+            iron = self._iron if self._iron is not None else np.zeros(n, dtype=bool)
+            forest = np.ones(n)
+            if cp.open_layer is not None and ctx.has_layer(cp.open_layer):
+                s_o = np.asarray(ctx.values(cp.open_layer), dtype=np.float64)
+                forest = 1.0 - np.clip(np.nan_to_num(s_o), 0.0, 1.0)
+            days_new = clearing_days(v_n * forest, iron, cp)
+            band = self._cost_band
+            if band is not None:  # B(ii): the band's new land at V_r, cheapest first
+                d_in = clearing_days(v_r * forest, iron, cp)
+                s_use = np.clip(self._used_share, 0.0, 1.0)
+                inside = np.minimum(s_use, band)
+                mean = (inside * d_in + (s_use - inside) * days_new) / np.where(
+                    s_use > 0, s_use, 1.0
+                )
+                days_new = np.where(s_use > 0, mean, np.where(band > 0, d_in, days_new))
+            days_back = clearing_days(v_r * forest, iron, cp)
+            days_tf = clearing_days(x_f * forest, iron, cp)
+            pays = burned if not cp.all_crops else np.ones(kc, dtype=bool)
+            pay = pays[:, None]
+            seed = self._seed_rows if self._seed_rows is not None else np.zeros_like(system)
+            # the seed field is a household's first field: not charged
+            free_seed = np.clip(seed - (p0 + f0), 0.0, None)
+            new_paid = np.where(pay, np.clip(new - free_seed, 0.0, None), 0.0)
+            tf_paid = np.where(pay, t_fal, 0.0)
+            w_back = np.where(pay, back, 0.0).sum(axis=0) * om_ha * days_back
+            w_tf = tf_paid.sum(axis=0) * om_ha * days_tf
+            w_new = new_paid.sum(axis=0) * om_ha * days_new
+            budget = cp.season_share * cp.work_days * self._n_land
+            (r_back, r_tf, r_new), spent = fund(budget, (w_back, w_tf, w_new))
+            wanted = w_back + w_tf + w_new
+            # the land not cleared stays out of the system land: the year again on it
+            lost_new = tf_paid * (1.0 - r_tf)[None, :] + new_paid * (1.0 - r_new)[None, :]
+            if (lost_new > 0).any():
+                system = np.clip(system - lost_new, 0.0, None)
+                cropped, fallow, back_all, _ = dynamics(system)
+                ratio = np.where(back > 0, back_all / np.where(back > 0, back, 1.0), 1.0)
+                back = back_all
+                r_back = np.where(np.isfinite(r_back), r_back, 1.0)
+                del ratio
+            t_fal = t_fal - tf_paid * (1.0 - r_tf)[None, :]
+            new = new - new_paid * (1.0 - r_new)[None, :]
+            # the returning fallow not cleared stays fallow
+            lost_back = np.where(pay, back * (1.0 - r_back)[None, :], 0.0)
+            lost_back = np.minimum(lost_back, cropped)
+            back = back - lost_back
+            cropped = cropped - lost_back
+            fallow = fallow + lost_back
+        system_act = cropped + fallow
+        self._system_act = system_act
+        out: dict[str, NDArray[np.float64]] = {
+            CROPPED: np.ascontiguousarray(cropped.T),
+            FALLOW: np.ascontiguousarray(fallow.T),
+        }
+        if cp is not None:
+            out[CLEARING_LABOUR] = spent
+            d_a = cp.work_days * self._n_land
+            out[CLEARING_SHARE] = np.where(d_a > 0, spent / np.where(d_a > 0, d_a, 1.0), 0.0)
+            out[CLEARING_WANTED] = wanted
+            out[CLEARED_NEW] = ((new + t_fal).sum(axis=0)) * om_ha
+            out[CLEARED_BACK] = back.sum(axis=0) * om_ha
+        if bp is not None:
+            rho_b = regrowth_rate(bp.regrowth, prc, tmp)
+            unused = np.clip(1.0 - cropped.sum(axis=0), 0.0, 1.0)
+            x0 = unused.copy()
+            if VEGETATION in ctx.state:
+                xs = np.asarray(ctx.state[VEGETATION], dtype=np.float64)
+                if xs.shape == (n,):
+                    x0 = xs
+            x_cap = np.minimum(np.clip(x0, 0.0, None), unused)
+            b = burned[:, None]
+            if getattr(bp, "split_vegetation", False):
+                gamma = (
+                    v_n * (new * b).sum(axis=0)
+                    + v_r * (back * b).sum(axis=0)
+                    + x_f * (t_fal * b).sum(axis=0)
+                ) / dt
+                if self._people is not None:
+                    gamma = np.where(self._people, gamma, 0.0)
+                gamma = np.minimum(gamma, x_cap / dt)
+                lam = np.where(x_cap > 0, gamma / np.where(x_cap > 0, x_cap, 1.0), 0.0)
+                theta = float(bp.conversion) * gamma
+            else:
+                fire = ((new + t_fal + back) * b).sum(axis=0) / dt
+                if self._people is not None:
+                    fire = np.where(self._people, fire, 0.0)
+                lam = np.where(unused > 0, fire / np.where(unused > 0, unused, 1.0), 0.0)
+                theta = float(bp.conversion) * lam * x_cap
+            out[VEGETATION] = vegetation_step(x_cap, unused, rho_b, lam, dt)
+            if getattr(bp, "per_area", False):
+                c_b = (system_act * b).sum(axis=0)
+                theta = np.where(c_b > 0, theta / np.where(c_b > 0, c_b, 1.0), 0.0)
+            out[FERTILITY] = theta
+            if getattr(bp, "burnt_only", False):
+                from eranshahr.systems.fallow import BURN_SHARE
+
+                c_all = system_act.sum(axis=0)
+                c_bb = (system_act * b).sum(axis=0)
                 out[BURN_SHARE] = np.where(
                     c_all > 0, np.clip(c_bb / np.where(c_all > 0, c_all, 1.0), 0.0, 1.0), 0.0
                 )
@@ -2846,7 +3410,11 @@ class ProductionSystem(System):
             )
             crop_worked = crop_used
             # the other livelihoods on the land outside this year's cropland
-            other_gross, other_ref, harvest, _ = self.land(ctx, crop_used, water)
+            self._land_extra = self._other_land(ctx, crop_used) if self._swida_land() else None
+            try:
+                other_gross, other_ref, harvest, _ = self.land(ctx, crop_used, water)
+            finally:
+                self._land_extra = None
             other = np.array([lv.labour_days is None for lv in self.table])
             gross_lam[other] = other_gross[other]
             ref[other] = other_ref[other]

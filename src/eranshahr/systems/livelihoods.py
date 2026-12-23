@@ -216,6 +216,10 @@ class LandContext:
 
     @cached_property
     def lf(self) -> NDArray[np.float64]:
+        net = self.extra.get("lf_net")  # docs/p7-swidA.md: the land net of the lakes
+        if net is not None:
+            out0: NDArray[np.float64] = np.clip(np.asarray(net, dtype=np.float64), 0.0, 1.0)
+            return out0
         land_s = self.samples.get(LAND_FRACTION.name)
         if land_s is None:
             return np.ones(self.n)

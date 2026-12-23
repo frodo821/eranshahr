@@ -141,6 +141,24 @@ VARIANTS: dict[str, dict[str, Any]] = {
                 "know": {"tools": True, "holder_min": 1.0},
                 "land_once": True, "inhabited_only": True, "pooled": True, "choice_m": 4.0},
 }  # fmt: skip
+_ACCT: dict[str, Any] = dict(VARIANTS["acct"])
+_SWA: dict[str, Any] = {**_ACCT, "split": True, "clearing": True, "veg_split": True,
+                        "transfer": True}  # fmt: skip
+VARIANTS.update({  # docs/p7-swidA.md §3: everything on the acct main setting
+    "swV": {**_ACCT, "veg_split": True},
+    "swS": {**_ACCT, "split": True},
+    "swN": {**_ACCT, "non_farm": True},
+    "swH": {**_ACCT, "hunt": 1.0},
+    "swA": _SWA,
+    "swA-burnt": {**_SWA, "all_crops": False},
+    "swB1": {**_ACCT, "easy": "fixed"},
+    "swAB1": {**_SWA, "easy": "fixed"},
+    "swAB2": {**_SWA, "easy": "cost"},
+    "swAB1-use": {**_SWA, "easy": "fixed", "use": True},
+    "swAB1-use-NH": {**_SWA, "easy": "fixed", "use": True, "non_farm": True, "hunt": 1.0},
+    "swAB1-use-NH-gan": {**_SWA, "easy": "fixed", "use": True, "non_farm": True, "hunt": 1.0,
+                         "ganges_bp": 2750.0},
+})  # fmt: skip
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -168,11 +186,14 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
             regrowth=rho,
             **({"choice": True} if spec.get("choice") else {}),
             **({"pooled": True} if spec.get("pooled") else {}),
+            **({"transfer": True} if spec.get("transfer") else {}),
         )
     if spec.get("burn") is not None:
         kw = {"per_area": True} if spec.get("per_area") else {}
         if spec.get("burnt_only"):
             kw["burnt_only"] = True
+        if spec.get("veg_split"):  # docs/p7-swidA.md §2.2
+            kw["split_vegetation"] = True
         out["burn"] = BurnParams(conversion=float(spec["burn"]), burned=BURNED, regrowth=rho, **kw)
     if spec.get("width"):
         out["width"] = True
@@ -184,7 +205,15 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
             out["choice_exponent"] = float(spec["choice_m"])
     if spec.get("inhabited_only"):
         out["inhabited_only"] = True
+    out.update(swida_options(spec))  # docs/p7-swidA.md
     return out
+
+
+def swida_options(spec: dict[str, Any]) -> dict[str, Any]:
+    """The ``IntensityParams`` options of ``docs/p7-swidA.md`` in ``spec``."""
+    import p7_swida
+
+    return p7_swida.intensity_options(spec)
 
 
 def _win_scenario() -> Any:
@@ -244,15 +273,20 @@ def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
     know = spec.get("know")
     if know is None:
         return Yield, changes
-    know_opts = knowledge_options(Yield.options, know)
+    know_opts = knowledge_options(Yield.options, know, spec)
 
     class Know(Yield):  # docs/p7-know.md
         options = know_opts
 
-    return Know, {**changes, "know": dict(know)}
+    out_cls, out_changes = Know, {**changes, "know": dict(know)}
+    import p7_swida
+
+    return p7_swida.with_swida(out_cls, out_changes, spec)
 
 
-def knowledge_options(options: Any, know: dict[str, Any]) -> Any:
+def knowledge_options(
+    options: Any, know: dict[str, Any], spec: dict[str, Any] | None = None
+) -> Any:
     """``options`` (``P7Options``) with the knowledge layer of ``docs/p7-know.md``: the
     holder loss ``holder_min`` on the crop keys (and the tools), and the metal keys as a
     second instance when ``tools``."""
@@ -260,7 +294,12 @@ def knowledge_options(options: Any, know: dict[str, Any]) -> Any:
     from eranshahr.systems.knowledge import tool_knowledge_params
 
     h = know.get("holder_min")
-    tools = tool_knowledge_params(holder_min=h) if know.get("tools") else None
+    more: dict[str, Any] = {}
+    if spec is not None:  # docs/p7-swidA.md: R1 + R2, the Ganges centre year
+        import p7_swida
+
+        more = p7_swida.tool_options(spec)
+    tools = tool_knowledge_params(holder_min=h, **more) if know.get("tools") else None
     return dataclasses.replace(
         options, crop_knowledge=CropKnowledgeParams(holder_min=h), tool_knowledge=tools
     )
