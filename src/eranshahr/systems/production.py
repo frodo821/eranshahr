@@ -1472,6 +1472,11 @@ class ProductionSystem(System):
         """Times the land potential was computed (not taken from the last computation)."""
         self._land_memo: _LandMemo | None = None
         self._full_memo: _LandMemo | None = None  # the intensity's land on all arable
+        self._whole = False  # docs/p7-acct.md: the next land() in whole-land mode
+        self._last_parts: Any = None
+        self._parts_out: Any = None
+        self._full_parts: Any = None
+        self._people: Any = None  # docs/p7-acct.md: the nodes with farm persons
         self._gentle: NDArray[np.float64] = np.ones(0)  # the intensity over the land
         self._fallow_out: dict[str, NDArray[np.float64]] | None = None  # docs/p7-burn.md
         self._infield_diag: dict[str, NDArray[np.float64]] | None = None  # docs/p7-theta.md
@@ -1756,6 +1761,8 @@ class ProductionSystem(System):
             digest.update(np.ascontiguousarray(known.known))
         if water_base is not None:
             digest.update(np.ascontiguousarray(water_base, dtype=np.float64))
+        if self._whole:  # docs/p7-acct.md
+            digest.update(b"whole_land")
         ramp = getattr(p.world, "yield_ramp", None)
         if ramp is not None:  # docs/p7-yield.md: y_i(t) changes the yields with the year
             from eranshahr.systems.livelihoods_world import ramp_factor
@@ -1781,6 +1788,7 @@ class ProductionSystem(System):
             lam, ref, harvest, uses_graph = self._potentials(
                 ctx, samples, tech, known, ice, water_base
             )
+            parts = self._parts_out
             memo = _LandMemo(
                 key,
                 Pin(ctx.world),
@@ -1792,6 +1800,7 @@ class ProductionSystem(System):
                 harvest,
                 ctx.graph if uses_graph else None,
                 ice,
+                parts,
             )
             self._land_memo = memo
             self.land_computed.append(ctx.t)
@@ -1799,6 +1808,7 @@ class ProductionSystem(System):
         for smp in samples.values():
             prov = with_assumptions_of(prov, NodalProvenance.of_sample(smp))
         harvest = dataclasses.replace(memo.harvest, samples=samples)
+        self._last_parts = memo.parts
         return memo.potential, memo.reference, harvest, prov
 
     def land_drift(
@@ -1849,6 +1859,12 @@ class ProductionSystem(System):
             env.extra["known"] = known
         if water_base is not None:  # P7 cropland, water="arable"
             env.extra["water_base"] = water_base
+        self._parts_out = None
+        if self._whole:  # docs/p7-acct.md: each crop on all of its land, by land class
+            from eranshahr.systems.livelihoods_world import LAND_PARTS, WHOLE_LAND
+
+            env.extra[WHOLE_LAND] = True
+            env.extra[LAND_PARTS] = {}
         table = self.table
         days = self.labour_days
         work = param(p.work_days)
@@ -1862,6 +1878,17 @@ class ProductionSystem(System):
             inhabited = env.world.avail(env.world.p.inhabited)
             lam *= inhabited
             ref *= inhabited
+            if self._whole:
+                from eranshahr.systems.livelihoods_world import LAND_PARTS
+
+                self._parts_out = {
+                    nm: [(c, lm * inhabited, ar * inhabited) for c, lm, ar in rows]
+                    for nm, rows in env.extra[LAND_PARTS].items()
+                }
+        elif self._whole:
+            from eranshahr.systems.livelihoods_world import LAND_PARTS
+
+            self._parts_out = dict(env.extra.get(LAND_PARTS, {}))
         if ice is not None:  # P7-3: the ice-covered land grows no crops nor herds
             free = 1.0 - ice
             exempt = set(p.ice_exempt)
@@ -2261,6 +2288,9 @@ class ProductionSystem(System):
         names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         g = np.array([float(ip.thresholds.get(nm, 0.0)) for nm in names])
         self._omega = arable  # Ω's share of the node (a diagnostic of docs/p7-burn.md)
+        self._people = farm > 0 if getattr(ip, "inhabited_only", False) else None
+        if getattr(ip, "land_once", False) and ip.infield is None:
+            raise ValueError("land_once needs the infield profile")
         if ip.infield is not None:  # ∂δ/∂S: the intensity profile around the settlements
             return self._infield_split(
                 ctx, lam, ref, gross, farm, workers, arable, arable_km2, prev, upkeep, g
@@ -2290,6 +2320,8 @@ class ProductionSystem(System):
             planted = gs[None, :] * planted + (1.0 - gs[None, :]) * steep
         known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
         seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
+        if self._people is not None:  # docs/p7-acct.md: no seed field where nobody lives
+            seeded = seeded & self._people
         seed = np.where(
             seeded,
             np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
@@ -2375,9 +2407,13 @@ class ProductionSystem(System):
         d_c = float(param(sp.upkeep))
         stock = StockParams(float(param(sp.efficiency)), d_c, float(param(sp.reversion)))
         steep = np.broadcast_to(np.asarray(upkeep, dtype=np.float64) / d_c, (n,))
+        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
+        if getattr(ip, "land_once", False):  # docs/p7-acct.md
+            return self._infield_once(
+                ctx, lam, ref, gross, farm, workers, arable, arable_km2, prev, stock, steep, g
+            )
         big_l, big_r = lam[crops], ref[crops]
         pot = np.where((big_l > 0) & (big_r > 0), big_l, 0.0)
-        names = [lv.name for lv, c in zip(self.table, crops, strict=True) if c]
         phi = self._choice_factor(ctx, names, n)
         if phi is not None:  # docs/p7-choice.md: p_i = y_i φ_i σ (the weights and the edge)
             pot = pot * phi
@@ -2391,6 +2427,8 @@ class ProductionSystem(System):
         self._infield_diag = diag  # docs/p7-theta.md
         known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
         seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
+        if self._people is not None:  # docs/p7-acct.md: no seed field where nobody lives
+            seeded = seeded & self._people
         seed = np.where(
             seeded,
             np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
@@ -2405,6 +2443,141 @@ class ProductionSystem(System):
         lam[crops] *= cropped
         ref[crops] *= cropped
         gross[crops] *= cropped
+        self._infield = inner * arable
+        return lam, ref, gross, f.sum(axis=0) * arable, a_now
+
+    def _infield_once(
+        self,
+        ctx: SystemContext,
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+        gross: NDArray[np.float64],
+        farm: NDArray[np.float64],
+        workers: NDArray[np.float64],
+        arable: NDArray[np.float64],
+        arable_km2: NDArray[np.float64],
+        prev: NDArray[np.float64] | None,
+        stock: Any,
+        steep: NDArray[np.float64],
+        g: NDArray[np.float64],
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
+        """:meth:`_infield_split` with the land allocated once (``docs/p7-acct.md``,
+        :attr:`~eranshahr.systems.cropland.IntensityParams.land_once`). ``gross`` and
+        ``ref`` hold each crop on all of its land (whole-land mode, no ``crop_choice``) and
+        ``self._full_parts`` the same per land class (rain-fed, irrigated; a crop without
+        parts is its own class: streams, qanats, the palm groves). Per crop and class: the
+        yield per m² ``y`` and the class's share of ``Ω``. The infield shares each class's
+        land among its crops by ``p = (y φ)^m σ`` (``m`` = ``choice_exponent``), so the
+        planted share of a crop is the land its food and its reference labour come from:
+        ``Λ_i = Σ_class y f``, ``H°_i = ℓ_i Σ_class f / (10⁴ D)`` (m² of ``Ω`` times ``f``),
+        then the fallow's cropped part as before."""
+        from eranshahr.systems.cropland import crop_keys, infield_plant, seed_mask
+
+        p = self.params
+        cp = p.cropland
+        ip = cp.intensity
+        n = len(farm)
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        rows_k = np.flatnonzero(crops)
+        names = [self.table[k].name for k in rows_k]
+        mass = np.asarray(ctx.mass, dtype=np.float64)
+        safe = np.where(mass > 0, mass, 1.0)
+        om_m2 = arable * mass
+        om_safe = np.where(om_m2 > 0, om_m2, 1.0)
+        days = self.labour_days
+        work = float(param(p.work_days))
+        seed_s, fodder_s, loss_s = self.deductions
+        nu = 1.0 - seed_s - fodder_s - loss_s
+        parts = self._full_parts or {}
+        pair_crop: list[int] = []
+        pair_cls: list[str] = []
+        ys: list[NDArray[np.float64]] = []
+        class_area: dict[str, NDArray[np.float64]] = {}
+        for ci, k in enumerate(rows_k):
+            nm = self.table[k].name
+            entries = parts.get(nm)
+            if not entries:  # its own land class (its land is not shared)
+                area_k = np.asarray(ref[k], dtype=np.float64) * 1e4 * work / float(days[k])
+                entries = [(f"own:{nm}", np.asarray(gross[k], dtype=np.float64), area_k)]
+            for cl, lm, ar in entries:
+                ar = np.asarray(ar, dtype=np.float64)
+                ok = ar > 0
+                lm = np.asarray(lm, dtype=np.float64)
+                ys.append(np.where(ok, lm / np.where(ok, ar, 1.0), 0.0))
+                class_area[cl] = np.maximum(class_area.get(cl, np.zeros(n)), ar)
+                pair_crop.append(ci)
+                pair_cls.append(cl)
+        cls_names = list(class_area)
+        cls_idx = np.array([cls_names.index(c) for c in pair_cls], dtype=np.int64)
+        share = np.stack([np.clip(class_area[c] / om_safe, 0.0, 1.0) for c in cls_names])
+        share = np.where(om_m2[None, :] > 0, share, 0.0)
+        pc = np.array(pair_crop, dtype=np.int64)
+        y_gross = np.stack(ys)  # (P, N) kg/m² of the class
+        y_net = nu[rows_k][pc][:, None] * y_gross
+        food = np.where(share[cls_idx] > 0, y_net, 0.0)
+        phi = self._choice_factor(ctx, names, n)
+        if phi is not None:  # docs/p7-choice.md: p_i = y_i φ_i σ
+            food = food * phi[pc]
+        m = float(param(getattr(ip, "choice_exponent", 1.0)))
+        weights = None if m == 1.0 else np.power(food, m)
+        diag: dict[str, NDArray[np.float64]] | None = (
+            {} if getattr(ip, "diagnostics", False) else None
+        )
+        f_pair, a_now, inner = infield_plant(
+            workers, arable_km2, food, g[pc], steep, prev, stock, ip.infield, ctx.dt,
+            width=ip.width, fertility=self._fertility(ctx, n), diagnostics=diag,
+            classes=cls_idx, class_share=share, weights=weights,
+        )  # fmt: skip
+        self._infield_diag = diag
+        kc = len(rows_k)
+
+        def by_crop(x: NDArray[np.float64]) -> NDArray[np.float64]:
+            out = np.zeros((kc, n))
+            np.add.at(out, pc, x)
+            return out
+
+        # the seed field where a crop is known (and, with inhabited_only, people live)
+        known = ctx.state[KNOWN_CROPS] if p.crop_knowledge else None
+        seeded = seed_mask(known, crop_keys(self.table), n) & (mass > 0) & (arable > 0)
+        if self._people is not None:
+            seeded = seeded & self._people
+        seed = np.where(
+            seeded,
+            np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
+            0.0,
+        )
+        ok_pair = food > 0
+        crop_ok = by_crop(ok_pair.astype(np.float64)) > 0
+        n_ok = np.maximum(crop_ok.sum(axis=0), 1)
+        lack = np.where(crop_ok, np.clip((seed / n_ok)[None, :] - by_crop(f_pair), 0.0, None), 0.0)
+        w_cls = np.where(ok_pair, share[cls_idx], 0.0)
+        w_tot = by_crop(w_cls)
+        spread = np.where(w_tot[pc] > 0, w_cls / np.where(w_tot[pc] > 0, w_tot[pc], 1.0), 0.0)
+        f_pair = np.where(ok_pair, f_pair + lack[pc] * spread, 0.0)
+        for j in range(len(cls_names)):  # no class planted beyond its share
+            rows = cls_idx == j
+            tot = f_pair[rows].sum(axis=0)
+            over = tot > share[j]
+            f_pair[rows] = np.where(
+                over[None, :], f_pair[rows] * share[j] / np.where(over, tot, 1.0), f_pair[rows]
+            )
+        f = by_crop(f_pair)
+        has = f > 0
+        fs = np.where(has, f, 1.0)
+        gross_eff = np.where(has, om_m2[None, :] * by_crop(y_gross * f_pair) / fs, 0.0)
+        ref_area = np.where(ok_pair, (days[rows_k] / (1e4 * work))[pc][:, None], 0.0)
+        ref_eff = np.where(has, om_m2[None, :] * by_crop(ref_area * f_pair) / fs, 0.0)
+        lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
+        cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
+        gross[crops] = gross_eff * cropped
+        lam[crops] = nu[rows_k][:, None] * gross_eff * cropped
+        ref[crops] = ref_eff * cropped
         self._infield = inner * arable
         return lam, ref, gross, f.sum(axis=0) * arable, a_now
 
@@ -2503,16 +2676,23 @@ class ProductionSystem(System):
         prc = np.asarray(ctx.values(PRECIPITATION.name), dtype=np.float64)
         tmp = np.asarray(ctx.values(TEMPERATURE.name), dtype=np.float64)
         tau_p, tau_f = self._fallow_taus(ctx, names, n)
-        cropped, fallow, back = fallow_step(p0, f0, system, tau_p, tau_f, dt)
+        burned = np.array([bp is not None and nm in bp.burned for nm in names], dtype=bool)
+        if fp is not None and getattr(fp, "pooled", False):  # docs/p7-acct.md
+            cropped, fallow, back, opened = _pooled_fallow(
+                p0, f0, system, tau_p, tau_f, dt, _fallow_rules(fp, names, burned)
+            )
+        else:
+            cropped, fallow, back = fallow_step(p0, f0, system, tau_p, tau_f, dt)
+            opened = np.clip(system - (p0 + f0), 0.0, None)  # (ċ)₊ dt
         out: dict[str, NDArray[np.float64]] = {
             CROPPED: np.ascontiguousarray(cropped.T),
             FALLOW: np.ascontiguousarray(fallow.T),
         }
         if bp is not None:
             rho_b = regrowth_rate(bp.regrowth, prc, tmp)
-            burned = np.array([nm in bp.burned for nm in names], dtype=bool)
-            opened = np.clip(system - (p0 + f0), 0.0, None)  # (ċ)₊ dt
             fire = ((opened + back) * burned[:, None]).sum(axis=0) / dt
+            if self._people is not None:  # docs/p7-acct.md: nobody lives here, no fire
+                fire = np.where(self._people, fire, 0.0)
             unused = np.clip(1.0 - cropped.sum(axis=0), 0.0, 1.0)
             lam = np.where(unused > 0, fire / np.where(unused > 0, unused, 1.0), 0.0)
             x0 = unused.copy()  # mature vegetation where none is recorded
@@ -2612,7 +2792,12 @@ class ProductionSystem(System):
         intensity_on = p.cropland is not None and p.cropland.intensity is not None
         if intensity_on:  # the crops' potentials on all the arable land (own memo)
             kept, self._land_memo = self._land_memo, self._full_memo
-            gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
+            self._whole = bool(getattr(p.cropland.intensity, "land_once", False))
+            try:
+                gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
+            finally:
+                self._whole = False
+            self._full_parts = self._last_parts
             self._full_memo, self._land_memo = self._land_memo, kept
         else:
             gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
@@ -3027,6 +3212,58 @@ class _LandMemo:
     graph: Any
     ice: NDArray[np.float64] | None = None
     """The ice share it used (:attr:`ProductionParams.ice_layer`), or ``None``."""
+    parts: Any = None
+    """Whole-land mode (``docs/p7-acct.md``): the crops' potentials per land class."""
+
+
+def _fallow_rules(fp: Any, names: list[str], burned: NDArray[np.bool_]) -> list[NDArray[np.int64]]:
+    """The groups of crop systems with the same fallow rule (``docs/p7-acct.md``): the
+    same ``τ_p``, ``χ`` (or constant ``τ_f``) and burning."""
+    keys: list[tuple[Any, ...]] = []
+    for nm, b in zip(names, burned, strict=True):
+        tf = (fp.fallow_years or {}).get(nm) if fp.fallow_years is not None else fp.chi.get(nm)
+        keys.append((fp.cropping_years.get(nm), tf, bool(b)))
+    out: list[NDArray[np.int64]] = []
+    for key in dict.fromkeys(keys):
+        out.append(np.array([i for i, k in enumerate(keys) if k == key], dtype=np.int64))
+    return out
+
+
+def _pooled_fallow(
+    p0: NDArray[np.float64],
+    f0: NDArray[np.float64],
+    system: NDArray[np.float64],
+    tau_p: NDArray[np.float64],
+    tau_f: NDArray[np.float64],
+    dt: float,
+    groups: list[NDArray[np.int64]],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """:func:`~eranshahr.systems.fallow.fallow_step` on the land of each group of crop
+    systems with the same fallow rule (``docs/p7-acct.md``): the land keeps its cropped
+    and fallow history when its crop changes within the group, so only the group's net
+    growth is new land; ``P`` and ``F`` go back to the crops in proportion to their system
+    land. Returns ``P``, ``F``, the land back from fallow and the new land ``(ċ)₊ dt``
+    ``(K_c, N)`` (each group's on its crops in proportion to their system land)."""
+    from eranshahr.systems.fallow import fallow_step
+
+    cropped = np.zeros_like(system)
+    fallow = np.zeros_like(system)
+    back = np.zeros_like(system)
+    opened = np.zeros_like(system)
+    for rows in groups:
+        c1 = system[rows].sum(axis=0)
+        pg0, fg0 = p0[rows].sum(axis=0), f0[rows].sum(axis=0)
+        r0 = int(rows[0])
+        pg, fg, bg = fallow_step(pg0, fg0, c1, tau_p[r0], tau_f[r0], dt)
+        og = np.clip(c1 - (pg0 + fg0), 0.0, None)
+        w = np.where(c1 > 0, system[rows] / np.where(c1 > 0, c1, 1.0), 0.0)
+        c0 = pg0 + fg0  # all of a group's land gone: what came back was last year's
+        w0 = np.where(c0 > 0, (p0[rows] + f0[rows]) / np.where(c0 > 0, c0, 1.0), 0.0)
+        cropped[rows] = w * pg
+        fallow[rows] = w * fg
+        back[rows] = np.where(c1 > 0, w, w0) * bg
+        opened[rows] = w * og
+    return cropped, fallow, back, opened
 
 
 def _ice_drift(before: NDArray[np.float64] | None, now: NDArray[np.float64]) -> float:

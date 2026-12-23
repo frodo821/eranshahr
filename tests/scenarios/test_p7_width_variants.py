@@ -94,3 +94,31 @@ def test_roots_variant_sets_the_roots_yield_only(monkeypatch: pytest.MonkeyPatch
 @dataclasses.dataclass(frozen=True)
 class _Prod:
     world: object
+
+
+ACCT_KEYS = {"land_once", "inhabited_only", "pooled", "choice_m"}
+
+
+@pytest.mark.parametrize(
+    ("variant", "on"),
+    [("acct", {"land_once", "inhabited_only", "pooled"}), ("acct-area", {"land_once"}),
+     ("acct-burn", {"inhabited_only", "pooled"}),
+     ("acct-m4", {"land_once", "inhabited_only", "pooled", "choice_m"})],
+)  # fmt: skip
+def test_acct_variants_are_know_with_the_fixes(variant: str, on: set[str]) -> None:
+    """docs/p7-acct.md: each acct variant is ``know`` with only its fixes switched on."""
+    spec = p7_burn.VARIANTS[variant]
+    assert {k: v for k, v in spec.items() if k not in ACCT_KEYS} == p7_burn.VARIANTS["know"]
+    assert set(spec) & ACCT_KEYS == on
+    ref, _ = p7_burn.scenario("know")
+    sc, _ = p7_burn.scenario(variant)
+    ip0, ip = ref.options.cropland.intensity, sc.options.cropland.intensity
+    assert ip.land_once == ("land_once" in on)
+    assert ip.inhabited_only == ("inhabited_only" in on)
+    assert ip.fallow.pooled == ("pooled" in on)
+    assert float(param(ip.choice_exponent)) == (4.0 if "choice_m" in on else 1.0)
+    rest = dataclasses.replace(ip, land_once=False, inhabited_only=False, choice_exponent=1.0,
+                               fallow=dataclasses.replace(ip.fallow, pooled=False))  # fmt: skip
+    assert rest == ip0
+    assert sc.options.crop_knowledge == ref.options.crop_knowledge
+    assert sc.options.tool_knowledge == ref.options.tool_knowledge

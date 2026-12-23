@@ -151,6 +151,11 @@ class FallowParams:
     """The crop choice weighs crop ``i`` by ``φ_i = τ_p/(τ_p + τ_{f,i})`` (the steady-state
     cropped share of its system land, :func:`cropped_share`): ``p_i = y_i φ_i σ``
     (``docs/p7-choice.md``). ``False``: ``p_i = y_i σ`` as before."""
+    pooled: bool = False
+    """``docs/p7-acct.md``: the cropped and fallow land of the crop systems with the same
+    fallow rule (``τ_p``, ``χ`` or ``τ_f``, burned or not) is one pool: a field that
+    changes crop within the pool keeps its history, so only the pool's net growth is new
+    land (cleared and burned). ``False`` (default): each crop system on its own."""
 
     def __post_init__(self) -> None:
         for name, v in self.cropping_years.items():
