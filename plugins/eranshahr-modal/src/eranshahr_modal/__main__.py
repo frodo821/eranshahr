@@ -111,11 +111,15 @@ def main() -> None:
 
         print(json.dumps(ModalExecutor(environment=args.environment).probe(args.source), indent=1))
     elif args.cmd == "collect":
-        from eranshahr_modal.backend import ModalExecutor
+        from eranshahr_modal.backend import JobFailedError, ModalExecutor
 
-        res = ModalExecutor(environment=args.environment).collect(
-            Path(args.run_dir), timeout=args.wait
-        )
+        try:
+            res = ModalExecutor(environment=args.environment).collect(
+                Path(args.run_dir), timeout=args.wait
+            )
+        except JobFailedError as exc:  # preempted or terminated: report, do not wait
+            print(f"failed: {exc}")
+            sys.exit(3)
         print("still running" if res is None else json.dumps(res.get("wall_s")))
     elif args.cmd == "plan-upload":
         from eranshahr_modal.volume import plan_upload, print_plan, upload

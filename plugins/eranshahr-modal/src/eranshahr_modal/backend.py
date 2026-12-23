@@ -325,7 +325,22 @@ class ModalExecutor:
         try:
             rec = call.get(timeout=timeout)
         except TimeoutError:
-            return None
+            # a preempted or killed call never returns: ``get`` only times out
+            # (docs/p7-sea.md §7.5 2), so ask the call graph whether it has ended
+            try:
+                graph = call.get_call_graph()
+            except Exception:  # best effort (Modal's own note): keep waiting
+                return None
+            status = call_failure(graph, meta["call_id"])
+            if status is None:
+                return None
+            _record_failure(run_dir, meta, status)
+            raise JobFailedError(
+                f"call {meta['call_id']} ended with {status}; see failed.json"
+            ) from None
+        except Exception as exc:  # the call raised (e.g. the container's timeout)
+            _record_failure(run_dir, meta, f"{type(exc).__name__}: {exc}")
+            raise JobFailedError(f"call {meta['call_id']} failed: {exc!r}") from exc
         results = modal.Volume.from_name(
             RESULTS_VOLUME, environment_name=meta.get("environment", self.environment)
         )
@@ -362,6 +377,43 @@ class ModalExecutor:
         if rec["returncode"] != 0:
             raise RuntimeError(f"job failed ({rec['returncode']}); see {run_dir / 'log.txt'}")
         return meta
+
+
+class JobFailedError(RuntimeError):
+    """A spawned call ended without a result (preempted, terminated, timed out)."""
+
+
+FAILED_STATUSES = ("FAILURE", "INIT_FAILURE", "TERMINATED", "TIMEOUT")
+"""The names of ``modal.types.InputStatus`` that end a call without a result."""
+
+
+def call_failure(graph: Any, call_id: str) -> str | None:
+    """The status name of ``call_id``'s input in the call graph ``graph`` (a list of
+    ``InputInfo``-like nodes with ``function_call_id``, ``status`` and ``children``) if it
+    is one of :data:`FAILED_STATUSES`, else ``None`` (pending, success or not found)."""
+    stack = list(graph or ())
+    while stack:
+        node = stack.pop()
+        if getattr(node, "function_call_id", None) == call_id:
+            st = getattr(node, "status", None)
+            name = getattr(st, "name", str(st))
+            if name in FAILED_STATUSES:
+                return str(name)
+        stack.extend(getattr(node, "children", None) or ())
+    return None
+
+
+def _record_failure(run_dir: Path, meta: dict[str, Any], status: str) -> None:
+    """Write ``failed.json`` (the pending record, the status and the time) to a new name
+    in the run directory; nothing else in it is touched."""
+    rec = dict(meta, failure=status, failed_seen_at=time.time())
+    target = run_dir / "failed.json"
+    if target.exists():  # never overwrite: number the later records
+        i = 2
+        while (run_dir / f"failed-{i}.json").exists():
+            i += 1
+        target = run_dir / f"failed-{i}.json"
+    target.write_text(json.dumps(rec, indent=1) + "\n")
 
 
 def _sha(path: Path) -> str:
