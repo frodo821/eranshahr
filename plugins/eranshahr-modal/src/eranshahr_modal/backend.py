@@ -477,7 +477,9 @@ def poll_call(
         return rec
     except TimeoutError:
         pass
-    except Exception as exc:  # the call raised: terminal
+    except Exception as exc:  # the call raised: terminal, unless the client's connection
+        if _transient(exc):
+            return None
         _record_failure(run_dir, meta, f"{type(exc).__name__}: {exc}", t)
         raise JobFailedError(f"call {meta['call_id']} failed: {exc!r}") from exc
     try:
@@ -528,11 +530,19 @@ def watch(
         for d in run_dirs:
             if state[str(d)] != "running":
                 continue
+            stamp = time.strftime("%FT%TZ", time.gmtime(clock()))
             try:
                 res = executor.collect(d, timeout=0, restart_grace_s=grace_s)
             except JobFailedError as exc:
                 state[str(d)] = "failed"
-                log(f"{time.strftime('%FT%TZ', time.gmtime(clock()))} {d.name} failed: {exc}")
+                log(f"{stamp} {d.name} failed: {exc}")
+                continue
+            except Exception as exc:
+                if (d / "meta.json").exists():  # collected, the job's own exit code not 0
+                    state[str(d)] = "failed"
+                    log(f"{stamp} {d.name} failed: {exc}")
+                else:  # e.g. the network: the next poll tries again (the cap still holds)
+                    log(f"{stamp} {d.name} error, retrying: {type(exc).__name__}: {exc}")
                 continue
             if res is not None:
                 state[str(d)] = "done"
@@ -543,6 +553,14 @@ def watch(
         sleep(every_s)
     log(f"{time.strftime('%FT%TZ', time.gmtime(clock()))} end {state}")
     return state
+
+
+TRANSIENT_ERRORS = ("ConnectionError", "ClientClosed", "GRPCError", "StreamTerminatedError")
+"""Names of client-side errors of ``get`` that say nothing about the call (keep waiting)."""
+
+
+def _transient(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) or type(exc).__name__ in TRANSIENT_ERRORS
 
 
 def _record_failure(

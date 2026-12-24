@@ -344,6 +344,8 @@ ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta
     一度の観察では二つを分けられない。直し（`backend.poll_call`、`RESTART_GRACE_S` = 6 時間）：
     - `get` が結果を返せば集める（run の場所に古い `failed.json` があっても。`recollect.py` の役を取り込んだ）。
     - `get` 自身が例外を出せば（容器の時間切れ・取り消しなど）**終わりの失敗**：新しい名の `failed.json`、終了コード 3。
+      ただし手元の接続の誤り（`OSError`、Modal の `ConnectionError` など `TRANSIENT_ERRORS`）は呼び出しについて何も言わない
+      ので待つ。`watch` は他の例外も次の回に試し直す（上限は残る）。仕事が 0 でない終了コードで終われば失敗。
     - `get` が時間切れで call graph が `FAILURE` 等なら、プリエンプトの区切り `preempt.json`（新しい名）を開いて待つ。
       後で走っている状態に戻れば `resumed.json` で閉じる。区切りが 6 時間（swA の回し直しは 2.5 時間、p7-sea の遅れは最大
       3.5 時間）開いたままなら終わりの失敗とする。`--grace` で変えられる。

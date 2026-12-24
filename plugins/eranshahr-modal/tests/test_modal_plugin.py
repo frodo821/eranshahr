@@ -287,3 +287,39 @@ def test_finish_never_overwrites(tmp_path: Path) -> None:
     assert out["preemptions_seen"] == ["preempt.json"]
     with pytest.raises(FileExistsError):
         ModalExecutor()._finish(dict(meta), rec, Vol(), tmp_path)
+
+
+def test_poll_keeps_waiting_on_a_client_connection_error(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import poll_call
+
+    class ConnectionError(Exception):
+        pass
+
+    assert poll_call(_Call([ConnectionError("x")], []), tmp_path, META, 0, 1.0, now=0.0) is None
+    assert poll_call(_Call([OSError("x")], []), tmp_path, META, 0, 1.0, now=0.0) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_watch_retries_an_error_and_fails_a_nonzero_job(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import watch
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    plan: dict[str, list[Any]] = {"a": [OSError("net"), {"wall_s": 1}], "b": ["rc"]}
+
+    class Ex:
+        def collect(self, d: Path, timeout: float = 0, restart_grace_s: object = None) -> object:
+            r = plan[d.name].pop(0)
+            if r == "rc":
+                (d / "meta.json").write_text("{}")
+                raise RuntimeError("job failed (1)")
+            if isinstance(r, BaseException):
+                raise r
+            return r
+
+    t = [0.0]
+    states = watch(Ex(), [a, b], every_s=10.0, cap_s=100.0,
+                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+                   log=lambda m: None)  # fmt: skip
+    assert states == {str(a): "done", str(b): "failed"}
