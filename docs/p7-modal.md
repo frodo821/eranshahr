@@ -341,14 +341,17 @@ ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta
     同じ入力で回し直す間も call graph で `FAILURE` を返し、`get` は時間切れを返す。回し直しが終わると `get` は結果を返す
     （p7-swidA の swV・swA：`failed.json` が書かれた後、`recollect.py` の `call.get` で集めた。今の call graph は両方 `SUCCESS`）。
     回し直されない入力は `FAILURE` のまま `get` が時間切れを返し続ける（p7-sea の `L-100-m04`：今も `FAILURE`・時間切れ）。
-    一度の観察では二つを分けられない。直し（`backend.poll_call`、`RESTART_GRACE_S` = 6 時間）：
+    一度の観察では二つを分けられない。直し（`backend.poll_call`、`RESTART_GRACE_S`、最初は 6 時間、p7-fix1 の結果で 18 時間に直した）：
     - `get` が結果を返せば集める（run の場所に古い `failed.json` があっても。`recollect.py` の役を取り込んだ）。
     - `get` 自身が例外を出せば（容器の時間切れ・取り消しなど）**終わりの失敗**：新しい名の `failed.json`、終了コード 3。
       ただし手元の接続の誤り（`OSError`、Modal の `ConnectionError` など `TRANSIENT_ERRORS`）は呼び出しについて何も言わない
       ので待つ。`watch` は他の例外も次の回に試し直す（上限は残る）。仕事が 0 でない終了コードで終われば失敗。
     - `get` が時間切れで call graph が `FAILURE` 等なら、プリエンプトの区切り `preempt.json`（新しい名）を開いて待つ。
-      後で走っている状態に戻れば `resumed.json` で閉じる。区切りが 6 時間（swA の回し直しは 2.5 時間、p7-sea の遅れは最大
-      3.5 時間）開いたままなら終わりの失敗とする。`--grace` で変えられる。
+      後で走っている状態に戻れば `resumed.json` で閉じる。区切りが猶予（f584756 までは 6 時間（swA の回し直しは 2.5 時間、p7-sea の遅れは最大
+      3.5 時間）。**直し（p7-fix1 §7）**：回し直された容器が走っている間も graph は `FAILURE` のままだった（acct-h：15:19 に
+      回し直しが始まり、15:26 から終わりの 20:03 UTC まで `FAILURE`）。6 時間では一回の試み（最大 12 時間）より短く、長い窓を
+      誤って失敗にしうるので、猶予を `TIMEOUT_S` + 6 時間 = 18 時間にした）開いたままなら終わりの失敗とする。`--grace` で
+      変えられる。
     - run の場所は足すだけ：`meta.json` があれば何もせずそれを返す。落とすファイルが既にあれば、同じバイトなら残し、違えば
       止まる。`meta.json` に見たプリエンプトの記録の名（`preemptions_seen`）を書く。
     - `python -m eranshahr_modal watch <run の場所>… [--every 600] [--cap-hours 16] [--grace 秒]`：`collect.sh`・`recollect.py`

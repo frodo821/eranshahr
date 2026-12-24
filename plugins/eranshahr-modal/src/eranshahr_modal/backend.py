@@ -394,13 +394,15 @@ class JobFailedError(RuntimeError):
 FAILED_STATUSES = ("FAILURE", "INIT_FAILURE", "TERMINATED", "TIMEOUT")
 """The names of ``modal.types.InputStatus`` that end an attempt without a result."""
 
-RESTART_GRACE_S = 6 * 3600.0
+RESTART_GRACE_S = TIMEOUT_S + 6 * 3600.0
 """How long (s) a call may stay in one of :data:`FAILED_STATUSES` while ``get`` still times
 out before it counts as terminally failed (docs/p7-fix1.md §3). A preempted input shows
 ``FAILURE`` in the call graph while Modal restarts it with the same input (p7-swidA: swV,
 swA; the restart took up to 2.5 h, p7-sea up to 3.5 h), and ``get`` then returns the
 restarted attempt's result. An input that is not restarted stays ``FAILURE`` with ``get``
-timing out for ever (p7-sea ``L-100-m04``)."""
+timing out for ever (p7-sea ``L-100-m04``). The graph keeps saying ``FAILURE`` through the
+whole restarted attempt (p7-fix1 acct-h: restarted 15:19, seen ``FAILURE`` 15:26 to its end at
+20:03 UTC), so the grace covers a full attempt (``TIMEOUT_S``) plus the restart's delay."""
 
 
 def call_failure(graph: Any, call_id: str) -> str | None:
