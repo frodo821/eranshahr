@@ -339,10 +339,28 @@ def near_east_metrics(run: Path, g: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def cmd_metrics(args: argparse.Namespace) -> None:
+def run_metrics(run: Path, g: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The record of one run that the bands' metric paths index (:data:`PREREG`)."""
     import p7_burn
     import p7_know
     import p7_swid
+
+    g = _geo() if g is None else g
+    return {
+        "swida": swida_metrics(run, g),
+        "burn": p7_burn.burn_metrics(run, None, TIMES),
+        "band": p7_swid.band_rows(run),
+        "tools": p7_know.tool_metrics(run),
+        "near_east": near_east_metrics(run, g),
+    }
+
+
+PRECHECK_NONE_OK = ("/takeoff",)
+"""Metric paths whose ``None`` is a value (a take-off that never happened), for
+``scripts/prereg_check.py``."""
+
+
+def cmd_metrics(args: argparse.Namespace) -> None:
     from eranshahr.data import DataPaths
 
     root = DataPaths.default().cache_dir("runs")
@@ -350,13 +368,7 @@ def cmd_metrics(args: argparse.Namespace) -> None:
     res: dict[str, Any] = {}
     for r in args.runs:
         run = root / r
-        res[run.name] = {
-            "swida": swida_metrics(run, g),
-            "burn": p7_burn.burn_metrics(run, None, TIMES),
-            "band": p7_swid.band_rows(run),
-            "tools": p7_know.tool_metrics(run),
-            "near_east": near_east_metrics(run, g),
-        }
+        res[run.name] = run_metrics(run, g)
     out = Path(args.out)
     if out.exists():
         raise FileExistsError(out)

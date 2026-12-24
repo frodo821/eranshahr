@@ -92,6 +92,8 @@ def cmd_window(args: argparse.Namespace) -> None:
     a = time.perf_counter()
     inputs = with_gentle_slopes(load_inputs(paths), paths)
     snaps = np.arange(args.t0, args.t1 + 0.5, 500.0).tolist()
+    if getattr(args, "snap_at", None):  # docs/p7-fix1.md: the observable pre-check's window
+        snaps = sorted(float(x) for x in args.snap_at)
     snap_vars: tuple[str, ...] = (POPULATION, "cropland", LABOUR_SHARES)
     if changes.get("intensity") is not None:
         snap_vars = (*snap_vars, "cultivation_intensity")

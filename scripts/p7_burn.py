@@ -161,6 +161,10 @@ VARIANTS.update({  # docs/p7-swidA.md §3: everything on the acct main setting
 })  # fmt: skip
 VARIANTS.update({f"{v}-snap": {**VARIANTS[v], "snap_swida": True}
                  for v in ("swS", "swA", "swAB1-use-NH")})  # fmt: skip
+# docs/p7-fix1.md: the P7 main setting after p7-swidA (owner decision 2026-12-24): acct with the
+# hunters' land lf - P - (1 - w_F) F, w_F = 1 (forage_fallow; no non-farm land, so nu_s = 0
+# and lf_net = lf): the same options as swH
+VARIANTS["acct-h"] = {**_ACCT, "hunt": 1.0}
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -477,6 +481,13 @@ def main() -> None:
     w.add_argument("--seed", type=int, default=0)
     w.add_argument("--t0", type=float, default=-7200.0)
     w.add_argument("--t1", type=float, default=0.0)
+    w.add_argument(
+        "--snap-at",
+        type=float,
+        nargs="+",
+        default=None,
+        help="snapshot years (default: every 500 years from t0; docs/p7-fix1.md)",
+    )
     m = sub.add_parser("metrics")
     m.add_argument("out")
     m.add_argument("runs", nargs="+")
