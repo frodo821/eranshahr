@@ -510,7 +510,7 @@ def watch(
     executor: Any,
     run_dirs: list[Path],
     every_s: float = 600.0,
-    cap_s: float = 16 * 3600.0,
+    cap_s: float = 30 * 3600.0,
     grace_s: float | None = None,
     sleep: Any = time.sleep,
     clock: Any = time.time,

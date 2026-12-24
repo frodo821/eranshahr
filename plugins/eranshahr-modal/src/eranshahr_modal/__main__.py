@@ -4,7 +4,7 @@
         --name <new run dir> p7-window --variant both --t0 -7200 --t1 -6900
     python -m eranshahr_modal run ... drift-stage1 --months 7 [--share 0.001]
     python -m eranshahr_modal spawn ... | collect <run dir> [--wait s] [--grace s]
-    python -m eranshahr_modal watch <run dir> ... [--every 600] [--cap-hours 16]
+    python -m eranshahr_modal watch <run dir> ... [--every 600] [--cap-hours 30]
     python -m eranshahr_modal plan-upload <reads.json> ... [--upload]
     python -m eranshahr_modal compare <run a> <run b>
 """
@@ -87,7 +87,9 @@ def main() -> None:
     wt = sub.add_parser("watch", help="collect run dirs until all end (self-terminating)")
     wt.add_argument("run_dirs", nargs="+")
     wt.add_argument("--every", type=float, default=600.0, help="seconds between polls")
-    wt.add_argument("--cap-hours", type=float, default=16.0, help="stop after this long")
+    wt.add_argument(
+        "--cap-hours", type=float, default=30.0, help="stop after this long (timeout + grace)"
+    )
     wt.add_argument("--grace", type=float, default=None)
     p = sub.add_parser("plan-upload")
     p.add_argument("reads", nargs="+", help="reads.json of local runs of the jobs")

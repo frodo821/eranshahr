@@ -354,7 +354,7 @@ ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta
       変えられる。
     - run の場所は足すだけ：`meta.json` があれば何もせずそれを返す。落とすファイルが既にあれば、同じバイトなら残し、違えば
       止まる。`meta.json` に見たプリエンプトの記録の名（`preemptions_seen`）を書く。
-    - `python -m eranshahr_modal watch <run の場所>… [--every 600] [--cap-hours 16] [--grace 秒]`：`collect.sh`・`recollect.py`
+    - `python -m eranshahr_modal watch <run の場所>… [--every 600] [--cap-hours 30] [--grace 秒]`：`collect.sh`・`recollect.py`
       の代わりの自己終了する集め役（全てが done/failed になるか上限で止まる。終了コード 0 全て done、3 失敗あり、4 上限で
       走っているものあり）。
 
