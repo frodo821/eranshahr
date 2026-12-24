@@ -161,4 +161,36 @@ code）。
 
 ## 6. 同一性（新しい値は切、手元、`PYTHONHASHSEED=0`）
 
-（登録の commit の後で回し、ここに書く。台本 `data/cache/runs/p7fix1-id-logs/identity.sh`。）
+登録の commit a4b0b6d（作業木はきれい）、台本 `data/cache/runs/p7fix1-id-logs/identity.sh`、記録 `out.log`
+（2026-12-24T12:36:23Z → 12:53:29Z、17 分）。Modal の spawn（12:35 UTC）の後に回した（Modal は手元の窓に数えない）。
+
+| 比べ | 結果 |
+|---|---|
+| 地域 4（`p7fix1-id-regional`）vs `p7m-id-merged` | **IDENTICAL** |
+| 世界の種 0（`p7fix1-id-world`）vs `p7fix-id2-world` | **IDENTICAL** |
+| P7 の窓 acct −7,200 → −6,900（`p7fix1-id-win`）vs main 8c88346 の `p7swida-id-base` | **IDENTICAL**（`run/`）。`trace.npz`・`series.json`・`mass.npy`・`final_knowledge.npz` はバイトも同じ |
+| 同じ窓 vs swidA の最後の code 9527de7 の `p7swida-id2-win` | **IDENTICAL**、同じ 4 ファイルはバイトも同じ |
+| `make check`（ruff・format・mypy・pytest） | **rc 0**：1,682 passed、42 deselected |
+
+## 7. 実行と結果（Modal staging）
+
+（集めた後に書く。）
+
+## 8. 所有者に決めてほしいこと（推奨が先）
+
+1. **主の設定の近東の農は、土地の数え過ぎ（N_f/m 集落の土地を、農の人の −7,000 年に 1–3 %、−2,200 年に p10–p90 で 0.3–19 % の作物の人が耕す）に乗っている**（§5.3）。
+   **推奨**：`acct-h` は次の段の参照としてこのまま使い、次の段で「一つの集落を作物の人で満たしたときの MP_crop が w̄ を
+   下回る」理由を (a) 集落あたりの土地（A₀*）、(b) 冬の穀物の Λ/H°、(c) 牧畜の着いた後の w̄ に分けて調べる（swidA §10.4 の 1 の
+   書き直し）。分け方（集落 = 作物の人）を主に入れるかは、その後で決める。
+2. **集め役の猶予** `RESTART_GRACE_S` = 6 時間（§3）。**推奨**：このまま。回し直しの遅れの観測は最大 3.5 時間。
+3. **事前確認の `empty`**（§4.3、`docs/p7-procedure.md` §1 の 4）。**推奨**：理由を段の文書に書けば登録してよい、のまま。
+
+## 9. 逸脱
+
+1. **同一性の P7 の窓の比べ相手**：main 59b95f9 の窓を新しく回さず、main 8c88346 の同じ窓 `p7swida-id-base`（と swidA の
+   最後の code 9527de7 の `p7swida-id2-win`）と比べた。8c88346 → 59b95f9 の src・scripts・scenarios・plugins の差は
+   `scripts/p7_burn.py` の `-snap` の変種の 7 行だけで（`git diff --stat 9527de7 59b95f9`）、acct の道は変わらない。main の
+   checkout には触れないため。
+2. swidA の文書の「近東の冬作の 5 ノードの作物の割合 2e-6」（§3 の 10、§8 の表の smoke2）は今の code でも当時の trace でも
+   再現しない（同じ 5 ノードで 2.8e-5–4.7e-5）。訂正の中に書いた（打ち消し線）。
+3. 事前確認の変種 `acct-h` は commit 37352d5（事前確認の commit）に入り、その試験は a4b0b6d に入った（分け方の都合だけ）。
