@@ -3,6 +3,7 @@ and the cost formula. (Running on Modal is the smoke jobs of docs/p7-modal.md §
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -150,3 +151,175 @@ def test_call_failure_reads_the_call_graph() -> None:
     )
     assert call_failure([_Node("fc-2", "FAILURE")], "fc-1") is None  # another call
     assert call_failure([], "fc-1") is None
+
+
+# -- collect: a preemption is waited for, only a terminal failure is failed.json (p7-fix1) --
+
+
+class _Call:
+    """A ``modal.FunctionCall`` stand-in: ``get`` replays ``results`` (an exception is
+    raised, a dict returned), the call graph replays ``statuses``."""
+
+    def __init__(self, results: list[object], statuses: list[str]) -> None:
+        self.results, self.statuses = list(results), list(statuses)
+
+    def get(self, timeout: float | None = None) -> object:
+        r = self.results.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    def get_call_graph(self) -> list[_Node]:
+        return [_Node("fc-1", self.statuses.pop(0))]
+
+
+META = {"call_id": "fc-1", "job_id": "j"}
+
+
+def test_poll_waits_for_a_preempted_input_that_modal_restarts(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import poll_call
+
+    rec = {"returncode": 0}
+    call = _Call([TimeoutError(), TimeoutError(), TimeoutError(), rec],
+                 ["FAILURE", "FAILURE", "PENDING"])  # fmt: skip
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=0.0) is None
+    assert (tmp_path / "preempt.json").exists()
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=1800.0) is None  # within grace
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=2400.0) is None  # restarted
+    assert (tmp_path / "resumed.json").exists()
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=9000.0) == rec
+    assert not list(tmp_path.glob("failed*.json"))
+
+
+def test_poll_gets_the_result_while_the_graph_still_says_failure(tmp_path: Path) -> None:
+    """p7-swidA swV/swA: the graph said FAILURE; ``get`` later returned the restarted result."""
+    from eranshahr_modal.backend import poll_call
+
+    rec = {"returncode": 0}
+    call = _Call([TimeoutError(), rec], ["FAILURE"])
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=0.0) is None
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=600.0) == rec
+    assert not list(tmp_path.glob("failed*.json"))
+
+
+def test_poll_fails_after_the_grace_and_on_the_calls_own_error(tmp_path: Path) -> None:
+    """p7-sea L-100-m04: FAILURE and ``get`` timing out for ever: failed after the grace."""
+    from eranshahr_modal.backend import JobFailedError, poll_call
+
+    call = _Call([TimeoutError()] * 3, ["FAILURE"] * 3)
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=0.0) is None
+    assert poll_call(call, tmp_path, META, 0, 3600.0, now=3000.0) is None
+    with pytest.raises(JobFailedError):
+        poll_call(call, tmp_path, META, 0, 3600.0, now=3700.0)
+    rec = json.loads((tmp_path / "failed.json").read_text())
+    assert rec["failure"].startswith("FAILURE")
+    assert rec["call_id"] == "fc-1"
+    d2 = tmp_path / "b"
+    d2.mkdir()
+    with pytest.raises(JobFailedError):  # the call's own error (e.g. its timeout) at once
+        poll_call(_Call([RuntimeError("Function timed out")], []), d2, META, 0, 3600.0, now=0.0)
+    assert (d2 / "failed.json").exists()
+    with pytest.raises(JobFailedError):  # a second failure record never overwrites the first
+        poll_call(_Call([RuntimeError("again")], []), d2, META, 0, 3600.0, now=1.0)
+    assert (d2 / "failed-2.json").exists()
+
+
+def test_poll_keeps_waiting_when_the_graph_is_unreadable(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import poll_call
+
+    class Broken(_Call):
+        def get_call_graph(self) -> list[_Node]:
+            raise OSError("graph")
+
+    assert poll_call(Broken([TimeoutError()], []), tmp_path, META, 0, 1.0, now=1e9) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_watch_collects_until_done_or_failed(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import JobFailedError, watch
+
+    a, b, c = (tmp_path / n for n in "abc")
+    for d in (a, b, c):
+        d.mkdir()
+    (c / "meta.json").write_text("{}")
+    plan: dict[str, list[Any]] = {
+        "a": [None, None, {"wall_s": 1}],
+        "b": [None, JobFailedError("x")],
+    }
+
+    class Ex:
+        def collect(self, d: Path, timeout: float = 0, restart_grace_s: object = None) -> object:
+            if (d / "meta.json").exists():
+                return {}
+            r = plan[d.name].pop(0)
+            if isinstance(r, BaseException):
+                raise r
+            return r
+
+    t = [0.0]
+    states = watch(Ex(), [a, b, c], every_s=10.0, cap_s=100.0,
+                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+                   log=lambda m: None)  # fmt: skip
+    assert states == {str(a): "done", str(b): "failed", str(c): "done"}
+    plan["a"] = [None] * 20
+    states = watch(Ex(), [a], every_s=10.0, cap_s=25.0,
+                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+                   log=lambda m: None)  # fmt: skip
+    assert states == {str(a): "running"}  # the cap stops it
+
+
+def test_finish_never_overwrites(tmp_path: Path) -> None:
+    import hashlib
+
+    data = b"abc"
+    rec = {"files": {"out/x.bin": {"sha256": hashlib.sha256(data).hexdigest()}},
+           "returncode": 0, "wall_s": 1.0, "cpu_s": 1.0, "max_rss_gb": 0.1,
+           "container_s": 1.0, "machine": {}}  # fmt: skip
+    meta = {"job_id": "j", "request": {"cpu": 1.0, "memory_mib": 1024}}
+
+    class Vol:
+        def read_file(self, path: str) -> list[bytes]:
+            return [data]
+
+    (tmp_path / "preempt.json").write_text("{}")
+    out = ModalExecutor()._finish(dict(meta), rec, Vol(), tmp_path)
+    assert (tmp_path / "out" / "x.bin").read_bytes() == data
+    assert out["preemptions_seen"] == ["preempt.json"]
+    with pytest.raises(FileExistsError):
+        ModalExecutor()._finish(dict(meta), rec, Vol(), tmp_path)
+
+
+def test_poll_keeps_waiting_on_a_client_connection_error(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import poll_call
+
+    class ConnectionError(Exception):
+        pass
+
+    assert poll_call(_Call([ConnectionError("x")], []), tmp_path, META, 0, 1.0, now=0.0) is None
+    assert poll_call(_Call([OSError("x")], []), tmp_path, META, 0, 1.0, now=0.0) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_watch_retries_an_error_and_fails_a_nonzero_job(tmp_path: Path) -> None:
+    from eranshahr_modal.backend import watch
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    plan: dict[str, list[Any]] = {"a": [OSError("net"), {"wall_s": 1}], "b": ["rc"]}
+
+    class Ex:
+        def collect(self, d: Path, timeout: float = 0, restart_grace_s: object = None) -> object:
+            r = plan[d.name].pop(0)
+            if r == "rc":
+                (d / "meta.json").write_text("{}")
+                raise RuntimeError("job failed (1)")
+            if isinstance(r, BaseException):
+                raise r
+            return r
+
+    t = [0.0]
+    states = watch(Ex(), [a, b], every_s=10.0, cap_s=100.0,
+                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+                   log=lambda m: None)  # fmt: skip
+    assert states == {str(a): "done", str(b): "failed"}

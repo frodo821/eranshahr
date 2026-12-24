@@ -122,3 +122,20 @@ def test_acct_variants_are_know_with_the_fixes(variant: str, on: set[str]) -> No
     assert rest == ip0
     assert sc.options.crop_knowledge == ref.options.crop_knowledge
     assert sc.options.tool_knowledge == ref.options.tool_knowledge
+
+
+def test_acct_h_is_acct_with_the_hunters_on_the_fallow() -> None:
+    """docs/p7-fix1.md: ``acct-h`` is ``acct`` with ``forage_fallow`` = 1 only (no non-farm
+    land: ``nu_s`` = 0 and ``lf_net`` = ``lf``), the same options as swidA's ``swH``."""
+    spec = p7_burn.VARIANTS["acct-h"]
+    assert spec == {**p7_burn.VARIANTS["acct"], "hunt": 1.0}
+    assert spec == p7_burn.VARIANTS["swH"]
+    ref, _ = p7_burn.scenario("acct")
+    sc, changes = p7_burn.scenario("acct-h")
+    ip0, ip = ref.options.cropland.intensity, sc.options.cropland.intensity
+    assert ip0.forage_fallow is None
+    assert ip.forage_fallow == 1.0
+    assert dataclasses.replace(ip, forage_fallow=None) == ip0
+    assert sc.options.cropland.non_farm is None
+    assert dataclasses.replace(sc.options.cropland, intensity=ip0) == ref.options.cropland
+    assert changes["swida"] == {"hunt": 1.0}
