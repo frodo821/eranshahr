@@ -337,6 +337,21 @@ ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta
 ```
 
 - **失敗の知らせ**（p7-swidA、`docs/p7-sea.md` §7.5 の 2 の直し）：`get` が時間切れのとき、`collect` は呼び出しの状態（call graph）を見る。`FAILURE`・`INIT_FAILURE`・`TERMINATED`・`TIMEOUT` なら run dir に新しい名の `failed.json`（既にあれば `failed-2.json` …）を書き、`JobFailedError` を出す（CLI は `failed: …` を出して終了コード 3）。`get` 自身が例外を出したときも同じ。call graph は Modal の言うとおり最善の努力なので、読めなければ「まだ走っている」と扱う。
+  - **訂正（p7-fix1、2026-12-24）**：上の直しは、プリエンプトされた入力を失敗と誤って読んだ。プリエンプトされた入力は、Modal が
+    同じ入力で回し直す間も call graph で `FAILURE` を返し、`get` は時間切れを返す。回し直しが終わると `get` は結果を返す
+    （p7-swidA の swV・swA：`failed.json` が書かれた後、`recollect.py` の `call.get` で集めた。今の call graph は両方 `SUCCESS`）。
+    回し直されない入力は `FAILURE` のまま `get` が時間切れを返し続ける（p7-sea の `L-100-m04`：今も `FAILURE`・時間切れ）。
+    一度の観察では二つを分けられない。直し（`backend.poll_call`、`RESTART_GRACE_S` = 6 時間）：
+    - `get` が結果を返せば集める（run の場所に古い `failed.json` があっても。`recollect.py` の役を取り込んだ）。
+    - `get` 自身が例外を出せば（容器の時間切れ・取り消しなど）**終わりの失敗**：新しい名の `failed.json`、終了コード 3。
+    - `get` が時間切れで call graph が `FAILURE` 等なら、プリエンプトの区切り `preempt.json`（新しい名）を開いて待つ。
+      後で走っている状態に戻れば `resumed.json` で閉じる。区切りが 6 時間（swA の回し直しは 2.5 時間、p7-sea の遅れは最大
+      3.5 時間）開いたままなら終わりの失敗とする。`--grace` で変えられる。
+    - run の場所は足すだけ：`meta.json` があれば何もせずそれを返す。落とすファイルが既にあれば、同じバイトなら残し、違えば
+      止まる。`meta.json` に見たプリエンプトの記録の名（`preemptions_seen`）を書く。
+    - `python -m eranshahr_modal watch <run の場所>… [--every 600] [--cap-hours 16] [--grace 秒]`：`collect.sh`・`recollect.py`
+      の代わりの自己終了する集め役（全てが done/failed になるか上限で止まる。終了コード 0 全て done、3 失敗あり、4 上限で
+      走っているものあり）。
 
 - 台本の出力は `<run の場所>/out/runs/<--out の名>/`（`p7_burn.py metrics` にはこの場所を渡す）。`meta.json` に backend・環境・
   commit・イメージ・機械・時間・RSS・費用の下限・出力の SHA-256。`log.txt`・`reads.json`・`remote.json` も残る。

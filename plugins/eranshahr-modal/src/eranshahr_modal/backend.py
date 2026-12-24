@@ -315,32 +315,30 @@ class ModalExecutor:
         (run_dir / "pending.json").write_text(json.dumps(meta, indent=1) + "\n")
         return meta
 
-    def collect(self, run_dir: Path, timeout: float | None = 0) -> dict[str, Any] | None:
-        """The record of a spawned job when it has finished (None while it runs)."""
+    def collect(
+        self,
+        run_dir: Path,
+        timeout: float | None = 0,
+        restart_grace_s: float | None = None,
+    ) -> dict[str, Any] | None:
+        """The record of a spawned job when it has finished (None while it runs, or while a
+        preempted input may still be restarted: :func:`poll_call`). Raises
+        :class:`JobFailedError` (and writes ``failed.json``) only when the call has
+        terminally failed. A run dir that already has ``meta.json`` is not touched: its
+        record is returned."""
         import modal
 
         run_dir = Path(run_dir)
+        done = run_dir / "meta.json"
+        if done.exists():  # collected before (never rewrite a run dir's files)
+            out: dict[str, Any] = json.loads(done.read_text())
+            return out
         meta = json.loads((run_dir / "pending.json").read_text())
         call = modal.FunctionCall.from_id(meta["call_id"])
-        try:
-            rec = call.get(timeout=timeout)
-        except TimeoutError:
-            # a preempted or killed call never returns: ``get`` only times out
-            # (docs/p7-sea.md §7.5 2), so ask the call graph whether it has ended
-            try:
-                graph = call.get_call_graph()
-            except Exception:  # best effort (Modal's own note): keep waiting
-                return None
-            status = call_failure(graph, meta["call_id"])
-            if status is None:
-                return None
-            _record_failure(run_dir, meta, status)
-            raise JobFailedError(
-                f"call {meta['call_id']} ended with {status}; see failed.json"
-            ) from None
-        except Exception as exc:  # the call raised (e.g. the container's timeout)
-            _record_failure(run_dir, meta, f"{type(exc).__name__}: {exc}")
-            raise JobFailedError(f"call {meta['call_id']} failed: {exc!r}") from exc
+        grace = RESTART_GRACE_S if restart_grace_s is None else float(restart_grace_s)
+        rec = poll_call(call, run_dir, meta, timeout, grace)
+        if rec is None:
+            return None
         results = modal.Volume.from_name(
             RESULTS_VOLUME, environment_name=meta.get("environment", self.environment)
         )
@@ -350,9 +348,16 @@ class ModalExecutor:
         self, meta: dict[str, Any], rec: dict[str, Any], results: Any, run_dir: Path
     ) -> dict[str, Any]:
         job_id = meta["job_id"]
+        for name in ("meta.json", "remote.json"):
+            if (run_dir / name).exists():
+                raise FileExistsError(run_dir / name)
         (run_dir / "remote.json").write_text(json.dumps(rec, indent=1) + "\n")
         for rel, d in rec["files"].items():
             target = run_dir / rel
+            if target.exists():  # never overwrite: the same bytes are kept, others refused
+                if _sha(target) != d["sha256"]:
+                    raise FileExistsError(f"{target} exists with other bytes")
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             h = hashlib.sha256()
             with target.open("wb") as f:
@@ -373,6 +378,9 @@ class ModalExecutor:
         for k in ("started_at", "finished_at"):  # older containers do not record them
             if k in rec:
                 meta[k] = rec[k]
+        seen = sorted(p.name for p in run_dir.glob("preempt*.json"))
+        if seen:  # docs/p7-fix1.md: the preemptions seen while waiting
+            meta["preemptions_seen"] = seen
         (run_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
         if rec["returncode"] != 0:
             raise RuntimeError(f"job failed ({rec['returncode']}); see {run_dir / 'log.txt'}")
@@ -380,11 +388,19 @@ class ModalExecutor:
 
 
 class JobFailedError(RuntimeError):
-    """A spawned call ended without a result (preempted, terminated, timed out)."""
+    """A spawned call ended without a result and will not be restarted."""
 
 
 FAILED_STATUSES = ("FAILURE", "INIT_FAILURE", "TERMINATED", "TIMEOUT")
-"""The names of ``modal.types.InputStatus`` that end a call without a result."""
+"""The names of ``modal.types.InputStatus`` that end an attempt without a result."""
+
+RESTART_GRACE_S = 6 * 3600.0
+"""How long (s) a call may stay in one of :data:`FAILED_STATUSES` while ``get`` still times
+out before it counts as terminally failed (docs/p7-fix1.md §3). A preempted input shows
+``FAILURE`` in the call graph while Modal restarts it with the same input (p7-swidA: swV,
+swA; the restart took up to 2.5 h, p7-sea up to 3.5 h), and ``get`` then returns the
+restarted attempt's result. An input that is not restarted stays ``FAILURE`` with ``get``
+timing out for ever (p7-sea ``L-100-m04``)."""
 
 
 def call_failure(graph: Any, call_id: str) -> str | None:
@@ -403,17 +419,139 @@ def call_failure(graph: Any, call_id: str) -> str | None:
     return None
 
 
-def _record_failure(run_dir: Path, meta: dict[str, Any], status: str) -> None:
+def _numbered(run_dir: Path, stem: str) -> list[Path]:
+    """``<stem>.json``, ``<stem>-2.json``, ... that exist, in order."""
+    out = []
+    p = run_dir / f"{stem}.json"
+    i = 1
+    while p.exists():
+        out.append(p)
+        i += 1
+        p = run_dir / f"{stem}-{i}.json"
+    return out
+
+
+def _new_numbered(run_dir: Path, stem: str) -> Path:
+    n = len(_numbered(run_dir, stem))
+    return run_dir / (f"{stem}.json" if n == 0 else f"{stem}-{n + 1}.json")
+
+
+def _write_new(path: Path, rec: dict[str, Any]) -> None:
+    if path.exists():  # never overwrite
+        raise FileExistsError(path)
+    path.write_text(json.dumps(rec, indent=1) + "\n")
+
+
+def open_preemption(run_dir: Path) -> dict[str, Any] | None:
+    """The open preemption episode of a run dir: the last ``preempt[-i].json`` without
+    its ``resumed[-i].json`` (``None`` if there is none)."""
+    pre, res = _numbered(run_dir, "preempt"), _numbered(run_dir, "resumed")
+    if len(pre) > len(res):
+        out: dict[str, Any] = json.loads(pre[-1].read_text())
+        return out
+    return None
+
+
+def poll_call(
+    call: Any,
+    run_dir: Path,
+    meta: dict[str, Any],
+    timeout: float | None = 0,
+    grace_s: float = RESTART_GRACE_S,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """One look at a spawned call (``call``: ``get(timeout=...)`` and
+    ``get_call_graph()``, as ``modal.FunctionCall``). Returns the container's record when
+    ``get`` returns it, ``None`` while the call runs. A status of
+    :data:`FAILED_STATUSES` in the call graph while ``get`` times out opens a preemption
+    episode (a new ``preempt[-i].json``; Modal restarts a preempted input with the same
+    input) and is waited for; a later running status closes it (``resumed[-i].json``). The
+    call counts as terminally failed, writing a new ``failed[-i].json`` and raising
+    :class:`JobFailedError`, only (a) when ``get`` itself raises (the call's own error,
+    e.g. the container's timeout or a cancellation) or (b) when an episode has stayed open
+    for ``grace_s`` seconds. Files are only ever added to ``run_dir``."""
+    run_dir = Path(run_dir)
+    t = time.time() if now is None else float(now)
+    try:
+        rec: dict[str, Any] = call.get(timeout=timeout)
+        return rec
+    except TimeoutError:
+        pass
+    except Exception as exc:  # the call raised: terminal
+        _record_failure(run_dir, meta, f"{type(exc).__name__}: {exc}", t)
+        raise JobFailedError(f"call {meta['call_id']} failed: {exc!r}") from exc
+    try:
+        graph = call.get_call_graph()
+    except Exception:  # best effort (Modal's own note): keep waiting
+        return None
+    status = call_failure(graph, meta["call_id"])
+    ep = open_preemption(run_dir)
+    if status is None:
+        if ep is not None:  # restarted (or the graph no longer says failed)
+            _write_new(_new_numbered(run_dir, "resumed"), {"seen_at": t, "preempt": ep})
+        return None
+    if ep is None:
+        _write_new(_new_numbered(run_dir, "preempt"), {"status": status, "seen_at": t})
+        return None
+    if t - float(ep["seen_at"]) < grace_s:  # Modal may still restart the input
+        return None
+    _record_failure(run_dir, meta, f"{status} for {t - float(ep['seen_at']):.0f} s", t)
+    raise JobFailedError(
+        f"call {meta['call_id']} stayed {status} for {t - float(ep['seen_at']):.0f} s "
+        f"(grace {grace_s:.0f} s); see failed.json"
+    )
+
+
+def watch(
+    executor: Any,
+    run_dirs: list[Path],
+    every_s: float = 600.0,
+    cap_s: float = 16 * 3600.0,
+    grace_s: float | None = None,
+    sleep: Any = time.sleep,
+    clock: Any = time.time,
+    log: Any = None,
+) -> dict[str, str]:
+    """Collect ``run_dirs`` with ``executor.collect`` every ``every_s`` seconds until each
+    is ``done`` (``meta.json``) or ``failed`` (terminal, :func:`poll_call`), or until
+    ``cap_s`` has passed (the rest stay ``running``). Self-terminating; a run dir that
+    already has ``meta.json`` is ``done`` at once (the p7-swidA ``recollect.py`` folded
+    in: a run dir with an old ``failed.json`` but no ``meta.json`` is still waited for)."""
+    if log is None:
+
+        def log(msg: str) -> None:
+            print(msg, flush=True)
+
+    start = clock()
+    state = dict.fromkeys((str(d) for d in run_dirs), "running")
+    while True:
+        for d in run_dirs:
+            if state[str(d)] != "running":
+                continue
+            try:
+                res = executor.collect(d, timeout=0, restart_grace_s=grace_s)
+            except JobFailedError as exc:
+                state[str(d)] = "failed"
+                log(f"{time.strftime('%FT%TZ', time.gmtime(clock()))} {d.name} failed: {exc}")
+                continue
+            if res is not None:
+                state[str(d)] = "done"
+            ep = "" if res is not None or open_preemption(d) is None else " (preempted: waiting)"
+            log(f"{time.strftime('%FT%TZ', time.gmtime(clock()))} {d.name} {state[str(d)]}{ep}")
+        if "running" not in state.values() or clock() - start >= cap_s:
+            break
+        sleep(every_s)
+    log(f"{time.strftime('%FT%TZ', time.gmtime(clock()))} end {state}")
+    return state
+
+
+def _record_failure(
+    run_dir: Path, meta: dict[str, Any], status: str, now: float | None = None
+) -> None:
     """Write ``failed.json`` (the pending record, the status and the time) to a new name
     in the run directory; nothing else in it is touched."""
-    rec = dict(meta, failure=status, failed_seen_at=time.time())
-    target = run_dir / "failed.json"
-    if target.exists():  # never overwrite: number the later records
-        i = 2
-        while (run_dir / f"failed-{i}.json").exists():
-            i += 1
-        target = run_dir / f"failed-{i}.json"
-    target.write_text(json.dumps(rec, indent=1) + "\n")
+    rec = dict(meta, failure=status, failed_seen_at=time.time() if now is None else now)
+    _write_new(_new_numbered(run_dir, "failed"), rec)
 
 
 def _sha(path: Path) -> str:

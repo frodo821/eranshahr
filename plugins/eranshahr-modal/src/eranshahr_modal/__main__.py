@@ -3,7 +3,8 @@
     python -m eranshahr_modal run --backend {local,modal} --source <rev|worktree> \\
         --name <new run dir> p7-window --variant both --t0 -7200 --t1 -6900
     python -m eranshahr_modal run ... drift-stage1 --months 7 [--share 0.001]
-    python -m eranshahr_modal spawn ... | collect <run dir>
+    python -m eranshahr_modal spawn ... | collect <run dir> [--wait s] [--grace s]
+    python -m eranshahr_modal watch <run dir> ... [--every 600] [--cap-hours 16]
     python -m eranshahr_modal plan-upload <reads.json> ... [--upload]
     python -m eranshahr_modal compare <run a> <run b>
 """
@@ -80,6 +81,14 @@ def main() -> None:
     c = sub.add_parser("collect")
     c.add_argument("run_dir")
     c.add_argument("--wait", type=float, default=0.0, help="seconds to wait")
+    c.add_argument("--grace", type=float, default=None,
+                   help="seconds a failed status may last before it counts (a preempted "
+                        "input is restarted; default RESTART_GRACE_S)")  # fmt: skip
+    wt = sub.add_parser("watch", help="collect run dirs until all end (self-terminating)")
+    wt.add_argument("run_dirs", nargs="+")
+    wt.add_argument("--every", type=float, default=600.0, help="seconds between polls")
+    wt.add_argument("--cap-hours", type=float, default=16.0, help="stop after this long")
+    wt.add_argument("--grace", type=float, default=None)
     p = sub.add_parser("plan-upload")
     p.add_argument("reads", nargs="+", help="reads.json of local runs of the jobs")
     p.add_argument("--upload", action="store_true", help="upload after the checks pass")
@@ -115,12 +124,20 @@ def main() -> None:
 
         try:
             res = ModalExecutor(environment=args.environment).collect(
-                Path(args.run_dir), timeout=args.wait
+                Path(args.run_dir), timeout=args.wait, restart_grace_s=args.grace
             )
-        except JobFailedError as exc:  # preempted or terminated: report, do not wait
+        except JobFailedError as exc:  # terminal (not a preemption Modal restarts)
             print(f"failed: {exc}")
             sys.exit(3)
         print("still running" if res is None else json.dumps(res.get("wall_s")))
+    elif args.cmd == "watch":
+        from eranshahr_modal.backend import ModalExecutor, watch
+
+        ex = ModalExecutor(environment=args.environment)
+        states = watch(ex, [Path(d) for d in args.run_dirs], every_s=args.every,
+                       cap_s=args.cap_hours * 3600.0, grace_s=args.grace)  # fmt: skip
+        vals = set(states.values())
+        sys.exit(3 if "failed" in vals else 4 if "running" in vals else 0)
     elif args.cmd == "plan-upload":
         from eranshahr_modal.volume import plan_upload, print_plan, upload
 
