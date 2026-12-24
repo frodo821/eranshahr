@@ -336,6 +336,8 @@ ex.spawn(job, "C", run_dir)  # pending.json（call_id・環境・commit）
 ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta.json の中身
 ```
 
+- **失敗の知らせ**（p7-swidA、`docs/p7-sea.md` §7.5 の 2 の直し）：`get` が時間切れのとき、`collect` は呼び出しの状態（call graph）を見る。`FAILURE`・`INIT_FAILURE`・`TERMINATED`・`TIMEOUT` なら run dir に新しい名の `failed.json`（既にあれば `failed-2.json` …）を書き、`JobFailedError` を出す（CLI は `failed: …` を出して終了コード 3）。`get` 自身が例外を出したときも同じ。call graph は Modal の言うとおり最善の努力なので、読めなければ「まだ走っている」と扱う。
+
 - 台本の出力は `<run の場所>/out/runs/<--out の名>/`（`p7_burn.py metrics` にはこの場所を渡す）。`meta.json` に backend・環境・
   commit・イメージ・機械・時間・RSS・費用の下限・出力の SHA-256。`log.txt`・`reads.json`・`remote.json` も残る。
 - run の場所が既にあれば止まる（新しい名を使う）。8 本は同時に spawn してよい（イメージは commit ごとに 1 回作られる）。

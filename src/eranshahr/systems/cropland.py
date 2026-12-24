@@ -147,6 +147,9 @@ def infield_plant(
     classes: NDArray[np.int64] | None = None,
     class_share: NDArray[np.float64] | None = None,
     weights: NDArray[np.float64] | None = None,
+    labour_factor: NDArray[np.float64] | None = None,
+    territory_share: NDArray[np.float64] | None = None,
+    steady: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
     ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
@@ -168,7 +171,14 @@ def infield_plant(
     the crops of a class share the class's land by ``w = p / Σ_class p`` and are planted on
     ``w σ`` of it, so a class is never planted beyond its share. ``weights`` ``(K, N)``:
     the ``p`` of the shares in place of ``potential`` (which stays the food of the edge
-    choice); ``None``: ``potential``."""
+    choice); ``None``: ``potential``.
+
+    ``docs/p7-swidA.md`` (all ``None``/``False`` by default: as before):
+    ``labour_factor`` ``(N,)`` the land workers' share ``φ`` of a settlement's ``m``
+    (``a (1 - q)`` with the labour split), so the target is ``A₀*² = k² m φ / J``;
+    ``territory_share`` ``(N,)`` the share ``e`` of ``Ω`` a settlement's territory may use
+    (``min(π d_max², e Ω / settlements)``); ``steady``: ``A₀`` is its target (the
+    equilibrium), not one step toward it."""
     w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
     om = np.asarray(omega_km2, dtype=np.float64)
     pot = np.asarray(potential, dtype=np.float64)
@@ -185,7 +195,16 @@ def infield_plant(
     act = np.flatnonzero((w_n > 0) & (om > 0) & (pot > 0).any(axis=0))
     theta = None if fertility is None else np.clip(np.asarray(fertility, dtype=np.float64), 0, None)
 
+    phi = None if labour_factor is None else np.clip(
+        np.asarray(labour_factor, dtype=np.float64), 0.0, None)  # fmt: skip
+
     def step(target: NDArray[np.float64]) -> NDArray[np.float64]:
+        if steady:  # the equilibrium A* of the target (docs/p7-swidA.md)
+            b = rev * d_c
+            th = np.zeros_like(target) if theta is None else theta
+            return np.asarray(
+                (th + np.sqrt(th**2 + 4.0 * b * b * k2 * target)) / (2.0 * b), dtype=np.float64
+            )
         if theta is None:
             return stock_step(prev, target, eff, d_c, rev, dt)
         from eranshahr.systems.fallow import intensity_step
@@ -200,7 +219,10 @@ def infield_plant(
         a_out = step(target)
         return planted, a_out, infield_share
     settlements = w_n[act] / m
-    territory = np.minimum(np.pi * infield.territory_km**2, om[act] / settlements)
+    om_t = om[act]
+    if territory_share is not None:  # docs/p7-swidA.md B(i): the easy share e of Ω
+        om_t = om_t * np.clip(np.asarray(territory_share, dtype=np.float64)[act], 0.0, 1.0)
+    territory = np.minimum(np.pi * infield.territory_km**2, om_t / settlements)
     gg = infield.grid
     # the share of the territory inside ring j: 0, then geometric from 1e-5 to 1 (the
     # best disc of a small settlement is a tiny share of a walking territory)
@@ -250,12 +272,13 @@ def infield_plant(
     best = np.full(len(act), -1.0)
     best_e = np.zeros(len(act), dtype=np.int64)
     th_act = None if theta is None else theta[act]
+    m_a: Any = m if phi is None else m * phi[act]  # docs/p7-swidA.md: m φ
     for e in range(gg):
         if th_act is None:
-            a_c = np.sqrt(k2 * m / big_j[e])
+            a_c = np.sqrt(k2 * m_a / big_j[e])
         else:  # A₀* of Ȧ = a/A + θ - bA, a/b = k² m/J
             b = rev * d_c
-            a_c = (th_act + np.sqrt(th_act**2 + 4.0 * b * b * k2 * m / big_j[e])) / (2.0 * b)
+            a_c = (th_act + np.sqrt(th_act**2 + 4.0 * b * b * k2 * m_a / big_j[e])) / (2.0 * b)
         _, share = rings(a_c, np.full(len(act), e))
         if cls is not None:
             share = share * a_cls[:, None, :]  # shares of the ring's land (docs/p7-acct.md)
@@ -264,7 +287,7 @@ def infield_plant(
         best = np.where(better, food, best)
         best_e = np.where(better, e, best_e)
     density = np.zeros(n)  # the labour per km² of the chosen disc, ``m / J``: A₀*² = k² m/J
-    density[act] = m / big_j[best_e, np.arange(len(act))]
+    density[act] = m_a / big_j[best_e, np.arange(len(act))]
     a_out = step(density)
     a_loc, share = rings(a_out[act], best_e)
     if cls is not None:
@@ -345,6 +368,21 @@ class IntensityParams:
     """``docs/p7-acct.md``: no seed field and no burning where no farm person lives (the
     vegetation regrows; ``docs/p7-burn.md``: no people, ``λ = 0``). ``False``
     (default): the seed field wherever a crop is known, its clearing burned."""
+    clearing: Any = None
+    """``docs/p7-swidA.md`` A: the clearing labour and tools
+    (:class:`~eranshahr.systems.clearing.ClearingParams`; needs ``labour_split``,
+    ``land_once`` and the fallow); ``None`` (default): the land is cleared for free."""
+    labour_split: Any = None
+    """``docs/p7-swidA.md``: the land workers ``N_A`` and the cultivators ``N_c``
+    (:class:`~eranshahr.systems.clearing.LabourSplitParams`; needs ``land_once`` and
+    ``workers="farm"``); ``None`` (default): all the farm persons drive ``A`` and all the
+    crop labour cultivates."""
+    easy: Any = None
+    """``docs/p7-swidA.md`` B: the easily cleared land
+    (:class:`~eranshahr.systems.clearing.EasyLandParams`); ``None`` (default): off."""
+    forage_fallow: float | None = None
+    """``docs/p7-swidA.md``: the hunters' land is ``lf - nu_s - P - (1 - w_F) F`` with this
+    ``w_F`` (the fallow's weight; needs the fallow); ``None`` (default): ``lf - c``."""
 
     def __post_init__(self) -> None:
         if self.workers not in ("crops", "farm"):
@@ -389,6 +427,10 @@ class CroplandParams:
     intensity: IntensityParams | None = None
     """The owner's equation with ``A`` the cultivation intensity (``docs/p7-cap.md`` §2f;
     ``None``, the default: the rule above). Replaces the worked area and :attr:`stock`."""
+    non_farm: Any = None
+    """``docs/p7-swidA.md``: the land no crop uses
+    (:class:`~eranshahr.systems.clearing.NonFarmParams`; with ``intensity`` over the land
+    and ``land_once``); ``None`` (default): all the ice-free land."""
 
     def __post_init__(self) -> None:
         if self.water not in ("cropland", "arable"):

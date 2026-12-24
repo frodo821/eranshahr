@@ -627,7 +627,9 @@ def _hunter(e: LandContext) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         * (1.0 - param(q.hunter_pathogen_drop) * ramp(e.tmp, *q.hunter_pathogen_temp))
         * ramp(e.tmp, *q.hunter_ice_temp)
     )
-    ref = rho * np.maximum(e.lf - e.c, 0.0) * e.mass
+    hunt = e.extra.get("hunt_land")  # docs/p7-swidA.md: the hunters' own land
+    land = np.maximum(e.lf - e.c, 0.0) if hunt is None else np.asarray(hunt, dtype=np.float64)
+    ref = rho * land * e.mass
     q_h = param(e.params.need) / (1.0 - param(e.params.rural_nonfarm))
     return q_h * ref, ref
 

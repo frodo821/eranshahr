@@ -1412,6 +1412,44 @@ Fuller et al. 2009・2014・2021、Kennett 2017・2020、Benz 2001、Winchell 20
   （10.1371/journal.pone.0018239）；Oota et al. 2005 *PLoS Biol.* 3:e71（10.1371/journal.pbio.0030071）；Collard, Buchanan &
   O'Brien 2013 *Curr. Anthropol.* 54:S388（10.1086/673881）。
 
+### P7 swidA：伐採の労働・土地の仕事の割合・非農用地・狩りの土地（`docs/p7-swidA.md` §2、2026-12-23 に Crossref・JaLC で照合して読んだもの）
+
+上の節にある文献（Carneiro 1979、Townsend 1969（二次）、Mathieu & Meyer 1997（照合だけ）、Bush 2007、McMichael 2014、
+Denevan 1992/2010、Watling 2017、Beyer et al. 2020、Pingali et al. 1987、Chamberlain 2006）もこの段で使った（使った所は
+`docs/p7-swidA.md` §2 の表）。新しく足したもの：
+
+- Nakano, K. (2014). An essay on the Boserupian model with particular emphasis on labour input and productivity in upland rice
+  swiddens in Southeast Asia. *Tropics*, 23(1), 1–14. https://doi.org/10.3759/tropics.23.1 — Table 1（12 の一次資料の伐採・
+  火入れ・除草の割合。藪の休閑 9–42 %、古い森の休閑 22–46 %）。
+- Cramb, R. A. (1989). The use and productivity of labour in shifting cultivation: an East Malaysian case study.
+  *Agricultural Systems*, 29(2), 97–115. https://doi.org/10.1016/0308-521x(89)90057-7 — **照合だけ（本文は読めず）**。イバンの
+  15.1 % は 1988 年の学会版 Table 3 で読んだ（DOI 無し）。
+- Kameda, C., & Nawata, E. (2015). Factors influencing recent transformation and future development of swidden agriculture
+  in northern Laos. *Japanese Journal of Tropical Agriculture and Development*, 59(2), 101–.
+  https://doi.org/10.11248/jsta.59.101 （JaLC で照合）— Table 5（伐採 14 %・最大 22 %、除草 46 %）。
+- Barker, R., Herdt, R. W., & Rose, B. (1985). *The Rice Economy of Asia*. Resources for the Future（Routledge 2014 の再刊）.
+  https://doi.org/10.4324/9781315060521 — Tables 3.3–3.5・9.2–9.3（耕起の労働の割合 13–27 %）。
+- Storey, G. R. (1997). The population of ancient Rome. *Antiquity*, 71(274), 966–978.
+  https://doi.org/10.1017/S0003598X00085859 — 産業化前の都市の密度（中央値 129・平均 167 人/ha）。
+- Ortman, S. G., Cabaniss, A. H. F., Sturm, J. O., & Bettencourt, L. M. A. (2014). The pre-history of urban scaling.
+  *PLoS ONE*, 9(2), e87902. https://doi.org/10.1371/journal.pone.0087902 — メキシコ盆地の集落の密度（25–50 人/ha の密な村）。
+- Parry, L., Barlow, J., & Peres, C. A. (2009). Hunting for sustainability in tropical secondary forests. *Conservation
+  Biology*, 23(5), 1270–1280. https://doi.org/10.1111/j.1523-1739.2009.01224.x — 本文（二次林の獲物の生物量 0.62 倍、持続できる
+  狩りの量 0.58 倍、獣の数 1.04 倍）。
+- Sato, H., Kawamura, K., Hayashi, K., Inai, H., et al. (2012). Addressing the wild yam question. *Anthropological
+  Science*, 120(2), 129–149. https://doi.org/10.1537/ase.110913 — Table 17（休閑地の野生の芋 約 2.2 倍）。
+- Naughton-Treves, L., Mena, J. L., Treves, A., Alvarez, N., et al. (2003). Wildlife survival beyond park
+  boundaries: the impact of slash-and-burn agriculture and hunting on mammals in Tambopata, Peru. *Conservation Biology*,
+  17(4), 1106–1117. https://doi.org/10.1046/j.1523-1739.2003.02045.x — 本文（畑の狩り 1.24、有意でない）。
+- Jorgenson, J. P. (1995). Maya subsistence hunters in Quintana Roo, Mexico. *Oryx*, 29(1), 49–57.
+  https://doi.org/10.1017/S0030605300020871 — 本文（狩る場所の畑への偏り）。
+- Linares, O. F. (1976). "Garden hunting" in the American tropics. *Human Ecology*, 4(4), 331–349.
+  https://doi.org/10.1007/BF01557917 — **照合だけ（本文は読めず）**。
+- Lehner, B., Anand, M., Fluet-Chouinard, E., Tan, F., et al. (2025). Mapping the world's inland surface waters: an upgrade to
+  the Global Lakes and Wetlands Database (GLWD v2). *Earth System Science Data*, 17(6), 2277–2329.
+  https://doi.org/10.5194/essd-17-2277-2025 ；データ https://doi.org/10.6084/m9.figshare.28519994 （`area_by_class_pct`、
+  CC BY 4.0）— 類の定義（TechDoc）。手元の置き場は `/Volumes/Transcend/eranshahr-data/raw/glwd2/`（commit しない）。
+
 ## 史料と歴史研究（古典・二次文献）
 
 ### 史料（古典・一次史料）

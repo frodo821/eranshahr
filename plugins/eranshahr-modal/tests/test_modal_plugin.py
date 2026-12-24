@@ -15,6 +15,7 @@ from eranshahr_modal.backend import (
     PRICE_CPU_CORE_S,
     PRICE_MEM_GIB_S,
     ModalExecutor,
+    call_failure,
     cost_usd,
     default_environment,
 )
@@ -126,3 +127,26 @@ def test_drift_criteria_counts_landing_changes(tmp_path: Path) -> None:
     assert res["settings"][0]["particles"] == 200
     assert res["settings"][1]["particles_moved"] == 0
     assert res["share_max"] == pytest.approx(0.005)
+
+
+class _Status:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class _Node:
+    def __init__(self, call: str, status: str, children: list["_Node"] | None = None) -> None:
+        self.function_call_id = call
+        self.status = _Status(status)
+        self.children = children or []
+
+
+def test_call_failure_reads_the_call_graph() -> None:
+    assert call_failure([_Node("fc-1", "PENDING")], "fc-1") is None
+    assert call_failure([_Node("fc-1", "SUCCESS")], "fc-1") is None
+    assert call_failure([_Node("fc-1", "FAILURE")], "fc-1") == "FAILURE"
+    assert call_failure([_Node("fc-0", "PENDING", [_Node("fc-1", "TERMINATED")])], "fc-1") == (
+        "TERMINATED"
+    )
+    assert call_failure([_Node("fc-2", "FAILURE")], "fc-1") is None  # another call
+    assert call_failure([], "fc-1") is None

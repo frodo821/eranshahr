@@ -156,6 +156,12 @@ class FallowParams:
     fallow rule (``τ_p``, ``χ`` or ``τ_f``, burned or not) is one pool: a field that
     changes crop within the pool keeps its history, so only the pool's net growth is new
     land (cleared and burned). ``False`` (default): each crop system on its own."""
+    transfer: bool = False
+    """``docs/p7-swidA.md`` (with ``pooled``): the land a shrinking pool releases is taken
+    first by the node's growing pools; its cropped part needs no clearing (nor fire), its
+    fallow part is cleared (and burned, if the receiving crop burns) as fallow of mean
+    vegetation ``x̄_F``; only the rest is new land. ``False`` (default): every pool's net
+    growth is new land."""
 
     def __post_init__(self) -> None:
         for name, v in self.cropping_years.items():
@@ -187,6 +193,11 @@ class BurnParams:
     """``Ȧ`` takes ``s_b θ`` with ``s_b`` the burned crops' share of the node's system land
     (:data:`BURN_SHARE`): the fertility reaches the burned crops only, not the crops of the
     node that are not burned (``docs/p7-choice.md``). ``False``: all of ``θ``."""
+    split_vegetation: bool = False
+    """``docs/p7-swidA.md`` §2.2: the burned biomass is ``Γ = V_n C_n + V_r C_r`` (the new
+    land at the vegetation outside the fallow ``x_n``, the returning fallow at ``x_t``)
+    and the vegetation loses ``Γ`` (``λ = Γ/x``). ``False`` (default): the unused land's
+    mean ``x/u`` for both."""
 
     def __post_init__(self) -> None:
         if self.conversion < 0:
