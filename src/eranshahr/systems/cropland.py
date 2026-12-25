@@ -150,6 +150,7 @@ def infield_plant(
     labour_factor: NDArray[np.float64] | None = None,
     territory_share: NDArray[np.float64] | None = None,
     steady: bool = False,
+    stock_out: dict[str, NDArray[np.float64]] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The planted shares of ``Ω`` per crop ``(K, N)``, the settlement intensity ``A₀``
     ``(N,)`` and the infield share of ``Ω`` ``(N,)`` (:class:`InfieldParams`).
@@ -178,7 +179,11 @@ def infield_plant(
     (``a (1 - q)`` with the labour split), so the target is ``A₀*² = k² m φ / J``;
     ``territory_share`` ``(N,)`` the share ``e`` of ``Ω`` a settlement's territory may use
     (``min(π d_max², e Ω / settlements)``); ``steady``: ``A₀`` is its target (the
-    equilibrium), not one step toward it."""
+    equilibrium), not one step toward it.
+
+    ``stock_out`` (``docs/p7-ret.md``; ``None`` by default): a dict that receives
+    ``"infield_stock"`` ``(N,)``, the intensity summed over the settlements' chosen discs,
+    ``Σ A(s) ds`` over ``Ω`` (nothing else changes)."""
     w_n = np.clip(np.asarray(workers, dtype=np.float64), 0.0, None)
     om = np.asarray(omega_km2, dtype=np.float64)
     pot = np.asarray(potential, dtype=np.float64)
@@ -214,6 +219,8 @@ def infield_plant(
     if diagnostics is not None:
         diagnostics[INFIELD_EDGE] = np.zeros(n)
         diagnostics[INFIELD_TERRITORY] = np.ones(n)
+    if stock_out is not None:
+        stock_out["infield_stock"] = np.zeros(n)
     if not len(act):
         target = np.zeros(n)
         a_out = step(target)
@@ -296,6 +303,8 @@ def infield_plant(
     planted[:, act] = area / om[act][None, :]
     inner = (a_loc >= infield.infield_intensity)[None, :, :]
     infield_share[act] = (share * ds[None, :, :] * inner).sum(axis=(0, 1)) * settlements / om[act]
+    if stock_out is not None:
+        stock_out["infield_stock"][act] = (a_loc * ds).sum(axis=0) * settlements / om[act]
     if diagnostics is not None:
         diagnostics[INFIELD_EDGE][act] = edges[best_e + 1]
         diagnostics[INFIELD_TERRITORY][act] = territory / (np.pi * infield.territory_km**2)
@@ -383,6 +392,11 @@ class IntensityParams:
     forage_fallow: float | None = None
     """``docs/p7-swidA.md``: the hunters' land is ``lf - nu_s - P - (1 - w_F) F`` with this
     ``w_F`` (the fallow's weight; needs the fallow); ``None`` (default): ``lf - c``."""
+    budget: Any = None
+    """``docs/p7-ret.md``: one person-day budget for clearing, upkeep, cultivation and the
+    other livelihoods (:class:`~eranshahr.systems.clearing.BudgetParams`; needs the
+    infield, ``land_once``, ``workers="farm"`` and the fallow); ``None`` (default): all the
+    farm persons drive ``A`` and the land is cleared for free."""
 
     def __post_init__(self) -> None:
         if self.workers not in ("crops", "farm"):

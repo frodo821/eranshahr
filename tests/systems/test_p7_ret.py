@@ -1,0 +1,397 @@
+"""The person-day budget of ``docs/p7-ret.md`` (``IntensityParams.budget``, off by default)
+and the single-settlement returns of ``docs/p7-returns-review.md`` §2.4 and §4 1-3, with the
+harness of ``scripts/p7_ret.py`` (production alone, population, climate, knowledge and tools
+fixed, the ``acct-h`` production)."""
+
+from __future__ import annotations
+
+import dataclasses
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+for p in (ROOT, ROOT / "scripts"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import p7_ret as ret  # noqa: E402
+from eranshahr.systems import ProductionSystem  # noqa: E402
+from eranshahr.systems.clearing import (  # noqa: E402
+    LAND_SPLIT,
+    BudgetParams,
+    ClearingParams,
+    clearing_days,
+)
+from eranshahr.systems.common import LABOUR_SHARES, LIVELIHOODS  # noqa: E402
+from eranshahr.systems.cropland import INFIELD_EDGE, INFIELD_TERRITORY, IntensityParams  # noqa: E402
+
+WORK = 100.0
+FARM = 100.0
+AVAIL = WORK * FARM
+
+
+@pytest.fixture(scope="module")
+def roots30() -> tuple[ret.Settlement, dict[str, Any]]:
+    """The roots settlement after 30 years from virgin land (57 % crop enterprise, upkeep and
+    clearing 7.5 % of it each, the replicator with the fractions held)."""
+    s = ret.roots_settlement()
+    sh = ret.base_shares(s, "roots", 0.57)
+    _, x = ret.path(s, s.virgin(sh, (0.075, 0.075)), s.t0, 30)
+    return dataclasses.replace(s, t0=30.0), x
+
+
+def year0(sett: ret.Settlement, x: dict[str, Any], u: dict[str, float]) -> tuple[Any, Any]:
+    new, rec = sett.step(ret.with_allocation(x, u, sett.farm), sett.t0)
+    return new, rec
+
+
+def alpha() -> dict[str, float]:
+    prod = ProductionSystem(ret.production_params(BudgetParams(land_share=ret.LAND_SHARE)))
+    return dict(zip(prod.names, np.asarray(prod.alpha).tolist(), strict=True))
+
+
+# -- the parameters -----------------------------------------------------------------------
+
+
+def test_budget_is_off_by_default() -> None:
+    assert IntensityParams().budget is None
+    b = BudgetParams()
+    assert b.seed == "exempt"
+    assert b.season_cap
+    assert b.initial is None
+    with pytest.raises(ValueError, match="seed"):
+        BudgetParams(seed="free")
+    with pytest.raises(ValueError, match="initial"):
+        BudgetParams(initial=(0.6, 0.5))
+    with pytest.raises(ValueError, match="all_crops"):
+        BudgetParams(clearing=ClearingParams(all_crops=False))
+
+
+def test_budget_needs_the_split() -> None:
+    s = ret.roots_settlement()
+    st = s.virgin(ret.base_shares(s, "roots", 0.5), (0.1, 0.1))
+    st.pop(LAND_SPLIT)
+    with pytest.raises(ValueError, match="land_split"):
+        s.step(st, 0.0)
+    s2 = dataclasses.replace(s, budget=BudgetParams(land_share=ret.LAND_SHARE, initial=(0.1, 0.1)))
+    _, rec = s2.step(st, 0.0)
+    assert rec["ledger"]["clear_chosen"] == pytest.approx(0.1 * 0.5 * AVAIL)
+
+
+def test_allocation_round_trip(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    _s, x = roots30
+    u = ret.allocation(x, FARM)
+    assert sum(u.values()) == pytest.approx(AVAIL)
+    back = ret.allocation(ret.with_allocation(x, u, FARM), FARM)
+    assert back == pytest.approx(u, rel=1e-12, abs=1e-9)
+    with pytest.raises(ValueError, match="person-days"):
+        ret.with_allocation(x, {**u, "hunter": u["hunter"] + 1.0}, FARM)
+
+
+def test_branch_reproduces_the_path(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    """A branch with the state's own allocation is the path itself (common weather, seed)."""
+    s, x = roots30
+    a, _ = ret.path(s, x, s.t0, 5)
+    b = ret.run_branch(s, x, ret.allocation(x, FARM), 5, "replicator")
+    assert [r["Y"] for r in b] == pytest.approx([r["Y"] for r in a], rel=1e-12)
+
+
+# -- §2.2: one budget ---------------------------------------------------------------------
+
+
+def test_ledger_spends_each_day_once(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    s, x = roots30
+    _, rec = s.step(x, s.t0)
+    led = rec["ledger"]
+    parts = ("clear_chosen", "maint", "cult", "cult_idle", "other", "other_idle")
+    assert sum(led[k] for k in parts) == pytest.approx(led["available"], rel=1e-12)
+    assert led["available"] == pytest.approx(AVAIL)
+    cap = ClearingParams().season_share * AVAIL
+    assert 0.0 <= led["clear_spent"] <= min(led["clear_chosen"], cap) + 1e-9
+    assert led["clear_idle"] == pytest.approx(led["clear_chosen"] - led["clear_spent"])
+    assert led["over"] == 0.0
+    # the realised days of the rows (no two-season economy here): all the days, once
+    rows = led["days_winter_rows"] + led["days_summer_rows"] + led["days_year_rows"]
+    assert rows == pytest.approx(AVAIL, rel=1e-12)
+
+
+def test_clearing_capped_by_the_season(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    s, x = roots30
+    u = ret.allocation(x, FARM)
+    much = ret.moved(u, u["roots"], {"clear": 1.0}, "roots")
+    assert much is not None
+    assert much["clear"] > ClearingParams().season_share * AVAIL
+    _, rec = year0(s, x, much)
+    assert rec["ledger"]["clear_spent"] <= ClearingParams().season_share * AVAIL + 1e-9
+
+
+def test_reference_allocation_reproduces_the_reference_output(
+    roots30: tuple[ret.Settlement, dict[str, Any]],
+) -> None:
+    """``H°_cult = (1 - s_land) ℓ P``; with the land work ``s_land`` of the crop's days the
+    output is the old ``Λ (H / H°)^(1 - alpha)`` on the same land (``docs/p7-returns-review.md``
+    §2.2)."""
+    s, x = roots30
+    u = ret.allocation(x, FARM)
+    land = u["clear"] + u["maint"]
+    crop = land + u["roots"]
+    sl = ret.LAND_SHARE["roots"]
+    ref_u = {**u, "clear": 0.5 * sl * crop, "maint": 0.5 * sl * crop, "roots": (1 - sl) * crop}
+    new, rec = year0(s, x, ref_u)
+    lv = new[LIVELIHOODS]
+    k = ret.NAMES.index("roots")
+    a = alpha()["roots"]
+    prod = ProductionSystem(ret.production_params(BudgetParams(land_share=ret.LAND_SHARE)))
+    ell = float(prod.labour_days[k])
+    ref = float(np.asarray(lv.reference)[k, 0])
+    assert ref == pytest.approx((1 - sl) * ell * rec["cropped_ha"] / WORK, rel=1e-9)
+    lam_eff = float(np.asarray(lv.potential)[k, 0])
+    lam_full = lam_eff / (1 - sl) ** (1 - a)  # the crop on its land, all days cultivating
+    h = float(np.asarray(lv.labour)[k, 0])  # the crop enterprise's persons
+    y_old = lam_full * (h / (ref / (1 - sl))) ** (1 - a)
+    assert float(np.asarray(lv.output)[k, 0]) == pytest.approx(y_old, rel=1e-9)
+
+
+# -- §4 1: the fixed-area marginal products -----------------------------------------------
+
+
+def test_fixed_area_gain_is_the_marginal_product_difference(
+    roots30: tuple[ret.Settlement, dict[str, Any]],
+) -> None:
+    """``T = 1``: moving cultivation days between roots and the hunters leaves this year's
+    land as it is, and ``G`` is the analytic difference of the marginal products (per
+    person-day); swapping source and target keeps the total days."""
+    s, x = roots30
+    u = ret.allocation(x, FARM)
+    _, base = year0(s, x, u)
+    al = alpha()
+    mp = {
+        k: (1 - al[k]) * base["output"][k] / d
+        for k, d in (("roots", u["roots"]), ("hunter", u["hunter"]))
+    }
+    for d in (1.0, 0.1):
+        fwd, rev = (
+            ret.moved(u, d, {"roots": 1.0}, "hunter"),
+            ret.moved(u, d, {"hunter": 1.0}, "roots"),
+        )
+        assert fwd is not None
+        assert rev is not None
+        assert sum(fwd.values()) == pytest.approx(AVAIL) == sum(rev.values())
+        _, rf = year0(s, x, fwd)
+        _, rr = year0(s, x, rev)
+        for r in (rf, rr):
+            assert r["cropped_ha"] == pytest.approx(base["cropped_ha"], rel=1e-12)
+            assert r["hunt_land"] == pytest.approx(base["hunt_land"], rel=1e-12)
+        g_f = (rf["Y"] - base["Y"]) / d
+        g_r = (rr["Y"] - base["Y"]) / d
+        tol = 2e-3 * d
+        assert g_f == pytest.approx(mp["roots"] - mp["hunter"], rel=tol, abs=tol)
+        assert g_r == pytest.approx(mp["hunter"] - mp["roots"], rel=tol, abs=tol)
+        assert ret.gains([base["Y"]], [rf["Y"]], d, (1,), (1.0,))["T=1,b=1.0"] == pytest.approx(g_f)
+
+
+# -- §4 3: roots, no clearing days ---------------------------------------------------------
+
+
+def test_no_clearing_days_no_clearing_and_no_new_fire(
+    roots30: tuple[ret.Settlement, dict[str, Any]],
+) -> None:
+    """Roots, 100 persons on 28 km²: with the clearing days moved to the hunters there is no
+    new land, no fallow back to cropping and no fire from them (the fallow that would have
+    come back stays fallow); last year's fertility stays in ``A₀``. The hunters gain the
+    cropped land not returned, the herds' land changes only by the new land not opened."""
+    s, x = roots30
+    u = ret.allocation(x, FARM)
+    _, base = year0(s, x, u)
+    none = ret.moved(u, u["clear"], {"hunter": 1.0}, "clear")
+    assert none is not None
+    _, zero = year0(s, x, none)
+    led = zero["ledger"]
+    assert led["clear_chosen"] == 0.0
+    assert led["clear_spent"] == 0.0
+    assert zero["cleared_new"] == 0.0
+    assert zero["cleared_back"] == 0.0
+    assert led["fire_paid"] == 0.0
+    assert led["fire_seed"] == 0.0
+    assert zero["theta"] == 0.0  # this year's burning: none
+    assert zero["A0"] == pytest.approx(base["A0"], rel=1e-12)  # last year's θ is in A₀
+    assert base["cleared_back"] > 0.0
+    assert base["ledger"]["fire_paid"] > 0.0
+    lost_p = base["cropped_share"] - zero["cropped_share"]
+    assert lost_p > 0.0
+    assert zero["hunt_land"] - base["hunt_land"] == pytest.approx(lost_p, rel=1e-9)
+    new_share = base["cleared_new"] * 1e4 / _mass(s)
+    assert zero["herd_land"] - base["herd_land"] == pytest.approx(new_share, rel=1e-6)
+    assert zero["output"]["roots"] < base["output"]["roots"]
+    assert zero["output"]["hunter"] > base["output"]["hunter"]
+
+
+def _mass(s: ret.Settlement) -> float:
+    return float(np.asarray(s.world().mass)[0])
+
+
+def test_exempt_seed_field_is_the_only_fire_without_clearing_days() -> None:
+    """Virgin roots land with no clearing days: the exempt seed field (1 ha) is opened and
+    burned without days and recorded apart; with ``seed="paid"`` nothing is opened or burned.
+    The edge of the settlement's disc widens in the second year, but without clearing days
+    no new land is realised (the intensity is not copied onto land)."""
+    s = ret.roots_settlement()
+    sh = ret.base_shares(s, "roots", 0.57)
+    recs, _ = ret.path(s, s.virgin(sh, (0.0, 0.15)), s.t0, 3)
+    led = recs[0]["ledger"]
+    assert led["seed_free_ha"] == pytest.approx(1.0)
+    assert led["seed_paid_ha"] == 0.0
+    assert led["fire_seed"] > 0.0
+    assert led["fire_paid"] == 0.0
+    assert led["clear_spent"] == 0.0
+    for r in recs[1:]:
+        assert r["ledger"]["fire_seed"] == 0.0
+        assert r["ledger"]["fire_paid"] == 0.0
+        assert r["cropped_ha"] + r["fallow_ha"] <= 1.0 + 1e-9
+    assert recs[1]["A0"] > 10 * recs[0]["A0"]  # the seed field's θ = 1 in the second year
+    paid = dataclasses.replace(s, budget=BudgetParams(land_share=ret.LAND_SHARE, seed="paid"))
+    recs_p, _ = ret.path(paid, paid.virgin(sh, (0.0, 0.15)), paid.t0, 3)
+    for r in recs_p:
+        assert r["cropped_ha"] == 0.0
+        assert r["fallow_ha"] == 0.0
+        assert r["theta"] == 0.0
+        assert r["ledger"]["seed_free_ha"] == 0.0
+        assert r["ledger"]["seed_paid_ha"] == 0.0
+
+
+def test_the_intensity_profile_opens_no_land_without_clearing() -> None:
+    """The settlement's disc is its whole territory and the second year's intensity profile
+    (``A₀`` ≈ 1 from the seed field's ``θ``) asks for clearing far beyond the seed field;
+    without clearing days none of it is realised (``docs/p7-returns-review.md`` §2.3 2)."""
+    from eranshahr.systems.clearing import CLEARING_WANTED
+
+    s = ret.roots_settlement()
+    sh = ret.base_shares(s, "roots", 0.57)
+    st = s.virgin(sh, (0.0, 0.15))
+    st1, r1 = s.step(st, 0.0)
+    st2, r2 = s.step(st1, 1.0)
+    assert float(st2[INFIELD_EDGE][0]) == 1.0
+    assert float(st2[CLEARING_WANTED][0]) > 50 * float(st1[CLEARING_WANTED][0]) > 0.0
+    assert r2["A0"] > 10 * r1["A0"]
+    assert r2["cropped_ha"] + r2["fallow_ha"] == pytest.approx(1.0)  # only the seed field
+    assert r2["ledger"]["infield_stock"] > r1["ledger"]["infield_stock"]
+
+
+# -- §4 2: the Near-East winter crop, the source of the upkeep ------------------------------
+
+
+@pytest.mark.parametrize("crop_share", ret.NE_CROP_SHARES)
+@pytest.mark.parametrize("seed", ["exempt", "paid"])
+def test_near_east_upkeep_sources(crop_share: float, seed: str) -> None:
+    """Winter cereals, one settlement on its territory (its count and territory fixed):
+    10 days of upkeep from each source; the ledger keeps the clearing, upkeep, cultivation
+    and the other livelihoods apart, and who paid for the seed field."""
+    ne = ret.ne_settlement(open_land=True)
+    assert ne.budget is not None
+    ne = dataclasses.replace(ne, budget=dataclasses.replace(ne.budget, seed=seed))
+    x = ne.virgin(ret.base_shares(ne, "rain", crop_share), (0.1, 0.1))
+    u = ret.allocation(x, FARM)
+    base_new, base = year0(ne, x, u)
+    for src in ("rain", "clear", "hunter", "pastoral"):
+        un = ret.moved(u, 10.0, {"maint": 1.0}, src)
+        if un is None:
+            assert u[src] < 10.0
+            continue
+        new, rec = year0(ne, x, un)
+        led, bl = rec["ledger"], base["ledger"]
+        assert led["maint"] - bl["maint"] == pytest.approx(10.0, rel=1e-9)
+        assert sum(led[k] for k in ("clear_chosen", "maint", "cult", "cult_idle", "other",
+                                    "other_idle")) == pytest.approx(AVAIL)  # fmt: skip
+        if src == "clear":
+            assert led["clear_chosen"] == pytest.approx(bl["clear_chosen"] - 10.0)
+        elif src == "rain":
+            assert led["cult"] + led["cult_idle"] == pytest.approx(
+                bl["cult"] + bl["cult_idle"] - 10.0
+            )
+        else:
+            assert led["other"] + led["other_idle"] == pytest.approx(
+                bl["other"] + bl["other_idle"] - 10.0
+            )
+        for key in (INFIELD_TERRITORY,):  # the settlements and their territory: fixed
+            assert float(new[key][0]) == float(base_new[key][0])
+        if crop_share == 0.0:  # upkeep without cultivation harvests nothing
+            assert rec["output"].get("rain", 0.0) == 0.0
+    # the seed field: free (exempt) or paid; open land costs no days
+    bl = base["ledger"]
+    if seed == "exempt":
+        assert bl["seed_free_ha"] == pytest.approx(1.0)
+        assert bl["seed_paid_ha"] == 0.0
+    elif crop_share > 0.0:
+        assert bl["seed_free_ha"] == 0.0
+        assert bl["seed_paid_ha"] == pytest.approx(1.0)
+        assert bl["clear_spent"] == 0.0  # open land
+
+
+def test_near_east_joint_entry_pays_for_its_land() -> None:
+    """Zero crop labour, the seed field paid, forest: only a joint move with clearing days
+    opens land, ``spent / ℓ_n`` ha (stone, mature forest)."""
+    ne = ret.ne_settlement(open_land=False)
+    assert ne.budget is not None
+    ne = dataclasses.replace(ne, budget=dataclasses.replace(ne.budget, seed="paid"))
+    x = ne.virgin(ret.base_shares(ne, "rain", 0.0), (0.1, 0.1))
+    u = ret.allocation(x, FARM)
+    _, base = year0(ne, x, u)
+    assert base["cropped_ha"] == 0.0
+    for into in ({"rain": 1.0}, {"maint": 1.0}):
+        un = ret.moved(u, 10.0, into, "pastoral")
+        assert un is not None
+        _, rec = year0(ne, x, un)
+        assert rec["cropped_ha"] == 0.0
+        assert rec["output"].get("rain", 0.0) == 0.0
+    un = ret.moved(u, 30.0, {"clear": 1 / 3, "maint": 1 / 3, "rain": 1 / 3}, "pastoral")
+    assert un is not None
+    _, rec = year0(ne, x, un)
+    led = rec["ledger"]
+    ell = float(clearing_days(1.0, False, ClearingParams()))
+    assert led["clear_spent"] == pytest.approx(10.0)
+    assert rec["cropped_ha"] == pytest.approx(10.0 / ell, rel=1e-6)
+    assert led["seed_paid_ha"] == pytest.approx(10.0 / ell, rel=1e-6)
+    assert rec["output"]["rain"] > 0.0
+
+
+def test_two_seasons_counted_once() -> None:
+    """A node with a winter and a summer crop: the year-round rows are counted once; the
+    days beyond ``D N_f`` (each season gets the full year in the two-season economy) are
+    recorded in ``over``."""
+    ne = ret.Settlement(("winter_cereals", "millet", "livestock"), land_km2=float(np.pi * 25.0),
+                      t0=-3000.0)  # fmt: skip
+    sh = ret.base_shares(ne, "rain", 0.1)
+    sh = sh * 0.9
+    sh[ret.NAMES.index("millet")] += 0.1
+    recs, _ = ret.path(ne, ne.virgin(sh, (0.1, 0.1)), ne.t0, 3)
+    for r in recs:
+        led = r["ledger"]
+        rows = led["days_winter_rows"] + led["days_summer_rows"] + led["days_year_rows"]
+        assert rows == pytest.approx(sum(r["days"].values()), rel=1e-12)
+        assert led["over"] == pytest.approx(max(rows - AVAIL, 0.0), abs=1e-9)
+        assert led["days_winter_rows"] > 0.0
+        assert led["days_summer_rows"] > 0.0
+
+
+def test_policies(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    """``hold`` keeps the year-0 allocation; ``replicator`` resets the fractions to ``f̄``."""
+    s, x = roots30
+    u = ret.allocation(x, FARM)
+    un = ret.moved(u, 100.0, {"maint": 1.0}, "hunter")
+    assert un is not None
+    xb = ret.with_allocation(x, un, FARM)
+    _, end_h = ret.path(s, xb, s.t0, 2, "hold")
+    _, end_r = ret.path(s, xb, s.t0, 2, "replicator", x[LAND_SPLIT])
+    _, end_k = ret.path(s, xb, s.t0, 2, "replicator-held")
+    np.testing.assert_array_equal(end_h[LABOUR_SHARES], xb[LABOUR_SHARES])
+    np.testing.assert_array_equal(end_h[LAND_SPLIT], xb[LAND_SPLIT])
+    np.testing.assert_array_equal(end_r[LAND_SPLIT], x[LAND_SPLIT])
+    np.testing.assert_array_equal(end_k[LAND_SPLIT], xb[LAND_SPLIT])
+    assert not np.array_equal(end_r[LABOUR_SHARES], xb[LABOUR_SHARES])
+    with pytest.raises(ValueError, match="policy"):
+        ret.path(s, xb, s.t0, 1, "optimal")
+    assert ret.q_value([1.0, 2.0, 4.0], 3, 0.5) == pytest.approx(1.0 + 1.0 + 1.0)

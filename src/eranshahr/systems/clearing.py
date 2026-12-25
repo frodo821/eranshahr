@@ -26,6 +26,17 @@ not farmed; wetland only by paddy.
 **Easily cleared land** (:class:`EasyLandParams`): ``"fixed"`` restricts the territory of
 a settlement without usable iron to the node's easy share ``e`` (river bands and open
 vegetation); ``"cost"`` prices new land inside the river band as regrown vegetation.
+
+**One person-day budget** (:class:`BudgetParams`, ``docs/p7-ret.md``; off by default): the
+farm persons' year ``D N_f`` (person-days) is spent on clearing ``H_clear``, the upkeep of
+the intensity ``H_maint``, the crops' cultivation ``H_cult,i`` and the other livelihoods
+``H_other,j``, each day once. The crop livelihoods' labour shares are the crop
+enterprise's (clearing, upkeep and cultivation together); the state :data:`LAND_SPLIT` holds
+the clearing's and the upkeep's fractions of it. The settlements stay ``N_f / m`` (their
+count and territory), the centre intensity's labour is ``H_maint / (D N_f)`` of ``m``, the
+clearing is funded from ``H_clear`` only (the unspent days are idle) and the cultivation's
+reference labour is ``(1 - s_land) ℓ P``. The realised days are kept in
+:data:`BUDGET_LEDGER`.
 """
 
 from __future__ import annotations
@@ -39,17 +50,21 @@ from numpy.typing import ArrayLike, NDArray
 
 __all__ = [
     "BAND_SHARE",
+    "BUDGET_LEDGER",
     "CLEARED_BACK",
     "CLEARED_NEW",
     "CLEARING_LABOUR",
     "CLEARING_SHARE",
     "CLEARING_WANTED",
     "EASY_SHARE",
+    "LAND_SPLIT",
     "LAND_WORK_SHARE",
+    "LEDGER_COLUMNS",
     "NU_SALT",
     "NU_WATER",
     "NU_WET",
     "OPEN_SHARE",
+    "BudgetParams",
     "ClearingParams",
     "EasyLandParams",
     "LabourSplitParams",
@@ -89,6 +104,35 @@ OPEN_SHARE: Final = "swida_open_share"
 Beyer et al. 2020; time-varying)."""
 BAND_SHARE: Final = "swida_band_share"
 """Layer: the node's land share within ``r_b`` of a river (static)."""
+LAND_SPLIT: Final = "land_split"
+"""State (:class:`BudgetParams`): the clearing's and the upkeep's fractions of the crop
+enterprise's labour, ``(N, 2)``, for the year it is read (chosen: the year's allocation of
+the crop livelihoods' days is ``H_clear = f_c H_crop``, ``H_maint = f_m H_crop`` and
+``H_cult,i = (1 - f_c - f_m) H_i``)."""
+BUDGET_LEDGER: Final = "budget_ledger"
+"""State (:class:`BudgetParams`): the year's realised person-days and land per node,
+``(N, len(LEDGER_COLUMNS))`` (columns :data:`LEDGER_COLUMNS`)."""
+LEDGER_COLUMNS: Final = (
+    "available",  # D N_f (person-days)
+    "clear_chosen",  # H_clear allocated
+    "clear_spent",  # the days the funded clearing cost
+    "clear_idle",  # H_clear - spent (not reused in the year)
+    "maint",  # H_maint
+    "cult",  # Σ H_cult,i on crops with land this year
+    "cult_idle",  # cultivation days of crops without land this year
+    "other",  # Σ H_other,j on livelihoods with land this year
+    "other_idle",  # days of other livelihoods without land this year
+    "days_winter_rows",  # the realised days of the winter-season rows
+    "days_summer_rows",  # ... of the summer-season rows
+    "days_year_rows",  # ... of the year-round rows (counted once)
+    "over",  # realised days beyond D N_f (> 0 only where two seasons each get a year)
+    "seed_free_ha",  # new seed-field land opened without clearing days (exempt)
+    "seed_paid_ha",  # new seed-field land funded from H_clear
+    "fire_seed",  # Γ of the exempt seed field (share of Ω per year)
+    "fire_paid",  # Γ of the land cleared with days (share of Ω per year)
+    "infield_stock",  # Σ A ds of the settlements' discs over Ω (the intensity's land)
+)
+"""The columns of :data:`BUDGET_LEDGER` (person-days, ha, or shares of ``Ω``)."""
 
 
 @dataclass(frozen=True)
@@ -260,6 +304,43 @@ def land_work_share(
         a = np.where(has, ratio / (1.0 + ratio), a)
     out: NDArray[np.float64] = np.clip(a, 0.0, 0.999)
     return out
+
+
+@dataclass(frozen=True)
+class BudgetParams:
+    """One person-day budget (module docstring; ``docs/p7-ret.md``). Needs the infield,
+    ``land_once``, ``workers="farm"`` and the fallow; not with ``labour_split``,
+    ``clearing`` or ``easy`` of ``docs/p7-swidA.md``."""
+
+    land_share: Mapping[str, float] = field(default_factory=dict)
+    """``s_land,i``: the share of crop ``i``'s labour days ``ℓ_i`` that is land work (paid
+    from ``H_clear`` and ``H_maint``); the cultivation's reference labour is
+    ``(1 - s_land,i) ℓ_i P_i``. Not a floor of any allocation."""
+    clearing: ClearingParams = field(default_factory=ClearingParams)
+    """The clearing cost per ha (:func:`clearing_days`) and the clearing season ``s_c``."""
+    season_cap: bool = True
+    """``H_clear`` is spent within the clearing season, at most ``s_c D N_f`` days (the rest
+    idle); ``False``: no seasonal cap."""
+    seed: str = "exempt"
+    """The seed field (one household's first field): ``"exempt"`` (cleared without days,
+    as before; recorded apart in :data:`BUDGET_LEDGER`) or ``"paid"`` (its new land is
+    funded from ``H_clear`` like any other)."""
+    initial: tuple[float, float] | None = None
+    """``(f_c, f_m)`` where :data:`LAND_SPLIT` is not in the state; ``None``: the state
+    must hold it (no default value is assumed)."""
+
+    def __post_init__(self) -> None:
+        if self.seed not in ("exempt", "paid"):
+            raise ValueError(f"seed must be 'exempt' or 'paid', got {self.seed!r}")
+        for k, v in self.land_share.items():
+            if not 0 <= v < 1:
+                raise ValueError(f"land_share[{k!r}] must be in [0, 1), got {v}")
+        if self.initial is not None:
+            fc, fm = self.initial
+            if fc < 0 or fm < 0 or fc + fm > 1:
+                raise ValueError(f"initial needs f_c, f_m >= 0, f_c + f_m <= 1: {self.initial}")
+        if not self.clearing.all_crops:
+            raise ValueError("the budget needs every crop to pay for its land (all_crops)")
 
 
 @dataclass(frozen=True)
