@@ -314,33 +314,60 @@ def moved(u: Mapping[str, float], delta: float, into: Mapping[str, float],
 # -- paths, Q and G ---------------------------------------------------------------------
 
 
-POLICIES = ("replicator", "replicator-held", "hold")
-"""``π`` from year 1: ``"replicator"`` (the model's labour transition on the branch's own
-shares; the clearing and upkeep fractions of the crop enterprise set to the rule's ``f̄``, the
-base state's), ``"replicator-held"`` (the same with each branch's year-0 fractions kept) and
-``"hold"`` (each branch's year-0 shares and fractions every year)."""
+POLICIES = ("open-loop", "closed-loop-base", "replicator", "replicator-held", "hold")
+"""``π`` from year 1 (``docs/p7-ret.md`` §1.5). The labour shares are state (the replicator's
+inertia), so a one-year move carries forward the physical state (``P, F, V, θ, A``) and the
+moved shares themselves; the rules differ in the latter.
+
+- ``"open-loop"`` (main): the baseline path's allocations ``u_k`` (shares and land split)
+  every year from year 1; only the physical state differs.
+- ``"closed-loop-base"`` (sensitivity): from year 1 the replicator from the baseline path's
+  shares ``s_1`` (and its land split ``f̄``): the rule reacts to the changed physical state
+  without the moved shares' inertia.
+- ``"replicator"``: the replicator on the branch's own shares, the land split set to ``f̄``.
+- ``"replicator-held"``: the same with each branch's year-0 land split kept.
+- ``"hold"``: each branch's year-0 shares and land split every year.
+
+The baseline path itself always follows ``"replicator"``."""
+PLAN_KEYS = (LABOUR_SHARES, LAND_SPLIT)
 
 
 def path(sett: Settlement, state: Mapping[str, Any], t: float, years: int,
          policy: str = "replicator", split: Any = None,
+         plan: Sequence[Mapping[str, Any]] | None = None,
          ) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
     """``years`` years from ``state`` at ``t`` under ``policy`` (:data:`POLICIES`; ``split``
-    the rule's ``f̄`` for ``"replicator"``, ``None``: the state's): the records and the end
-    state."""
+    the rule's ``f̄``, ``None``: the state's; ``plan`` the baseline path's allocations at the
+    start of each year, :func:`plan_of`, for the two baseline rules): the records (each with
+    ``"alloc"``, the allocation the year used) and the end state."""
     if policy not in POLICIES:
         raise ValueError(f"policy must be one of {POLICIES}, got {policy!r}")
-    held = {k: _copy(state[k]) for k in (LABOUR_SHARES, LAND_SPLIT) if k in state}
+    if policy in ("open-loop", "closed-loop-base") and (plan is None or len(plan) < years):
+        raise ValueError(f"{policy} needs the baseline plan of {years} years")
+    held = {k: _copy(state[k]) for k in PLAN_KEYS if k in state}
     f_bar = held.get(LAND_SPLIT) if split is None else split
     recs = []
     cur = dict(state)
     for k in range(years):
+        alloc = {key: _copy(cur[key]) for key in PLAN_KEYS if key in cur}
         cur, rec = sett.step(cur, t + k)
+        rec["alloc"] = alloc
         recs.append(rec)
+        nxt = k + 1
         if policy == "hold":
             cur.update({key: _copy(v) for key, v in held.items()})
-        elif policy == "replicator" and f_bar is not None:
+        elif policy == "open-loop" or (policy == "closed-loop-base" and nxt == 1):
+            assert plan is not None
+            if nxt < len(plan):
+                cur.update({key: _copy(v) for key, v in plan[nxt].items()})
+        elif policy in ("replicator", "closed-loop-base") and f_bar is not None:
             cur[LAND_SPLIT] = _copy(f_bar)
     return recs, cur
+
+
+def plan_of(recs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The allocations a path used, year by year (its records' ``"alloc"``)."""
+    return [dict(r["alloc"]) for r in recs]
 
 
 def q_value(y: Sequence[float], horizon: int, beta: float) -> float:
@@ -405,10 +432,12 @@ def base_shares(sett: Settlement, crop: str, crop_share: float) -> np.ndarray:
 
 
 def run_branch(sett: Settlement, x: Mapping[str, Any], u: Mapping[str, float], years: int,
-               policy: str) -> list[dict[str, Any]]:  # fmt: skip
-    """The path from ``x`` with this year's allocation ``u``; the rule's ``f̄`` is ``x``'s."""
+               policy: str, plan: Sequence[Mapping[str, Any]] | None = None,
+               ) -> list[dict[str, Any]]:  # fmt: skip
+    """The path from ``x`` with this year's allocation ``u``; the rule's ``f̄`` is ``x``'s;
+    ``plan`` the baseline path's allocations (the two baseline rules)."""
     f_bar = _copy(x[LAND_SPLIT]) if LAND_SPLIT in x else None
-    recs, _ = path(sett, with_allocation(x, u, sett.farm), sett.t0, years, policy, f_bar)
+    recs, _ = path(sett, with_allocation(x, u, sett.farm), sett.t0, years, policy, f_bar, plan)
     return recs
 
 
@@ -428,8 +457,11 @@ def compare(sett: Settlement, x: Mapping[str, Any], moves: Moves,
     each branch and the crop share of the path."""
     u = allocation(x, sett.farm)
     out: dict[str, Any] = {"u": u, "policies": {}}
+    baseline = run_branch(sett, x, u, years, "replicator")
+    plan = plan_of(baseline)
     for pol in policies:
-        base = run_branch(sett, x, u, years, pol)
+        base = baseline if pol in ("open-loop", "closed-loop-base", "replicator") else (
+            run_branch(sett, x, u, years, pol))  # fmt: skip
         yb = [r["Y"] for r in base]
         res: dict[str, Any] = {"base": summary(base), "moves": {}}
         for name, (src, into) in moves.items():
@@ -439,7 +471,7 @@ def compare(sett: Settlement, x: Mapping[str, Any], moves: Moves,
                 if un is None:
                     res["moves"][key] = None
                     continue
-                recs = run_branch(sett, x, un, years, pol)
+                recs = run_branch(sett, x, un, years, pol, plan)
                 yn = [r["Y"] for r in recs]
                 g0 = gains(yb, yn, d, HORIZONS, BETAS)
                 gt = {f"T={h},b={b}": g0[f"T={h},b={b}"]

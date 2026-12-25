@@ -1549,6 +1549,8 @@ class ProductionSystem(System):
         self._budget_burn: dict[str, NDArray[np.float64]] | None = None
         self._budget_stock: dict[str, NDArray[np.float64]] | None = None
         self._crop_days: Any = None
+        self._cult_cap: Any = None
+        self._season_idle: Any = None
         self._land_extra: dict[str, Any] | None = None
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
@@ -2561,6 +2563,10 @@ class ProductionSystem(System):
                     iron |= np.asarray(kt.known[:, kt.index(key)], dtype=bool)
         self._iron = iron
         self._cost_band = None
+        self._cult_cap = None
+        if bud.season_layer is not None and ctx.has_layer(bud.season_layer):
+            lgp = np.nan_to_num(np.asarray(ctx.values(bud.season_layer), dtype=np.float64))
+            self._cult_cap = avail * np.clip(lgp / 365.0, 0.0, 1.0)
 
     def _intensity_split(
         self,
@@ -3010,6 +3016,18 @@ class ProductionSystem(System):
             fac = np.power(cult[None, :], 1.0 - self.alpha[crops][:, None])
             lam[crops] = lam[crops] * fac
             gross[crops] = gross[crops] * fac
+            self._season_idle = np.zeros_like(cult)
+            if self._cult_cap is not None:  # the growing period's cap on cultivation days
+                days_cult = cult * self._crop_days
+                fit = np.where(
+                    days_cult > self._cult_cap,
+                    self._cult_cap / np.where(days_cult > 0, days_cult, 1.0),
+                    1.0,
+                )
+                fac = np.power(fit[None, :], 1.0 - self.alpha[crops][:, None])
+                lam[crops] = lam[crops] * fac
+                gross[crops] = gross[crops] * fac
+                self._season_idle = days_cult * (1.0 - fit)
         self._infield = inner * arable
         return lam, ref, gross, f.sum(axis=0) * arable, a_now
 
@@ -3941,14 +3959,17 @@ class ProductionSystem(System):
         summ = np.array([seasons.get(lv.name) == "summer" for lv in self.table])
         total = days.sum(axis=0)
         stock = (self._budget_stock or {}).get("infield_stock", zero)
+        cult_on = np.where(has[crops], cult_k, 0.0).sum(axis=0)
+        s_idle = zero if self._season_idle is None else np.asarray(self._season_idle)
+        s_idle = np.minimum(np.where(cult_on > 0, s_idle, 0.0), cult_on)
         cols = {
             "available": work * farm,
             "clear_chosen": chosen,
             "clear_spent": spent,
             "clear_idle": np.clip(chosen - spent, 0.0, None),
             "maint": split[:, 1] * crop_days,
-            "cult": np.where(has[crops], cult_k, 0.0).sum(axis=0),
-            "cult_idle": np.where(has[crops], 0.0, cult_k).sum(axis=0),
+            "cult": cult_on - s_idle,
+            "cult_idle": np.where(has[crops], 0.0, cult_k).sum(axis=0) + s_idle,
             "other": np.where(has[~crops], days[~crops], 0.0).sum(axis=0),
             "other_idle": np.where(has[~crops], 0.0, days[~crops]).sum(axis=0),
             "days_winter_rows": days[win].sum(axis=0),
@@ -3960,6 +3981,7 @@ class ProductionSystem(System):
             "fire_seed": burn.get("fire_seed", zero),
             "fire_paid": burn.get("fire_paid", zero),
             "infield_stock": stock,
+            "season_idle": s_idle,
         }
         return np.ascontiguousarray(
             np.stack([np.asarray(cols[c], dtype=np.float64) for c in LEDGER_COLUMNS], axis=1)

@@ -428,3 +428,58 @@ def test_policies(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
     with pytest.raises(ValueError, match="policy"):
         ret.path(s, xb, s.t0, 1, "optimal")
     assert ret.q_value([1.0, 2.0, 4.0], 3, 0.5) == pytest.approx(1.0 + 1.0 + 1.0)
+
+
+def test_baseline_rules(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    """``open-loop`` uses the baseline path's allocations from year 1 (only the physical
+    state differs); ``closed-loop-base`` restarts the replicator from the baseline's year-1
+    shares; with the state's own allocation both reproduce the baseline."""
+    s, x = roots30
+    u = ret.allocation(x, FARM)
+    base = ret.run_branch(s, x, u, 4, "replicator")
+    plan = ret.plan_of(base)
+    for pol in ("open-loop", "closed-loop-base"):
+        same = ret.run_branch(s, x, u, 4, pol, plan)
+        assert [r["Y"] for r in same] == pytest.approx([r["Y"] for r in base], rel=1e-12)
+    un = ret.moved(u, 100.0, {"clear": 1.0}, "hunter")
+    assert un is not None
+    ol = ret.run_branch(s, x, un, 4, "open-loop", plan)
+    cl = ret.run_branch(s, x, un, 4, "closed-loop-base", plan)
+    for k in (1, 2, 3):
+        for key in ret.PLAN_KEYS:
+            np.testing.assert_array_equal(ol[k]["alloc"][key], plan[k][key])
+    for key in ret.PLAN_KEYS:
+        np.testing.assert_array_equal(cl[1]["alloc"][key], plan[1][key])
+    assert not np.array_equal(cl[3]["alloc"][LABOUR_SHARES], plan[3][LABOUR_SHARES])
+    assert ol[1]["cropped_ha"] > base[1]["cropped_ha"]  # the land cleared in year 0 stays
+    with pytest.raises(ValueError, match="plan"):
+        ret.run_branch(s, x, un, 4, "open-loop")
+
+
+def test_growing_period_cap(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:
+    """``BudgetParams.season_layer``: the cultivation days are at most ``D N_f LGP / 365``,
+    the rest idle; a year-long growing period or no layer changes nothing."""
+    s, x = roots30
+    _, base = s.step(x, s.t0)
+    assert s.budget is not None
+    on = dataclasses.replace(s.budget, season_layer="lgp_days")
+    year = dataclasses.replace(s, budget=on, climate={**s.climate, "lgp_days": 365.0})
+    _, r365 = year.step(x, s.t0)
+    assert r365["Y"] == base["Y"]
+    no_layer = dataclasses.replace(s, budget=on)
+    _, r_none = no_layer.step(x, s.t0)
+    assert r_none["Y"] == base["Y"]
+    short = dataclasses.replace(s, budget=on, climate={**s.climate, "lgp_days": 100.0})
+    _, r100 = short.step(x, s.t0)
+    led, bl = r100["ledger"], base["ledger"]
+    cap = AVAIL * 100.0 / 365.0
+    assert bl["cult"] > cap
+    assert led["cult"] == pytest.approx(cap, rel=1e-9)
+    assert led["season_idle"] == pytest.approx(bl["cult"] - cap, rel=1e-9)
+    assert led["cult_idle"] == pytest.approx(bl["cult_idle"] + led["season_idle"], rel=1e-9)
+    parts = ("clear_chosen", "maint", "cult", "cult_idle", "other", "other_idle")
+    assert sum(led[k] for k in parts) == pytest.approx(AVAIL, rel=1e-12)
+    a = alpha()["roots"]
+    want = base["output"]["roots"] * (cap / bl["cult"]) ** (1 - a)
+    assert r100["output"]["roots"] == pytest.approx(want, rel=1e-9)
+    assert r100["output"]["hunter"] == pytest.approx(base["output"]["hunter"], rel=1e-12)

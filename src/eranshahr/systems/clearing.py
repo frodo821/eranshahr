@@ -133,6 +133,7 @@ LEDGER_COLUMNS: Final = (
     "fire_seed",  # Γ of seed-field land opened without days (0 with the budget)
     "fire_paid",  # Γ of the land cleared with days (share of Ω per year)
     "infield_stock",  # Σ A ds of the settlements' discs over Ω (the intensity's land)
+    "season_idle",  # cultivation days beyond the growing period's cap (in cult_idle)
 )
 """The columns of :data:`BUDGET_LEDGER` (person-days, ha, or shares of ``Ω``)."""
 
@@ -323,6 +324,11 @@ class BudgetParams:
     season_cap: bool = True
     """``H_clear`` is spent within the clearing season, at most ``s_c D N_f`` days (the rest
     idle); ``False``: no seasonal cap."""
+    season_layer: str | None = None
+    """A node layer of the growing period (days a year; e.g. :func:`growing_period`): the
+    crops' cultivation days are at most ``D N_f LGP / 365`` (the farm persons' year in the
+    growing period), the rest idle (``docs/p7-ret.md`` §2); ``None`` (default) or a missing
+    layer: no cap."""
     initial: tuple[float, float] | None = None
     """``(f_c, f_m)`` where :data:`LAND_SPLIT` is not in the state; ``None``: the state
     must hold it (no default value is assumed)."""
