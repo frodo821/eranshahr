@@ -666,3 +666,58 @@ def test_entry_none_where_the_crop_does_not_pay() -> None:
     assert res["crop"] is None
     assert all(v != "entry" for v in res["verdict"].values())
     assert np.asarray(state[LABOUR_SHARES].value)[0][ret.CROP_ROW].sum() == 0
+
+
+# -- the sites' non-climate layers (docs/p7-layer.md) -------------------------------------
+
+
+def test_site_layers_cover_every_site() -> None:
+    """``SITE_LAYERS`` has every site and every layer of ``"model"`` and ``"data"``, finite."""
+    assert set(ret.SITE_LAYERS) == {s.name for s in ret.sites()}
+    for row in ret.SITE_LAYERS.values():
+        for k in ("node", "node_land_km2", *ret.MODEL_LAYERS, *ret.DATA_LAYERS):
+            assert np.isfinite(row[k])
+        assert row["node_land_km2"] > 0
+
+
+def test_site_layer_values() -> None:
+    """``"none"`` adds nothing (``docs/p7-ret.md`` §7.2 as before); ``"model"`` the P7 main
+    world's layers (``_area`` scaled to the settlement's land, the ``crop_availability``
+    constants), not the sub-node slope shares; ``"data"`` those too. A site without data
+    raises instead of reading the absent layers as usable everywhere."""
+    s2 = next(s for s in ret.sites() if s.name == "S2")
+    land = float(np.pi * 25.0)
+    assert ret.site_layer_values(s2, "none", land) == {}
+    model = ret.site_layer_values(s2, "model", land)
+    data = ret.site_layer_values(s2, "data", land)
+    row = ret.SITE_LAYERS["S2"]
+    assert set(ret.MODEL_LAYERS) <= set(model)
+    assert not set(ret.DATA_LAYERS) & set(model)
+    assert set(ret.DATA_LAYERS) <= set(data)
+    assert model["fish_shelf_area"] == pytest.approx(
+        row["fish_shelf_area"] * land / row["node_land_km2"], rel=1e-12)  # fmt: skip
+    assert data["land_slope_fraction_below[0.15]"] == row["land_slope_fraction_below[0.15]"]
+    assert model["crop_availability[inhabited]"] == 1.0
+    assert model["crop_availability[tsetse]"] == 0.0
+    ghost = dataclasses.replace(s2, name="S9")
+    with pytest.raises(KeyError, match="S9"):
+        ret.site_layer_values(ghost, "data", land)
+    with pytest.raises(ValueError, match="layers"):
+        ret.site_layer_values(s2, "all", land)
+
+
+def test_stream_reads_the_sub_node_slope_share() -> None:
+    """The small streams' share of the cropland is weighted by
+    ``land_slope_fraction_below[0.15]`` (``WorldLandParams.stream_slope``): 0 there, no
+    stream output; 1, the same as when the layer is absent (the absent layer reads as 1)."""
+    ne = ret.ne_settlement(False)
+    sh = ret.base_shares(ne, "stream", 0.3)
+    out = {}
+    for v in (None, 0.0, 1.0):
+        clim = {} if v is None else {"land_slope_fraction_below[0.15]": v}
+        s = dataclasses.replace(ne, climate=clim)
+        _, rec = s.step(s.virgin(sh, (0.1, 0.1)), s.t0)
+        out[v] = rec["output"]["stream"]
+    assert out[None] > 0
+    assert out[0.0] == 0
+    assert out[1.0] == out[None]

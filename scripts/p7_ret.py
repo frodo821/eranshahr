@@ -739,19 +739,184 @@ def site_herds(site: Site, herds: str) -> bool:
     return herds == "all" or (herds == "model" and SITE_LIVESTOCK[site.name])
 
 
-def site_settlement(site: Site, lgp_cap: bool = False,
-                    livestock: bool = False) -> tuple[Settlement, dict[str, float]]:  # fmt: skip
+# -- the sites' non-climate layers (docs/p7-layer.md) --------------------------------------
+
+LAYERS = ("none", "model", "data")
+"""The sites' non-climate layers (``docs/p7-layer.md`` §3): ``"none"``, ``docs/p7-ret.md`` §7.2
+(only the climate, elevation 200 m and the land; every other layer absent); ``"model"``, the
+layers the P7 main world (``acct-h``: ``with_gentle_slopes`` and ``P7Foragers.layers``) has
+at the site's nearest node and year; ``"data"``, those and the sub-node slope shares the
+global rules read (``WorldLandParams.stream_slope``, ``qanat_slope``, ``paddy_flat``), which
+the data have but the P7 main world does not supply."""
+MODEL_LAYERS = ("slope_fraction_below[0.15]", "ice_fraction", "fish_shelf_area",
+                "fish_deep_area", "river_channel_area")  # fmt: skip
+"""The P7 main world's layers the harness of ``docs/p7-ret.md`` §7.2 did not have and the
+production reads (besides ``crop_availability[*]``, constants of ``P7Foragers.layers``). The
+``_area`` layers (m² per node) are scaled to the settlement's land."""
+DATA_LAYERS = ("land_slope_fraction_below[0.15]", "land_slope_fraction_below[0.05]")
+"""The sub-node slope shares of the global rules (absent from the P7 main world)."""
+SITE_LAYERS: Mapping[str, Mapping[str, float]] = {
+    "S1": {
+        "node": 1092,
+        "node_land_km2": 9198.062687933118,
+        "slope_fraction_below[0.15]": 0.7900621170911748,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 0.0,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 0.7900621170911748,
+        "land_slope_fraction_below[0.05]": 0.2813194511288521,
+    },
+    "S2": {
+        "node": 11970,
+        "node_land_km2": 6406.8352509533615,
+        "slope_fraction_below[0.15]": 0.9233466177856794,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 3770260297.6428947,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 0.6317526981378848,
+        "land_slope_fraction_below[0.05]": 0.4061822160824914,
+    },
+    "S2-maize": {
+        "node": 11970,
+        "node_land_km2": 6406.8352509533615,
+        "slope_fraction_below[0.15]": 0.9233466177856794,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 3770260297.6428947,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 0.6317526981378848,
+        "land_slope_fraction_below[0.05]": 0.4061822160824914,
+    },
+    "S3": {
+        "node": 19120,
+        "node_land_km2": 8056.065895814467,
+        "slope_fraction_below[0.15]": 1.0,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 0.0,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 1.0,
+        "land_slope_fraction_below[0.05]": 0.997998708396118,
+    },
+    "S4": {
+        "node": 19067,
+        "node_land_km2": 7157.1226611730945,
+        "slope_fraction_below[0.15]": 1.0,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 0.0,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 1.0,
+        "land_slope_fraction_below[0.05]": 0.9993166520601393,
+    },
+    "S5": {
+        "node": 16345,
+        "node_land_km2": 9181.809214884965,
+        "slope_fraction_below[0.15]": 0.9999999999999999,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 0.0,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 0.9999999999999999,
+        "land_slope_fraction_below[0.05]": 0.999662135843314,
+    },
+    "S6": {
+        "node": 18239,
+        "node_land_km2": 3816.822838963202,
+        "slope_fraction_below[0.15]": 1.0,
+        "ice_fraction": 0.0,
+        "fish_shelf_area": 3469184319.820059,
+        "fish_deep_area": 0.0,
+        "river_channel_area": 0.0,
+        "land_slope_fraction_below[0.15]": 0.5302103083382482,
+        "land_slope_fraction_below[0.05]": 0.5302103083382482,
+    },
+}  # fmt: skip
+"""Filled by ``sites-layers`` (:func:`model_site_layers`; ``docs/p7-layer.md`` §2): per site
+the nearest node of the P7 mesh (as :func:`model_livestock`), its land (km², the coast at
+the site's year) and the values of :data:`MODEL_LAYERS` and :data:`DATA_LAYERS` there at the
+site's year (the ``_area`` layers per node, unscaled)."""
+
+
+def model_site_layers() -> dict[str, Any]:
+    """Per site: the values behind :data:`SITE_LAYERS`, from the P7 inputs (``acct-h``'s
+    world, the coast at the site's year) and the sub-node terrain product on the P7 mesh."""
+    import p7_acct
+    import p7_burn
+    import p7_swida
+    from eranshahr.data import DataPaths
+    from eranshahr.data.world import GlobalDataConfig, build_global_products
+    from eranshahr.data.world_area import P7_WORLD, SUBGRID_TERRAIN, build_world_area
+
+    inp = p7_acct._inputs()
+    paths = DataPaths.default()
+    config = dataclasses.replace(P7_WORLD, layers=(SUBGRID_TERRAIN,))
+    products = build_global_products(paths, GlobalDataConfig(hyde_layers=()), missing="skip",
+                                     progress=None)  # fmt: skip
+    terrain = build_world_area(config, paths, missing="skip", products=products).layers
+    sc, _ = p7_burn.scenario("acct-h")
+    world_layers = sc(inp).layers(inp.base, None)
+    mesh = inp.mesh
+    mass = _mesh_mass(mesh)
+    g = p7_swida._geo()
+    out: dict[str, Any] = {}
+    for site in sites():
+        d = (g["lat"] - site.lat) ** 2 + ((g["lon"] - site.lon) * np.cos(np.radians(site.lat))) ** 2
+        n = int(np.argmin(d))
+        row: dict[str, float] = {"node": n}
+        lf_layer = world_layers["land_fraction"]
+        lf = float(np.asarray(lf_layer.sample(site.year, mesh.nodes).values)[n])
+        row["node_land_km2"] = lf * float(mass[n]) / 1e6
+        for name in MODEL_LAYERS + DATA_LAYERS:
+            layer = world_layers[name] if name in world_layers else terrain[name]
+            row[name] = float(np.asarray(layer.sample(site.year, mesh.nodes).values)[n])
+        out[site.name] = row
+    return out
+
+
+def _mesh_mass(mesh: Any) -> np.ndarray:
+    return np.asarray(World(mesh, LayerSet.of(ConstantLayer("land_fraction", 1.0)), {}, ()).mass)
+
+
+def site_layer_values(site: Site, layers: str, land_km2: float) -> dict[str, float]:
+    """The non-climate layers of ``site`` under ``layers`` (:data:`LAYERS`) for a settlement
+    on ``land_km2``: ``{}`` for ``"none"``; otherwise :data:`SITE_LAYERS` (the ``_area`` layers
+    scaled to the settlement's land) and the P7 world's ``crop_availability[*]`` constants.
+    A layer the site lacks raises (an absent layer is not read as "usable everywhere")."""
+    from eranshahr.data.crop_ranges import CROPS_1CE
+    from eranshahr.systems.livelihoods_world import crop_layer
+
+    if layers not in LAYERS:
+        raise ValueError(f"layers must be one of {LAYERS}, got {layers!r}")
+    if layers == "none":
+        return {}
+    row = SITE_LAYERS.get(site.name)
+    names = MODEL_LAYERS + (DATA_LAYERS if layers == "data" else ())
+    if row is None or any(k not in row or not np.isfinite(row[k]) for k in names):
+        raise KeyError(f"{site.name}: no data for the layers {names} (docs/p7-layer.md §3)")
+    scale = land_km2 / row["node_land_km2"] if row["node_land_km2"] > 0 else 0.0
+    out = {k: float(row[k]) * (scale if k.endswith("_area") else 1.0) for k in names}
+    for crop in CROPS_1CE.crops:  # P7Foragers.layers: no crops, herds, fly or qanats
+        out[crop_layer(crop)] = float(crop == "inhabited")
+    return out
+
+
+def site_settlement(site: Site, lgp_cap: bool = False, livestock: bool = False,
+                    layers: str = "none") -> tuple[Settlement, dict[str, float]]:  # fmt: skip
     """The settlement of ``site`` (``docs/p7-ret.md`` §7.2), with herds (the ``livestock``
-    key known) if ``livestock``."""
+    key known) if ``livestock`` and the non-climate layers ``layers`` (:data:`LAYERS`)."""
     clim = site_climate(site.lat, site.lon, site.year)
-    layers = dict(clim)
+    land_km2 = float(np.pi * 25.0)
+    layers_ = {**site_layer_values(site, layers, land_km2), **clim}
     if site.open_land:
-        layers["swida_open_share"] = 1.0
+        layers_["swida_open_share"] = 1.0
     bud = BudgetParams(land_share=LAND_SHARE, clearing=_clearing(site.open_land),
                        season_layer="lgp_days" if lgp_cap else None)  # fmt: skip
     keys = (site.key, "livestock") if livestock else (site.key,)
-    sett = Settlement(keys, land_km2=float(np.pi * 25.0), t0=site.year, budget=bud,
-                      climate=layers)  # fmt: skip
+    sett = Settlement(keys, land_km2=land_km2, t0=site.year, budget=bud,
+                      climate=layers_)  # fmt: skip
     return sett, clim
 
 
@@ -769,15 +934,17 @@ def verdicts(g: Mapping[str, float]) -> dict[str, str]:
 
 
 def run_sites(herds: str = "none", policies: Sequence[str] = SITE_POLICIES,
-              caps: Sequence[bool] = (False, True)) -> dict[str, Any]:  # fmt: skip
+              caps: Sequence[bool] = (False, True),
+              layers: str = "none") -> dict[str, Any]:  # fmt: skip
     """``docs/p7-ret.md`` §7 (``herds="none"``, the default policies and caps) or
     ``docs/p7-entry.md`` §3 (herds where the model has livestock or everywhere; the
     candidates' policies)."""
-    out: dict[str, Any] = {"sites": {}, "herds": herds, "policies": list(policies)}
+    out: dict[str, Any] = {"sites": {}, "herds": herds, "policies": list(policies),
+                           "layers": layers}  # fmt: skip
     for site in sites():
         for cap in caps:
             herd = site_herds(site, herds)
-            sett, clim = site_settlement(site, cap, herd)
+            sett, clim = site_settlement(site, cap, herd, layers)
             crop = SITE_CROP[site.key]
             x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
             u = allocation(x0, sett.farm)
@@ -813,7 +980,7 @@ def cmd_sites(args: argparse.Namespace) -> None:
     a = time.perf_counter()
     pols = tuple(args.policies.split(",")) if args.policies else SITE_POLICIES
     caps = (False,) if args.no_cap_runs else (False, True)
-    res = run_sites(args.herds, pols, caps)
+    res = run_sites(args.herds, pols, caps, args.layers)
     res["seconds"] = time.perf_counter() - a
     out.write_text(json.dumps(res, indent=1, default=float))
     print(out, f"{res['seconds']:.0f} s")
@@ -833,13 +1000,17 @@ def entry_judgement(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> dict[
     prod = ProductionSystem(s.params())
     systems = [FixedKnowledge(s.keys), FixedTools(s.iron), prod]
     sim = Simulation(s.world(), systems, t0=s.t0, t1=s.t0 + 1.0, seed=0, initial=dict(x0))
+    a = time.perf_counter()
     sim.run()
+    seconds = time.perf_counter() - a  # the year with the judgement (docs/p7-layer.md §4 6)
     res = prod.entry_record.get(0)
     if res is None:
-        return {"judged": False}
+        return {"judged": False, "seconds": seconds}
     k = NAMES.index(crop)
     out: dict[str, Any] = {
         "judged": True,
+        "seconds": seconds,
+        "judged_nodes": len(prod.entry_record),
         "G": {NAMES[r]: {q: {str(b): g for b, g in v.items()} for q, v in d.items()}
               for r, d in res["G"].items()},
         "entered": None if res["crop"] is None else NAMES[res["crop"]],
@@ -853,13 +1024,112 @@ def entry_judgement(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> dict[
     return out
 
 
-def run_sites_entry(herds: str = "model", caps: Sequence[bool] = (False, True)) -> dict[str, Any]:
+def entry_decomposition(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> dict[str, Any]:
+    """``docs/p7-layer.md`` §4 2: the mechanism's judgement of ``x0`` (:func:`entry_judgement`)
+    with every path of the representative settlement recorded year by year (node 0's output
+    and person-days of each livelihood), and for each judged crop and proportions ``ΔQ_T`` of
+    each livelihood over ``D`` (its term of ``G``, kg per person-day; the terms add up to ``G``),
+    plus the baseline's year-0 marginal products ``alpha_k Y_k / L_k`` (kg per person-day)."""
+    from eranshahr.systems import entry as entry_mod
+    from eranshahr.systems.entry import EntryParams
+
+    rows: list[tuple[np.ndarray, np.ndarray]] = []
+    orig = entry_mod.Representative.step
+
+    def step(self: Any, state: Mapping[str, Any], t: float) -> tuple[dict[str, Any], float]:
+        new, y = orig(self, state, t)
+        lv = new[LIVELIHOODS]
+        rows.append((np.asarray(lv.output)[:, 0].copy(), np.asarray(lv.labour)[:, 0] * 100.0))
+        return new, y
+
+    entry_mod.Representative.step = step  # type: ignore[method-assign]
+    try:
+        judged = entry_judgement(sett, crop, x0)
+    finally:
+        entry_mod.Representative.step = orig  # type: ignore[method-assign]
+    if not judged.get("judged"):
+        return {"judgement": judged}
+    ep = EntryParams()
+    t_h = ep.horizon
+    work = 100.0
+    if len(rows) % t_h:
+        raise RuntimeError(f"{len(rows)} recorded years, not a multiple of T = {t_h}")
+    chunks = [rows[i : i + t_h] for i in range(0, len(rows), t_h)]
+    out_b = np.stack([r[0] for r in chunks[0]])  # (T, K)
+    days_b = np.stack([r[1] for r in chunks[0]])
+    judged_crops = list(judged["G"])  # table order, as judge()
+    labels = [(c, q) for c in judged_crops for q in ep.ratios]
+    if len(labels) != len(chunks) - 1:
+        raise RuntimeError(f"{len(chunks) - 1} entry paths for {len(labels)} (crop, ratio)")
+    from eranshahr.systems import ProductionSystem
+
+    alpha = np.asarray(ProductionSystem(sett.params()).alpha, dtype=np.float64)
+    paths: dict[str, Any] = {}
+    for (c, q), ch in zip(labels, chunks[1:], strict=True):
+        out_e = np.stack([r[0] for r in ch])
+        days_e = np.stack([r[1] for r in ch])
+        terms = {}
+        for b in ep.betas:
+            disc = b ** np.arange(t_h)
+            d_q = ((out_e - out_b) * disc[:, None]).sum(axis=0) / work
+            terms[str(b)] = {nm: float(d_q[k]) for k, nm in enumerate(NAMES) if d_q[k] != 0}
+        paths[f"{c}|{q}"] = {
+            "terms": terms,
+            "output_entry": out_e.tolist(),
+            "days_entry": days_e.tolist(),
+        }
+    y0 = out_b[0]
+    d0 = days_b[0]
+    mp = {nm: float(alpha[k] * y0[k] / d0[k]) for k, nm in enumerate(NAMES) if d0[k] > 0}
+    ap = {nm: float(y0[k] / d0[k]) for k, nm in enumerate(NAMES) if d0[k] > 0}
+    return {
+        "judgement": judged,
+        "names": list(NAMES),
+        "alpha": {nm: float(alpha[k]) for k, nm in enumerate(NAMES)},
+        "output_base": out_b.tolist(),
+        "days_base": days_b.tolist(),
+        "marginal_product_year0": mp,
+        "average_product_year0": ap,
+        "paths": paths,
+    }
+
+
+def run_entry_decomposition(names: Sequence[str], herds: str = "model",
+                            layers: str = "data") -> dict[str, Any]:  # fmt: skip
+    """:func:`entry_decomposition` at the sites ``names`` (no growing-period cap)."""
+    out: dict[str, Any] = {"sites": {}, "herds": herds, "layers": layers}
+    for site in sites():
+        if site.name not in names:
+            continue
+        herd = site_herds(site, herds)
+        sett, clim = site_settlement(site, False, herd, layers)
+        crop = SITE_CROP[site.key]
+        x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
+        dec = entry_decomposition(sett, crop, x0)
+        out["sites"][site.name] = {"site": dataclasses.asdict(site), "climate": clim,
+                                   "livestock": herd, "decomposition": dec}  # fmt: skip
+    return out
+
+
+def cmd_entry_decomposition(args: argparse.Namespace) -> None:
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    a = time.perf_counter()
+    res = run_entry_decomposition(args.sites.split(","), args.herds, args.layers)
+    res["seconds"] = time.perf_counter() - a
+    out.write_text(json.dumps(res, indent=1, default=float))
+    print(out, f"{res['seconds']:.0f} s")
+
+
+def run_sites_entry(herds: str = "model", caps: Sequence[bool] = (False, True),
+                    layers: str = "none") -> dict[str, Any]:  # fmt: skip
     """``docs/p7-entry.md`` §6: the mechanism's judgement at every site (crop enterprise 0)."""
-    out: dict[str, Any] = {"sites": {}, "herds": herds}
+    out: dict[str, Any] = {"sites": {}, "herds": herds, "layers": layers}
     for site in sites():
         for cap in caps:
             herd = site_herds(site, herds)
-            sett, clim = site_settlement(site, cap, herd)
+            sett, clim = site_settlement(site, cap, herd, layers)
             crop = SITE_CROP[site.key]
             x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
             out["sites"][f"{site.name}|cap={cap}"] = {
@@ -873,7 +1143,7 @@ def cmd_sites_entry(args: argparse.Namespace) -> None:
     if out.exists():
         raise FileExistsError(out)
     a = time.perf_counter()
-    res = run_sites_entry(args.herds)
+    res = run_sites_entry(args.herds, layers=args.layers)
     res["seconds"] = time.perf_counter() - a
     out.write_text(json.dumps(res, indent=1, default=float))
     print(out, f"{res['seconds']:.0f} s")
@@ -885,6 +1155,21 @@ def cmd_livestock(args: argparse.Namespace) -> None:
     got = {k: v["known"] for k, v in res.items()}
     if got != dict(SITE_LIVESTOCK):
         raise SystemExit(f"SITE_LIVESTOCK differs from {SITE_LIVESTOCK_RUN}: {got}")
+
+
+def cmd_site_layers(args: argparse.Namespace) -> None:
+    res = model_site_layers()
+    print(json.dumps(res, indent=1))
+    if args.print:
+        return
+    bad = {}
+    for s, row in res.items():
+        for k, v in row.items():
+            want = SITE_LAYERS.get(s, {}).get(k)
+            if want is None or not np.isclose(v, want, rtol=1e-9, atol=0.0):
+                bad[f"{s}/{k}"] = (v, want)
+    if bad:
+        raise SystemExit(f"SITE_LAYERS differs from the P7 inputs: {bad}")
 
 
 def cmd_grid(args: argparse.Namespace) -> None:
@@ -909,13 +1194,24 @@ def main() -> None:
     st.add_argument("--herds", choices=HERDS, default="none")
     st.add_argument("--policies", default="", help="comma-separated (default: §7's two)")
     st.add_argument("--no-cap-runs", action="store_true", help="skip the growing-period cap")
+    st.add_argument("--layers", choices=LAYERS, default="none", help="docs/p7-layer.md §3")
     st.set_defaults(func=cmd_sites)
     se = sub.add_parser("sites-entry")
     se.add_argument("out")
     se.add_argument("--herds", choices=HERDS, default="model")
+    se.add_argument("--layers", choices=LAYERS, default="none", help="docs/p7-layer.md §3")
     se.set_defaults(func=cmd_sites_entry)
     lv = sub.add_parser("sites-livestock")
     lv.set_defaults(func=cmd_livestock)
+    sl = sub.add_parser("sites-layers")
+    sl.add_argument("--print", action="store_true", help="print the table, do not compare")
+    sl.set_defaults(func=cmd_site_layers)
+    ed = sub.add_parser("entry-decomposition")
+    ed.add_argument("out")
+    ed.add_argument("--sites", default="S5", help="comma-separated site names")
+    ed.add_argument("--herds", choices=HERDS, default="model")
+    ed.add_argument("--layers", choices=LAYERS, default="data")
+    ed.set_defaults(func=cmd_entry_decomposition)
     args = ap.parse_args()
     args.func(args)
 
