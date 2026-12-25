@@ -12,6 +12,7 @@ their SHA-256 digests are checked against the container's.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -325,14 +326,16 @@ class ModalExecutor:
         preempted input may still be restarted: :func:`poll_call`). Raises
         :class:`JobFailedError` (and writes ``failed.json``) only when the call has
         terminally failed. A run dir that already has ``meta.json`` is not touched: its
-        record is returned."""
-        import modal
-
+        record is returned, or :class:`JobExitError` raised if the job's exit code was not
+        0 (on the first collection and on every later one alike)."""
         run_dir = Path(run_dir)
         done = run_dir / "meta.json"
         if done.exists():  # collected before (never rewrite a run dir's files)
             out: dict[str, Any] = json.loads(done.read_text())
+            _check_returncode(out, run_dir)  # a failed job stays failed (p7-fix2)
             return out
+        import modal
+
         meta = json.loads((run_dir / "pending.json").read_text())
         call = modal.FunctionCall.from_id(meta["call_id"])
         grace = RESTART_GRACE_S if restart_grace_s is None else float(restart_grace_s)
@@ -347,25 +350,55 @@ class ModalExecutor:
     def _finish(
         self, meta: dict[str, Any], rec: dict[str, Any], results: Any, run_dir: Path
     ) -> dict[str, Any]:
+        """Download the container's files of ``rec`` into ``run_dir`` and write
+        ``remote.json`` and ``meta.json`` (p7-fix2, review §3.2). Every file is received
+        under a temporary name (``.incoming-<id>/``), checked against the container's
+        SHA-256, and only when all are checked moved to its name; ``remote.json`` and
+        ``meta.json`` come last. An interrupted or failed attempt therefore leaves no file
+        under a final name, and the next attempt starts again. Resuming is allowed only for
+        the same result record: an existing ``remote.json`` must equal ``rec`` and an
+        existing file must have the recorded digest; other content under the same name
+        raises :class:`FileExistsError` and nothing is written. A job whose exit code is not
+        0 raises :class:`JobExitError` after ``meta.json`` is written."""
         job_id = meta["job_id"]
-        for name in ("meta.json", "remote.json"):
-            if (run_dir / name).exists():
-                raise FileExistsError(run_dir / name)
-        (run_dir / "remote.json").write_text(json.dumps(rec, indent=1) + "\n")
+        run_dir = Path(run_dir)
+        if (run_dir / "meta.json").exists():
+            raise FileExistsError(run_dir / "meta.json")
+        remote = run_dir / "remote.json"
+        same = json.loads(json.dumps(rec))  # as it reads back from remote.json
+        if remote.exists() and json.loads(remote.read_text()) != same:
+            raise FileExistsError(f"{remote} holds another result record")
+        todo = []
         for rel, d in rec["files"].items():
             target = run_dir / rel
             if target.exists():  # never overwrite: the same bytes are kept, others refused
                 if _sha(target) != d["sha256"]:
                     raise FileExistsError(f"{target} exists with other bytes")
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
+            todo.append((rel, d))
+        incoming = run_dir / f".incoming-{uuid.uuid4().hex[:8]}"
+        staged = []
+        for rel, d in todo:
+            tmp = incoming / rel
+            tmp.parent.mkdir(parents=True, exist_ok=True)
             h = hashlib.sha256()
-            with target.open("wb") as f:
+            with tmp.open("xb") as f:
                 for chunk in results.read_file(f"{job_id}/{rel}"):
                     h.update(chunk)
                     f.write(chunk)
             if h.hexdigest() != d["sha256"]:
                 raise OSError(f"{rel}: the download differs from the container's file")
+            staged.append((tmp, run_dir / rel, d["sha256"]))
+        for tmp, target, sha in staged:  # all checked: commit them
+            if target.exists():  # appeared meanwhile: only the same bytes are accepted
+                if _sha(target) != sha:
+                    raise FileExistsError(f"{target} exists with other bytes")
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(tmp, target)
+        _prune_empty(incoming)
+        if not remote.exists():
+            _write_new(remote, rec)
         meta.update(
             returncode=rec["returncode"], wall_s=rec["wall_s"], cpu_s=rec["cpu_s"],
             max_rss_gb=rec["max_rss_gb"], container_s=rec["container_s"],
@@ -381,10 +414,31 @@ class ModalExecutor:
         seen = sorted(p.name for p in run_dir.glob("preempt*.json"))
         if seen:  # docs/p7-fix1.md: the preemptions seen while waiting
             meta["preemptions_seen"] = seen
-        (run_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
-        if rec["returncode"] != 0:
-            raise RuntimeError(f"job failed ({rec['returncode']}); see {run_dir / 'log.txt'}")
+        _write_new(run_dir / "meta.json", meta)
+        _check_returncode(meta, run_dir)
         return meta
+
+
+class JobExitError(RuntimeError):
+    """A collected job's script exited with a code other than 0 (its ``meta.json`` says
+    so; p7-fix2, review §3.3)."""
+
+
+def _check_returncode(meta: dict[str, Any], run_dir: Path) -> None:
+    rc = meta.get("returncode")
+    if rc != 0:
+        raise JobExitError(f"job failed ({rc}); see {Path(run_dir) / 'log.txt'}")
+
+
+def _prune_empty(root: Path) -> None:
+    """Remove ``root`` and its subdirectories where they are empty (the temporary
+    directory of :meth:`ModalExecutor._finish` once its files are moved; a directory still
+    holding a file, e.g. a partial download, is kept)."""
+    if not root.is_dir():
+        return
+    for dp, _dn, _fn in sorted(os.walk(root), key=lambda w: -len(w[0])):
+        with contextlib.suppress(OSError):
+            os.rmdir(dp)
 
 
 class JobFailedError(RuntimeError):
@@ -519,8 +573,10 @@ def watch(
     """Collect ``run_dirs`` with ``executor.collect`` every ``every_s`` seconds until each
     is ``done`` (``meta.json``) or ``failed`` (terminal, :func:`poll_call`), or until
     ``cap_s`` has passed (the rest stay ``running``). Self-terminating; a run dir that
-    already has ``meta.json`` is ``done`` at once (the p7-swidA ``recollect.py`` folded
-    in: a run dir with an old ``failed.json`` but no ``meta.json`` is still waited for)."""
+    already has ``meta.json`` is ``done`` at once if its job exited 0 and ``failed``
+    otherwise (p7-fix2), and an error while downloading (no ``meta.json``) is retried at
+    the next poll (the p7-swidA ``recollect.py`` folded in: a run dir with an old
+    ``failed.json`` but no ``meta.json`` is still waited for)."""
     if log is None:
 
         def log(msg: str) -> None:
@@ -535,7 +591,7 @@ def watch(
             stamp = time.strftime("%FT%TZ", time.gmtime(clock()))
             try:
                 res = executor.collect(d, timeout=0, restart_grace_s=grace_s)
-            except JobFailedError as exc:
+            except (JobFailedError, JobExitError) as exc:
                 state[str(d)] = "failed"
                 log(f"{stamp} {d.name} failed: {exc}")
                 continue

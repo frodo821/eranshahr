@@ -323,3 +323,137 @@ def test_watch_retries_an_error_and_fails_a_nonzero_job(tmp_path: Path) -> None:
                    sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
                    log=lambda m: None)  # fmt: skip
     assert states == {str(a): "done", str(b): "failed"}
+
+
+# -- _finish: receive into temporary names, verify, then commit (p7-fix2, review §3.2) -----
+
+
+def _rec(data: bytes, rc: int = 0) -> dict[str, Any]:
+    import hashlib
+
+    return {"files": {"out/x.bin": {"sha256": hashlib.sha256(data).hexdigest()},
+                      "log.txt": {"sha256": hashlib.sha256(b"log").hexdigest()}},
+            "returncode": rc, "wall_s": 1.0, "cpu_s": 1.0, "max_rss_gb": 0.1,
+            "container_s": 1.0, "machine": {}}  # fmt: skip
+
+
+_META = {"job_id": "j", "request": {"cpu": 1.0, "memory_mib": 1024}}
+
+
+class _Vol:
+    """A results Volume: ``files`` by path; ``cut`` raises a connection error after the
+    first chunk of that many reads (``None``: never)."""
+
+    def __init__(self, files: dict[str, bytes], cut: int | None = None) -> None:
+        self.files, self.cut, self.reads = files, cut, 0
+
+    def read_file(self, path: str) -> Any:
+        self.reads += 1
+        data = self.files[path.split("/", 1)[1]]
+        yield data[:1]
+        if self.cut is not None and self.reads >= self.cut:
+            raise ConnectionError("stream reset")
+        yield data[1:]
+
+
+def _files_of(run_dir: Path) -> list[str]:
+    """The files under ``run_dir`` outside its hidden (temporary) directories."""
+    rels = (p.relative_to(run_dir) for p in run_dir.rglob("*") if p.is_file())
+    return sorted(str(r) for r in rels if not r.parts[0].startswith("."))
+
+
+def test_finish_retries_after_an_interrupted_download(tmp_path: Path) -> None:
+    data = b"abcdef"
+    rec = _rec(data)
+    vol = {"out/x.bin": data, "log.txt": b"log"}
+    with pytest.raises(ConnectionError):
+        ModalExecutor()._finish(dict(_META), rec, _Vol(vol, cut=1), tmp_path)
+    assert _files_of(tmp_path) == []  # no remote.json, no partial file under a final name
+    out = ModalExecutor()._finish(dict(_META), rec, _Vol(vol), tmp_path)
+    assert (tmp_path / "out" / "x.bin").read_bytes() == data
+    assert (tmp_path / "log.txt").read_bytes() == b"log"
+    assert json.loads((tmp_path / "remote.json").read_text()) == rec
+    assert out["returncode"] == 0
+    assert (tmp_path / "meta.json").exists()
+
+
+def test_finish_interrupted_after_some_files_resumes_the_same_record(tmp_path: Path) -> None:
+    data = b"abcdef"
+    rec = _rec(data)
+    vol = {"out/x.bin": data, "log.txt": b"log"}
+    with pytest.raises(ConnectionError):  # the second file breaks: nothing committed
+        ModalExecutor()._finish(dict(_META), rec, _Vol(vol, cut=2), tmp_path)
+    assert _files_of(tmp_path) == []
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "x.bin").write_bytes(data)  # a committed file of the same record
+    (tmp_path / "remote.json").write_text(json.dumps(rec, indent=1) + "\n")
+    v = _Vol(vol)
+    ModalExecutor()._finish(dict(_META), rec, v, tmp_path)
+    assert v.reads == 1  # only the file not yet there
+    assert (tmp_path / "meta.json").exists()
+
+
+def test_finish_verification_failure_commits_nothing(tmp_path: Path) -> None:
+    data = b"abcdef"
+    rec = _rec(data)
+    with pytest.raises(OSError, match="differs"):
+        ModalExecutor()._finish(dict(_META), rec, _Vol({"out/x.bin": b"abcdeX", "log.txt": b"log"}),
+                                tmp_path)  # fmt: skip
+    assert _files_of(tmp_path) == []
+    ModalExecutor()._finish(dict(_META), rec, _Vol({"out/x.bin": data, "log.txt": b"log"}),
+                            tmp_path)  # fmt: skip
+    assert (tmp_path / "out" / "x.bin").read_bytes() == data
+
+
+def test_finish_refuses_the_same_name_with_other_content(tmp_path: Path) -> None:
+    data = b"abcdef"
+    rec = _rec(data)
+    vol = _Vol({"out/x.bin": data, "log.txt": b"log"})
+    a = tmp_path / "a"
+    (a / "out").mkdir(parents=True)
+    (a / "out" / "x.bin").write_bytes(b"other")
+    with pytest.raises(FileExistsError, match="other bytes"):
+        ModalExecutor()._finish(dict(_META), rec, vol, a)
+    assert (a / "out" / "x.bin").read_bytes() == b"other"
+    assert _files_of(a) == ["out/x.bin"]
+    b = tmp_path / "b"
+    b.mkdir()
+    (b / "remote.json").write_text(json.dumps(_rec(b"another run")) + "\n")
+    with pytest.raises(FileExistsError, match="another result record"):
+        ModalExecutor()._finish(dict(_META), rec, vol, b)
+    assert _files_of(b) == ["remote.json"]
+
+
+# -- a failed job stays failed when it is collected again (p7-fix2, review §3.3) -----------
+
+
+def test_nonzero_returncode_is_failed_first_and_on_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Collected again (``modal`` importable, as with ``--group modal``), a run dir whose job
+    exited 7 was ``done``."""
+    import sys
+    import types
+
+    from eranshahr_modal.backend import JobExitError, watch
+
+    monkeypatch.setitem(sys.modules, "modal", types.ModuleType("modal"))
+
+    data = b"abc"
+    vol = _Vol({"out/x.bin": data, "log.txt": b"log"})
+    with pytest.raises(JobExitError, match="7"):
+        ModalExecutor()._finish(dict(_META), _rec(data, rc=7), vol, tmp_path)
+    assert json.loads((tmp_path / "meta.json").read_text())["returncode"] == 7
+    with pytest.raises(JobExitError, match="7"):
+        ModalExecutor().collect(tmp_path)
+    states = watch(ModalExecutor(), [tmp_path], every_s=1.0, cap_s=10.0, log=lambda m: None)
+    assert states == {str(tmp_path): "failed"}
+    ok = tmp_path / "ok"
+    ok.mkdir()
+    ModalExecutor()._finish(dict(_META), _rec(data), vol, ok)
+    res = ModalExecutor().collect(ok)
+    assert res is not None
+    assert res["returncode"] == 0
+    assert watch(ModalExecutor(), [ok], every_s=1.0, cap_s=10.0, log=lambda m: None) == {
+        str(ok): "done"
+    }
