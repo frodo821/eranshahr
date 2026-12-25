@@ -75,15 +75,10 @@ def cmd_metrics(args: argparse.Namespace) -> None:
 
 
 def cmd_judge(args: argparse.Namespace) -> None:
-    from prereg_check import get_path
+    import p7_swida
 
     res = json.loads(Path(args.metrics).read_text())
-    out: dict[str, Any] = {}
-    for name, (run, path, lo, hi) in PREREG.items():
-        key = next((r for r in res if r.endswith(run)), None)
-        v = None if key is None else get_path(res[key], path)
-        ok = None if v is None else bool(lo <= float(v) <= hi)
-        out[name] = {"run": run, "path": path, "band": [lo, hi], "value": v, "pass": ok}
+    out = p7_swida.judge(res, PREREG, PRECHECK_NONE_OK)
     p = Path(args.out)
     if p.exists():
         raise FileExistsError(p)

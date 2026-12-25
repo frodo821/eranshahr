@@ -324,18 +324,69 @@ TAKEOFF_PERSONS = 1e4
 """The take-off: the first trace year with this many crop persons in :data:`NEAR_EAST`."""
 
 
+_BASIS: dict[str, dict[str, Any]] = {}
+
+
+def labour_basis(variant: str) -> dict[str, Any]:
+    """The farm labour per person and the winter crops of ``variant``'s production
+    (``p7_burn.scenario``; p7-fix2, review §3.1). ``ProductionSystem`` sets the farm
+    labour ``H = σ_pu min(P, Ū) + (1 - σ_nf)(P - min(P, Ū))``; P7's world has no features
+    (``scenarios.p7.simulate``: ``features={}``), so no cities (``Ū = 0``) and ``H = (1 -
+    rural_nonfarm) P``. ``winter``: the crops of season ``"winter"``."""
+    if variant not in _BASIS:
+        import p7_burn
+        from eranshahr.engine.system import param
+
+        sc, _ = p7_burn.scenario(variant)
+        # P7's system_params reads only the class's options (not the inputs)
+        prod = sc.system_params(sc.__new__(sc), None)["production"]
+        crops = {lv.name for lv in prod.livelihoods if lv.labour_days is not None}
+        seasons = prod.seasons or {}
+        _BASIS[variant] = {
+            "farm_share": 1.0 - float(param(prod.rural_nonfarm)),
+            "winter": tuple(k for k, v in seasons.items() if v == "winter" and k in crops),
+        }
+    return _BASIS[variant]
+
+
 def near_east_metrics(run: Path, g: dict[str, Any]) -> dict[str, Any]:
-    """The Near-East winter-crop start: the crop persons (crop labour share x persons) in
-    :data:`NEAR_EAST` over the trace and the take-off year (``None``: never)."""
+    """The Near-East winter-crop start in :data:`NEAR_EAST` over the trace: the crop
+    persons (crop labour share x the farm persons, the labour the production uses:
+    :func:`labour_basis`) and the take-off year (``None``: never). p7-fix2 (review §3.1):
+    before, the share multiplied every person; that count is kept as
+    ``*_all_persons`` (the registered basis of p7-swidA NE1-NE3 and p7-fix1 F4). The share
+    is the trace's state at each year (the allocation after that year), not the labour the
+    year used. ``winter_crop_persons@<t>``: the winter crops alone (their rows of the
+    merged labour shares x the farm persons) at the snapshot years."""
+    from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS
+
+    variant = str(json.loads((run / "meta.json").read_text())["variant"])
+    basis = labour_basis(variant)
     z = np.load(run / "trace.npz")
     t = np.asarray(z["t"], dtype=np.float64)
     m = _box(g, NEAR_EAST)
-    cp = (np.asarray(z["crop_share"])[:, m] * np.asarray(z["population"])[:, m]).sum(axis=1)
-    hit = np.flatnonzero(cp >= TAKEOFF_PERSONS)
-    out: dict[str, Any] = {"takeoff": float(t[hit[0]]) if len(hit) else None}
-    for tt in (-7000.0, -6500.0, -6000.0, -5000.0, -2200.0, -200.0):
-        j = int(np.argmin(np.abs(t - tt)))
-        out[f"crop_persons@{tt:g}"] = float(cp[j])
+    every = (np.asarray(z["crop_share"])[:, m] * np.asarray(z["population"])[:, m]).sum(axis=1)
+    cp = basis["farm_share"] * every
+    out: dict[str, Any] = {"farm_share": basis["farm_share"], "variant": variant}
+    for key, x in (("", cp), ("_all_persons", every)):
+        hit = np.flatnonzero(x >= TAKEOFF_PERSONS)
+        out[f"takeoff{key}"] = float(t[hit[0]]) if len(hit) else None
+        for tt in (-7000.0, -6500.0, -6000.0, -5000.0, -2200.0, -200.0):
+            j = int(np.argmin(np.abs(t - tt)))
+            out[f"crop_persons{key}@{tt:g}"] = float(x[j])
+    snap = np.load(run / "run" / "snapshots.npz")
+    if basis["winter"] and "population.times" in snap:
+        names = [lv.name for lv in WORLD_LIVELIHOODS]
+        rows = [names.index(c) for c in basis["winter"]]
+        for ts in np.asarray(snap["population.times"], dtype=np.float64):
+            k = f"{ts:.1f}"
+            if f"labour_shares@{k}" not in snap:
+                continue
+            pop = np.asarray(snap[f"population@{k}"], dtype=np.float64)[m]
+            sh = np.asarray(snap[f"labour_shares@{k}"], dtype=np.float64)[m][:, rows]
+            out[f"winter_crop_persons@{ts:g}"] = float(
+                basis["farm_share"] * (sh.sum(axis=1) * pop).sum()
+            )
     return out
 
 
@@ -414,32 +465,34 @@ PREREG: dict[str, tuple[str, str, float, float]] = {
 high)."""
 
 
-def _get(rec: dict[str, Any], path: str) -> Any:
-    cur: Any = rec
-    for part in path.split("/"):
-        if cur is None:
-            return None
-        cur = cur.get(part) if isinstance(cur, dict) else None
-    return cur
+def judge(
+    res: dict[str, Any],
+    bands_: dict[str, tuple[str, str, float, float]],
+    none_ok: tuple[str, ...] = ("/takeoff",),
+) -> dict[str, Any]:
+    """The verdict of each band on the metrics ``res`` (run name -> record): a take-off
+    recorded as ``None`` (never, by year 0) is later than the band's start and passes; an
+    absent path, a non-finite value or a missing run is not judged (``pass`` ``None``;
+    p7-fix2, review §3.4: before, an absent path ending in ``/takeoff`` passed)."""
+    from prereg_check import band_verdict
+
+    out: dict[str, Any] = {}
+    for name, (run, path, lo, hi) in bands_.items():
+        key = next((r for r in res if r.endswith(run)), None)  # run names end in "modal-<v>"
+        v = band_verdict(None if key is None else res[key], path, lo, hi, none_ok)
+        out[name] = {"run": run, "path": path, "band": [lo, hi], **v}
+    return out
 
 
 def cmd_judge(args: argparse.Namespace) -> None:
     res = json.loads(Path(args.metrics).read_text())
-    out: dict[str, Any] = {}
-    for name, (run, path, lo, hi) in bands().items():
-        key = next((r for r in res if r.endswith(run)), None)  # run names end in "modal-<v>"
-        v = None if key is None else _get(res[key], path)
-        if v is None:  # a take-off that never happened (by year 0) is later than the band's start
-            ok = True if path.endswith("/takeoff") and key is not None else None
-        else:
-            ok = bool(lo <= float(v) <= hi)
-        out[name] = {"run": run, "path": path, "band": [lo, hi], "value": v, "pass": ok}
+    out = judge(res, bands(), PRECHECK_NONE_OK)
     p = Path(args.out)
     if p.exists():
         raise FileExistsError(p)
     p.write_text(json.dumps(out, indent=1) + "\n")
     for k, v in out.items():
-        print(f"{k:28s} {v['value']!s:>24s} {v['band']} {v['pass']}")
+        print(f"{k:28s} {v['value']!s:>24s} {v['band']} {v['pass']} {v['status']}")
 
 
 def main() -> None:

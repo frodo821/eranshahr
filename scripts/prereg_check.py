@@ -24,19 +24,32 @@ check is whether the variant **records** the name, not its value. A band is
 - ``missing``: no value, and a value as soon as the names the run did not record (listed)
   are answered by a constant node array: the variant does not record what the band needs
   (the p7-swidA W1-W3 case);
-- ``empty``: no value either way: the short window's state gives none, or a name not
-  recorded is not a node array (the names not recorded are listed; read the band by hand);
+- ``empty``: the record holds the path with an explicit ``None`` either way: the short
+  window's state gives none, or a name not recorded is not a node array (the names not
+  recorded are listed; read the band by hand);
+- ``absent``: the record has no such path, also with the names not recorded answered (a
+  typo in the path, or a section the metrics never write);
+- ``nonfinite``: the value is NaN or infinite;
 - ``error``: the metrics raised on the run.
 
-Exit status 1 when a band is not ``ok`` (``PRECHECK_NONE_OK`` paths count as ``ok``).
+Exit status 1 when a band is not ``ok``. An explicit ``None`` at a path ending in
+``PRECHECK_NONE_OK`` counts as ``ok``; an absent path never does (p7-fix2).
+
+A short window is reused only if it is verifiably the same window: its record
+``precheck-window.json`` (written by this script next to the run) and the run's own
+``meta.json`` and snapshot list must match the variant, the years, the snapshot list, the
+variant's options and the code version asked for (p7-fix2); otherwise the check stops and
+asks for a new prefix.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib
 import json
+import math
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -144,6 +157,40 @@ def get_path(rec: Any, path: str) -> Any:
     return cur
 
 
+def lookup(rec: Any, path: str) -> tuple[str, Any]:
+    """``(kind, value)`` of ``path`` (``a/b/c``) in the record ``rec``: ``"value"`` (a
+    finite number or another object), ``"none"`` (the key is there with ``None``),
+    ``"nonfinite"`` (NaN or infinite) or ``"absent"`` (no such key, also below an explicit
+    ``None``)."""
+    cur: Any = rec
+    for part in path.split("/"):
+        if not isinstance(cur, dict) or part not in cur:
+            return "absent", None
+        cur = cur[part]
+    if cur is None:
+        return "none", None
+    if isinstance(cur, (int, float)) and not math.isfinite(float(cur)):
+        return "nonfinite", cur
+    return "value", cur
+
+
+def band_verdict(
+    rec: Any, path: str, lo: float, hi: float, none_ok: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """A judge's verdict of one band on one run's record ``rec`` (``None``: no such run):
+    ``pass`` is ``lo <= value <= hi`` for a finite value, ``True`` for an explicit ``None``
+    at a path ending in ``none_ok`` (e.g. a take-off that never happened), and ``None``
+    (not judged) for no run, an absent path, a non-finite value or any other ``None``."""
+    if rec is None:
+        return {"value": None, "status": "no_run", "pass": None}
+    kind, v = lookup(rec, path)
+    if kind == "value":
+        return {"value": v, "status": kind, "pass": bool(lo <= float(v) <= hi)}
+    if kind == "none" and path.endswith(none_ok):
+        return {"value": None, "status": kind, "pass": True}
+    return {"value": v if kind == "nonfinite" else None, "status": kind, "pass": None}
+
+
 def judge_run(
     bands: dict[str, tuple[str, str, float, float]],
     metrics: Callable[[Path], dict[str, Any]],
@@ -161,7 +208,7 @@ def judge_run(
             out[name] = {"path": path, "status": "error", "error": f"{type(exc).__name__}: {exc}"}
         return out
     filled: Any = None
-    if missing and any(get_path(rec, b[1]) is None for b in bands.values()):
+    if missing and any(lookup(rec, b[1])[0] in ("none", "absent") for b in bands.values()):
         # which bands the names not recorded decide: answer them with a constant node array
         n = len(np.load(Path(run) / "mass.npy"))
         try:
@@ -170,33 +217,119 @@ def judge_run(
         except Exception:  # the stand-in has the wrong shape for some name
             filled = None
     for name, (_r, path, _lo, _hi) in bands.items():
-        v = get_path(rec, path)
-        if v is not None or path.endswith(none_ok):
+        kind, _v = lookup(rec, path)
+        fkind = None if filled is None else lookup(filled, path)[0]
+        if kind == "value" or (kind == "none" and path.endswith(none_ok)):
             st = "ok"
-        elif filled is not None and get_path(filled, path) is not None:
+        elif kind == "nonfinite":
+            st = "nonfinite"
+        elif fkind == "value":
             st = "missing"  # a value as soon as the names not recorded are there
+        elif kind == "absent" and fkind in (None, "absent"):
+            st = "absent"  # no such path at all (never ok, whatever none_ok says)
         else:
             st = "empty"
-        out[name] = {"path": path, "status": st, "has_value": v is not None,
+        out[name] = {"path": path, "status": st, "has_value": kind == "value",
                      "not_recorded": sorted(missing) if st != "ok" else []}  # fmt: skip
     return out
 
 
-def short_window(variant: str, name: str, t0: float, years: int) -> Path:
-    """A ``years``-year local window of ``variant`` from ``t0`` with snapshots in it (the
-    run dir ``data/cache/runs/<name>``; an existing finished one is reused, never rewritten)."""
-    from eranshahr.data import DataPaths
+CODE_PATHS = ("src", "scripts", "scenarios", "pyproject.toml", "uv.lock")
+"""The tracked paths whose content is a short window's code version."""
+WINDOW_RECORD = "precheck-window.json"
+"""The record of a short window, written next to its run (:func:`short_window`)."""
 
-    out: Path = DataPaths.default().cache_dir("runs") / name
+
+def code_version() -> str | None:
+    """A digest of the committed :data:`CODE_PATHS` at ``HEAD`` (their tree entries), or
+    ``None`` if any of them has an uncommitted change or an untracked file."""
+    git = ["git", "-C", str(ROOT)]
+    dirty = subprocess.run([*git, "status", "--porcelain", "--", *CODE_PATHS],
+                           capture_output=True, text=True, check=True).stdout  # fmt: skip
+    if dirty.strip():
+        return None
+    tree = subprocess.run([*git, "ls-tree", "-r", "HEAD", "--", *CODE_PATHS],
+                          capture_output=True, text=True, check=True).stdout  # fmt: skip
+    return hashlib.sha256(tree.encode()).hexdigest()
+
+
+def _variant_changes(variant: str) -> dict[str, Any]:
+    import p7_burn
+
+    _sc, changes = p7_burn.scenario(variant)
+    out: dict[str, Any] = changes
+    return out
+
+
+def _jsonable(x: Any) -> Any:
+    return json.loads(json.dumps(x, default=str))  # as a run's meta.json writes it
+
+
+def _window_differences(out: Path, want: dict[str, Any]) -> list[str]:
+    """What differs between the finished window ``out`` and the window ``want``."""
+    rec_p = out / WINDOW_RECORD
+    if not rec_p.exists():
+        return [f"no record {WINDOW_RECORD} (a window of before p7-fix2)"]
+    rec = json.loads(rec_p.read_text())
+    if rec.get("code") is None:
+        return ["its code was not committed when it ran"]
+    diff = [f"{k}: {rec.get(k)!r} there, {want[k]!r} asked" for k in want
+            if rec.get(k) != want[k]]  # fmt: skip
+    meta = json.loads((out / "meta.json").read_text())
+    for k, mk in (("variant", "variant"), ("t0", "t0"), ("t1", "t1"), ("changes", "changes")):
+        if meta.get(mk) != want[k]:
+            diff.append(f"meta.json {mk}: {meta.get(mk)!r} there, {want[k]!r} asked")
+    with np.load(out / "run" / "snapshots.npz") as z:
+        times = sorted({float(x) for k in z.files if k.endswith(".times") for x in z[k]})
+    if times != want["snap_at"]:
+        diff.append(f"snapshots: {times} there, {want['snap_at']} asked")
+    return diff
+
+
+def short_window(
+    variant: str,
+    name: str,
+    t0: float,
+    years: int,
+    *,
+    root: Path | None = None,
+    launch: Callable[[list[str]], Any] | None = None,
+    version: Callable[[], str | None] = code_version,
+    changes: Callable[[str], dict[str, Any]] = _variant_changes,
+) -> Path:
+    """A ``years``-year local window of ``variant`` from ``t0`` with snapshots in it (the
+    run dir ``<root>/<name>``, default ``data/cache/runs``). A finished one is reused only
+    if it is the same window (module docstring), never rewritten; otherwise stop."""
+    if root is None:
+        from eranshahr.data import DataPaths
+
+        root = DataPaths.default().cache_dir("runs")
+    out: Path = Path(root) / name
+    t1 = t0 + years
+    want = {"variant": variant, "t0": float(t0), "t1": float(t1),
+            "snap_at": [float(t1 - 1), float(t1)], "changes": _jsonable(changes(variant)),
+            "code": version()}  # fmt: skip
     if (out / "summary.json").exists():
+        diff = _window_differences(out, want)
+        if want["code"] is None:
+            diff.append("the code asked for is not committed")
+        if diff:
+            raise SystemExit(f"{out} differs from the window asked for (use a new prefix): "
+                             + "; ".join(diff))  # fmt: skip
         return out
     if out.exists():
         raise SystemExit(f"{out} exists unfinished: use a new prefix")
-    t1 = t0 + years
     cmd = [sys.executable, str(ROOT / "scripts" / "p7_burn.py"), "window", name,
            "--variant", variant, "--t0", f"{t0:g}", "--t1", f"{t1:g}",
            "--snap-at", f"{t1 - 1:g}", f"{t1:g}"]  # fmt: skip
-    subprocess.run(cmd, check=True, cwd=ROOT)
+    if launch is None:
+        subprocess.run(cmd, check=True, cwd=ROOT)
+    else:
+        launch(cmd)
+    rec = out / WINDOW_RECORD
+    if rec.exists():  # never overwrite
+        raise FileExistsError(rec)
+    rec.write_text(json.dumps(want, indent=1) + "\n")
     return out
 
 
