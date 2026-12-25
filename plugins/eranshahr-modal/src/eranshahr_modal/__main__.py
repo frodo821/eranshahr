@@ -122,13 +122,13 @@ def main() -> None:
 
         print(json.dumps(ModalExecutor(environment=args.environment).probe(args.source), indent=1))
     elif args.cmd == "collect":
-        from eranshahr_modal.backend import JobFailedError, ModalExecutor
+        from eranshahr_modal.backend import JobExitError, JobFailedError, ModalExecutor
 
         try:
             res = ModalExecutor(environment=args.environment).collect(
                 Path(args.run_dir), timeout=args.wait, restart_grace_s=args.grace
             )
-        except JobFailedError as exc:  # terminal (not a preemption Modal restarts)
+        except (JobFailedError, JobExitError) as exc:  # terminal, or the job's exit code
             print(f"failed: {exc}")
             sys.exit(3)
         print("still running" if res is None else json.dumps(res.get("wall_s")))
