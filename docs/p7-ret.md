@@ -360,3 +360,99 @@ $\Delta=10$、$\beta=1$ を示す。
 - acct-h のこの区間には既存の参照がないため、main の窓を新しいディレクトリで走らせて比べた。
   aba28d9 から 34ba206 までの main に `src` の変更はない。
 - 手順：`data/cache/runs/p7ret-logs/identity.sh`、`identity2.sh`。
+
+## 7. 参入の符号規則 A・B の比較：一集落の試験地（計算する前に記録、2026-12-25）
+
+所有者の決定（2026-12-25）による。この節は $G$ を計算する前に書いてコミットする。合わせ込みは
+しない：試験地・条件・期待・採点は以下で固定し、結果を見て変えない。
+
+### 7.1 試験地と文献に基づく期待
+
+DOI はすべて Crossref で書誌（題・第一著者・年・誌）を確かめた。引用は読んだ本文または要旨の
+原文。ラベル：**支持**（文が述べる）、**範囲だけ**（範囲・定性的な限界だけ、または「may」）、
+**除外**（期待が試験の仕組みの外にある、または支持できない）。座標で出典の無いものは
+【推定】（0.5° のセルを選ぶためだけに使う）。
+
+| # | 試験地 | 時期（暦年） | 作物 | 植生 | 期待 | ラベル |
+|---|---|---|---|---|---|---|
+| S1 | Kuk、ニューギニア高地（標高約 1,550 m、【推定】5.8°S 144.3°E） | 前 8000 年 | 根菜 | 森林（下部山地雨林） | 参入あり | 支持 |
+| S2 | Chiriquí、パナマ西部（標高 750 m、【推定】8.5°N 82.5°W） | 前 5000 年 | 根菜（感度：トウモロコシ） | 森林（前山地湿潤林） | 参入あり | 支持 |
+| S3 | Jerf el Ahmar、ユーフラテス中流（【推定】36.4°N 38.2°E） | 前 9000 年 | 冬の穀物 | 開けた林・ステップ | 参入あり | 支持 |
+| S4 | シリアの乾燥地（年降水がおよそ 200 mm 未満の 0.5° セル、§7.2 で選ぶ） | 前 7000 年 | 冬の穀物 | 開けた土地（ステップ） | 参入なし | 範囲だけ（閾値は現代の農学の区分） |
+| S5 | フィンランド南部の北方林（【推定】62°N 26°E） | 前 3000 年 | 冬の穀物 | 森林 | 参入なし（または限界的） | 範囲だけ（「may」） |
+| S6 | エルテベレ、デンマーク（【推定】55.5°N 10°E） | 前 5000 年 | 冬の穀物 | — | 長く参入なし | 除外（下記） |
+
+出典と引用：
+
+- **S1**：Denham et al. 2003, *Science*, 10.1126/science.1085255（"Origins of Agriculture at Kuk
+  Swamp in the Highlands of New Guinea"）。要旨："Plant exploitation and some cultivation occurred
+  on the wetland margin at 10,220 to 9910 cal yr B.P. (phase 1), mounding cultivation began by
+  6950 to 6440 cal yr B.P. … Clearance of lower montane rainforests began in the early Holocene
+  … Taro (Colocasia esculenta) was utilized in the early Holocene, and bananas (Musa spp.) were
+  intensively cultivated by at least 6950 to 6440 cal yr B.P." 位置：Golson 2017（ANU 叢書の章）,
+  10.22459/ta46.07.2017.01："Kuk Swamp is situated at an altitude of about 1550 m some 12–13 km
+  northeast of Mount Hagen town in the upper Wahgi Valley"。座標は【推定】。山地であって低地の
+  湿潤熱帯ではない。
+- **S2**：Dickau, Ranere & Cooke 2007, *PNAS*, 10.1073/pnas.0611605104。要旨："Starch evidence from
+  preceramic sites in the less seasonal, humid premontane forests of Chiriquí province, western
+  Panama, shows that maize and root crops were present by 7400-5600 cal BP"。本文："located … at
+  750 m above mean sea level"、"This area receives 3,000–3,500 mm of rainfall annually (16) and lies
+  within the premontane humid forest zone (17)"、"cultivation shifted to swidden agriculture"。
+  降水は現代の範囲。座標は【推定】。
+- **S3**：Douché & Willcox 2023, *Veg. Hist. Archaeobot.*, 10.1007/s00334-023-00906-4："during the
+  early Holocene an open woodland steppe-forest with Pistacia atlantica, Amygdalus sp. and possibly
+  Quercus sp. was present in the area"（現代の年降水 150–200 mm とも書く）。Arranz-Otaegui et al.
+  2016, *PNAS*, 10.1073/pnas.1612797113："during Pre-Pottery Neolithic A (PPNA) cultivation of wild
+  cereal species was common in regions such as the southern-central Levant and the Upper Euphrates
+  area"。Willcox 2009, *The Holocene*, 10.1177/0959683608098961（要旨）："combined with an increase
+  in rainfall, we suggest cultivation developed into a sustainable economy"。座標は【推定】。
+- **S4**：FAO 2003「Fertilizer use by crop in the Syrian Arab Republic」（DOI なし、
+  https://www.fao.org/4/Y4732E/y4732e06.htm）："Zone 4 A marginal zone … with an annual rainfall
+  between 200 and 250 mm … suitable only for barley or for permanent grazing"、"Zone 5 Desert and
+  steppe zone… not suitable for rainfed cropping"（表 1 の Zone 5 の平均 136 mm）。Kaniewski et al.
+  2012, *PNAS*, 10.1073/pnas.1116304109："rain-fed (> 250 mm/y−1) agriculture has been practiced
+  since the earliest domestication of plants"、"barley (MAP 200–300 mm/y−1)"。どれも現代の値
+  なので範囲だけ。
+- **S5**：Lahtinen & Rowley-Conwy 2013, *Eur. J. Archaeol.*, 10.1179/1461957113y.000000000040
+  （要旨）："Cultivation of cereals in Finland may have started as late as the start of the Iron Age
+  in c. 500 BC"。Hakonen 2021, *Arctic Anthropology*, 10.3368/aa.58.1.34（要旨）："a split of the
+  north and south into what is commonly interpreted as forager and agricultural subsistence
+  contexts"。「may」なので範囲だけ。
+- **S6**：Allentoft et al. 2024, *Nature*, 10.1038/s41586-023-06862-3（要旨）："Although the
+  Neolithic transition was delayed by more than a millennium relative to Central Europe, it was
+  very abrupt"。Meadows et al. 2024, *Quat. Sci. Rev.*, 10.1016/j.quascirev.2024.108745（要旨は
+  bioRxiv 版 10.1101/2024.05.06.592700 で読んだ）："the overwhelming importance of the eelgrass
+  biotope … may be key to understanding the much-discussed delay in the transition to farming"。
+  文献が遅れの理由とする水産資源（と後から来た農耕民）は、一集落の試験の器具に無い（漁の生業の
+  層を置いていない）。**採点から除外**する。
+
+どの文献も、当時の降水・気温の値は与えない（現代の値だけ）。
+
+### 7.2 試験の条件（固定）
+
+- 気候：Beyer et al. 2020（既存の生データ `LateQuaternary_Environment.nc`、CC BY 4.0、新しい
+  取得なし）の、試験地の 0.5° セルの、時期に最も近い時間断面。
+  - 年平均気温 = 月平均気温の平均、年降水 = 月降水の和。
+  - 夏の雨の割合 $r = P_{wq}/(P_{wq}+P_{cq})$ は、月の値の最暖・最寒の 3 か月から求める。
+  - 全球の実行の気候は CHELSA-TraCE21k だが、月の値を持つのは Beyer だけなので Beyer で
+    そろえる（逸脱として記録する）。
+  - S4 のセル：36°N–33°N、37°E–40°E の中で、前 7000 年の断面の年降水が 200 mm 未満で最も
+    北東の陸のセル（計算の前に決める規則）。
+- 集落：農の人 100 人、陸 $\pi\cdot 25$ km²、石器、知っている作物は表の作物だけ。牧畜は置かない
+  （家畜の有無は試験地ごとに支持できないため【仮置】でそろえる）。標高は全試験地で 200 m
+  （既存の器具の既定値）。
+- 出発点：作物の配分 0。作物以外の配分は器具の既定（`base_shares`）。$(f_c,f_m)=(0.1,0.1)$。
+- 参入の移動：`joint(1/3)`（伐採・維持・耕作に 1/3 ずつ）。移す元は基準の配分で最大の
+  作物以外の生業。$\Delta=100$ 人日（一人の一年 $D$）を主、$\Delta=10, 1000$ を感度とする。
+- $\pi$：主は `open-loop`、感度は `closed-loop-base`（§1.5）。
+- 季節の上限：主は無し。感度として、§2 の 11 の LGP の上限を入れた場合も出す。
+
+### 7.3 採点（固定）
+
+- 規則 A：$T=29$ で、$\beta\in\{1,0.97,0.95\}$ の全てで $G>0$ なら「参入あり」、全てで
+  $G\le0$ なら「参入なし」、割れたら「未決」。
+- 規則 B：$T=29,\beta=1$ で $G>0$ なら「参入あり」、そうでなければ「参入なし」。
+- 当たり：期待と判定が一致。外れ：不一致。未決は当たりにも外れにも数えず、別に数える。
+- 主の採点は「支持」の試験地（S1–S3）だけ。「範囲だけ」（S4, S5）は副の採点として別に示す。
+  S6 は除外する。
+- 主の条件（`open-loop`、$\Delta=100$、上限なし）の表を主とし、他の条件は感度として並べる。
