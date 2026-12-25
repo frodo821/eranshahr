@@ -354,6 +354,12 @@ ex.collect(run_dir, timeout=0)  # 走っている間は None；終われば meta
       変えられる。
     - run の場所は足すだけ：`meta.json` があれば何もせずそれを返す。落とすファイルが既にあれば、同じバイトなら残し、違えば
       止まる。`meta.json` に見たプリエンプトの記録の名（`preemptions_seen`）を書く。
+    - **訂正（2026-12-25、p7-fix2、`docs/p7-fix2.md` §2・§3）**：`_finish` は受け取りの前に `remote.json` を書き、出力先に
+      直接書いていたので、受け取りが途中で切れると集め直せなかった（`remote.json` の `FileExistsError`、途中のファイルが残る）。
+      今は、既にある `remote.json` が今の記録と同じか・既にあるファイルが記録の SHA-256 と同じかを先に確かめ（違えば
+      `FileExistsError`、何も書かない）、足りないファイルを `.incoming-<id>/` に受け取って確かめ、全て確かめた後で本来の名へ
+      移し、最後に `remote.json`・`meta.json` を書く。また `meta.json` があっても、仕事の終了コードが 0 でなければ `collect` は
+      `JobExitError` を出し（初回も再開も）、`watch` は `failed`、CLI の `collect` は終了コード 3。
     - `python -m eranshahr_modal watch <run の場所>… [--every 600] [--cap-hours 30] [--grace 秒]`：`collect.sh`・`recollect.py`
       の代わりの自己終了する集め役（全てが done/failed になるか上限で止まる。終了コード 0 全て done、3 失敗あり、4 上限で
       走っているものあり）。
