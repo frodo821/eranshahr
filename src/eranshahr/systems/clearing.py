@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -332,6 +332,10 @@ class BudgetParams:
     initial: tuple[float, float] | None = None
     """``(f_c, f_m)`` where :data:`LAND_SPLIT` is not in the state; ``None``: the state
     must hold it (no default value is assumed)."""
+    entry: Any = None
+    """:class:`~eranshahr.systems.entry.EntryParams`: the entry of the crops from zero labour
+    (``docs/p7-entry.md``, candidate A, provisional); ``None`` (default): none (a node whose
+    crop enterprise has no days stays without crops)."""
 
     def __post_init__(self) -> None:
         for k, v in self.land_share.items():
