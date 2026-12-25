@@ -145,6 +145,7 @@ $$
 
 ```python
 import sys
+
 sys.path.insert(0, "scripts")
 
 import numpy as np
@@ -161,7 +162,7 @@ from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS
 
 names = [lv.name for lv in WORLD_LIVELIHOODS]
 s_land = np.array([p7_swida.LAND_SHARE.get(k, 0) for k in names])[:, None]
-for t in (-6700., -2200.):
+for t in (-6700.0, -2200.0):
     z = p7_fix1.snapshot_year(run, t, "acct-h")
     c, a = z["crops"], z["alpha"][:, None]
     valid = box & (z["labour"][c].sum(axis=0) > 0)
@@ -171,13 +172,13 @@ for t in (-6700., -2200.):
     zmp = (1 - a) * y
     w = zmp[~c].sum(axis=0) / o
     now = zmp[c].sum(axis=0) / (l * w)
-    full = (zmp[c] * (l / n)**a[c]).sum(axis=0) / (l * w)
+    full = (zmp[c] * (l / n) ** a[c]).sum(axis=0) / (l * w)
     burden = (ref * s_land).sum(axis=0) / l
-    print(t, len(l), *(np.median(q) for q in (l/n, now, full, burden)), (burden > 1).sum())
-    for f in (0., 0.95, 1.05):
+    print(t, len(l), *(np.median(q) for q in (l / n, now, full, burden)), (burden > 1).sum())
+    for f in (0.0, 0.95, 1.05):
         other_factor = 1 + (1 - f) * l / o
         assert np.all(other_factor >= 0)
-        delta = (y[c] * (f**(1-a[c])-1)).sum(axis=0)
-        delta += (y[~c] * (other_factor**(1-a[~c])-1)).sum(axis=0)
+        delta = (y[c] * (f ** (1 - a[c]) - 1)).sum(axis=0)
+        delta += (y[~c] * (other_factor ** (1 - a[~c]) - 1)).sum(axis=0)
         print(f, (delta > 0).sum(), 100 * delta.sum() / y.sum())
 ```
