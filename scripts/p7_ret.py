@@ -500,7 +500,13 @@ def compare(sett: Settlement, x: Mapping[str, Any], moves: Moves,
                     res["moves"][key] = None
                     continue
                 ent = (d, into, src) if pol == "open-loop-entry" else None
-                recs = run_branch(sett, x, un, years, pol, plan, ent)
+                try:
+                    recs = run_branch(sett, x, un, years, pol, plan, ent)
+                except ValueError as err:  # open-loop-entry: the source ran out on the baseline
+                    if ent is None or "fewer than" not in str(err):
+                        raise
+                    res["moves"][key] = {"skipped": str(err)}
+                    continue
                 yn = [r["Y"] for r in recs]
                 g0 = gains(yb, yn, d, HORIZONS, BETAS)
                 gt = {f"T={h},b={b}": g0[f"T={h},b={b}"]
