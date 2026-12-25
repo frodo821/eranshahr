@@ -582,3 +582,87 @@ def test_clearing_days_spent_only_on_land() -> None:
     for r in recs[1:]:
         land = r.get("cleared_new", 0.0) * d_new + r.get("cleared_back", 0.0) * d_back
         assert r["ledger"]["clear_spent"] <= land * (1 + 1e-6) + 1e-9
+
+
+# -- docs/p7-entry.md §2.1: the entry mechanism (candidate A, off by default) -------------
+
+
+def test_entry_is_off_by_default() -> None:
+    from eranshahr.systems.entry import EntryParams
+
+    assert BudgetParams().entry is None
+    assert EntryParams().horizon == 29
+    assert EntryParams().rule == "A"
+    with pytest.raises(ValueError, match="betas"):
+        EntryParams(betas=(0.97, 1.0))
+    with pytest.raises(ValueError, match="rule"):
+        EntryParams(rule="C")
+    with pytest.raises(ValueError, match="ratios"):
+        EntryParams(ratios=("half",))
+
+
+def test_entry_moved_allocation_and_verdict() -> None:
+    """The joint entry takes ``δ`` from the other livelihoods in proportion and puts it into
+    the enterprise's clearing, upkeep and the crop's cultivation; rules A and B."""
+    from eranshahr.systems.entry import moved_allocation, proportions, verdict
+
+    crop_row = ret.CROP_ROW
+    s = np.where(crop_row, 0.0, 1.0)
+    s = s / s.sum()
+    q = proportions("s_land", 0.2)
+    assert q == pytest.approx((0.1, 0.1, 0.8))
+    out, split = moved_allocation(s, np.array([0.1, 0.1]), crop_row, 0, q, 0.01)
+    assert out.sum() == pytest.approx(1.0)
+    assert out[0] == pytest.approx(0.01)
+    np.testing.assert_allclose(out[~crop_row], s[~crop_row] * 0.99)
+    np.testing.assert_allclose(split, [0.1, 0.1])
+    assert verdict({1.0: 0.1, 0.97: 0.05, 0.95: -0.01}, "A") == "undecided"
+    assert verdict({1.0: 0.1, 0.97: 0.05, 0.95: -0.01}, "B") == "entry"
+    assert verdict({1.0: -0.1, 0.97: -0.05}, "A") == "no entry"
+    assert verdict({1.0: 0.1, 0.97: 0.05}, "A") == "entry"
+
+
+def entry_year(sett: ret.Settlement, keys: tuple[str, ...], horizon: int) -> tuple[Any, Any]:
+    """One year of ``sett`` (crop enterprise 0) with the entry on: the system and the state."""
+    from eranshahr.engine import Simulation
+    from eranshahr.systems.entry import EntryParams
+
+    assert sett.budget is not None
+    bud = dataclasses.replace(sett.budget, entry=EntryParams(horizon=horizon))
+    s = dataclasses.replace(sett, budget=bud, keys=keys)
+    st = s.virgin(ret.base_shares(s, "rain", 0.0), (0.1, 0.1))
+    prod = ProductionSystem(s.params())
+    sim = Simulation(s.world(), [ret.FixedKnowledge(s.keys), ret.FixedTools(False), prod],
+                     t0=s.t0, t1=s.t0 + 1.0, seed=0, initial=st)  # fmt: skip
+    sim.run()
+    return prod, sim.state
+
+
+def test_entry_commits_one_person_year_per_settlement() -> None:
+    """Where the judged crop enters, next year's share is ``1/m`` (taken from the other
+    livelihoods in proportion) and the land split is the entry's ``(q_c, q_m)``; this year's
+    output is untouched; without the entry the crops stay at 0."""
+    ne = ret.ne_settlement(True)
+    prod, state = entry_year(ne, ("winter_cereals", "livestock"), 3)
+    res = prod.entry_record[0]
+    assert res["crop"] is not None
+    k = res["crop"]
+    assert res["verdict"][k] == "entry"
+    nxt = np.asarray(state[LABOUR_SHARES].value)[0]
+    assert nxt[k] == pytest.approx(0.01)
+    assert nxt[ret.CROP_ROW].sum() == pytest.approx(0.01)
+    assert nxt.sum() == pytest.approx(1.0)
+    np.testing.assert_allclose(np.asarray(state[LAND_SPLIT].value)[0], res["q"][:2])
+    g = res["G"][k][res["ratio"][k]]
+    assert all(v > 0 for v in g.values())
+
+
+def test_entry_none_where_the_crop_does_not_pay() -> None:
+    """A crop whose joint entry loses (maize at the Near-East settlement, beside the herds)
+    does not enter: the shares stay at 0 and the record says why."""
+    ne = ret.ne_settlement(True)
+    prod, state = entry_year(ne, ("maize", "livestock"), 3)
+    res = prod.entry_record[0]
+    assert res["crop"] is None
+    assert all(v != "entry" for v in res["verdict"].values())
+    assert np.asarray(state[LABOUR_SHARES].value)[0][ret.CROP_ROW].sum() == 0

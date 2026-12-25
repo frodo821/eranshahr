@@ -306,3 +306,36 @@ S5 牧畜 0・狩り 1,028（家畜は知られているが、年平均 2.0 °C 
 - 試験：`test_site_herds`、`test_livestock_key_adds_the_herds`、`test_open_loop_entry_keeps_the_entry`、
   `test_zero_crop_labour_has_no_entry_in_the_budget`、`test_clearing_days_spent_only_on_land`（xfail、strict）。
 - `make check`：通過（1,733 passed、1 xfailed。ログ `data/cache/runs/p7entry-logs/makecheck1.log`）。
+
+## 6. 第2段：所有者の決定（2026-12-26）と、計算の前に決めた条件
+
+**所有者の決定（§4 の推奨をすべて承認）**
+
+1. §1.4 の欠陥を先に直す。
+2. 参入の仕組みは候補 A を**暫定**で採る（「より良い仕組みを思いつくまでは一旦」）。パラメータとして足し、既定は切。
+3. 参入の規則は A（$T=29$、全ての $\beta$ で $G>0$、割れたら未決）。直した後も規則 A と B の両方で採点して報告する。
+4. 細かな選択は推奨どおり：合同の比は 1/3 と $s_{\rm land}$ のうち $Q_T$ の大きい方、移す元は今の割合に比例、$\delta=1/m$、
+   複数の作物なら $G$ 最大の一つ、判定は知識の到来・土地の再計算・道具の変化のとき、代表集落で判定、牧畜の
+   $\varepsilon m_k$ は変えない、試験地の牧畜は「モデルの知識で家畜がある所」を主とする。
+
+### 6.1 計算の前に決めた条件（この節をコミットしてから回す）
+
+新しい合否の基準は作らない。全球の実行の帯（`PREREG`）も足さないので `prereg_check.py` は使わない。採点は
+[p7-ret.md](p7-ret.md) §7.3 の規則 A・B、期待とラベルは §7.1 のまま。出力は全て新しいファイル
+（`data/cache/runs/p7entry-logs/`）。
+
+1. **格子の回し直し**（欠陥を直した後）：`p7_ret.py grid grid-fix-1.json`（六つの $\pi$）。前の `grid-3.json` と、五つの
+   $\pi$ の全ての（集落、移動、$\Delta$、$T$、$\beta$）で $G$ の符号を比べ、変わった所を報告する。合否はない。
+2. **§7 の条件の回し直し**：`sites --herds model`（主）と `--herds none`（対照）、$\pi$ は `open-loop`・`closed-loop-base`・
+   `open-loop-entry`・`replicator-held`。§7.3 で採点する（主は `open-loop`、$\Delta=100$、上限なし）。
+3. **採った仕組みそのものの判定**：`sites-entry --herds model`（主）と `--herds none`（対照）。仕組みが代表集落で計算する
+   $G$（$\Delta=D$、移す元は割合に比例、比は二つのうち $Q_T$（$\beta=1$）の大きい方、$T=29$、$\beta\in\{1,0.97,0.95\}$）
+   の、**試験地の作物**（S1・S2 は根菜、S2 の感度はトウモロコシ、S3–S6 は天水の冬作 `rain`）について規則 A と B で判定する。
+   主の採点は S1–S3、副は S4・S5、S6 は除外。仕組みが実際に選ぶ作物（試験地の作物と違うことがある：器具には斜面の層が
+   ないので、小川の灌漑 `stream` が使える扱いになる）も並べて示す。生育期間の上限は感度。
+4. 同一性：新しいパラメータを切った状態で、regional 4 vs `p7m-id-merged`、world 種 0 vs `p7fix-id2-world`、acct-h の窓
+   −7,200 → −6,900 vs `p7ret-base-win` が IDENTICAL であること（`PYTHONHASHSEED=0`、一度に一つの P7 の窓）。
+
+**計算の前の予想（未検証の仮説）**：欠陥を直すと、森林の根菜（S1・S2）の候補 A の $G$（$T=29$）は、参入した土地が残り
+作付が増えるので正になると予想する。開けた土地の試験地（S3・S4）は欠陥の影響がないので値は変わらないはず
+（実装から直接導かれる性質）。

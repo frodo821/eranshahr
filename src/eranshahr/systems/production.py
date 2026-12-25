@@ -1547,6 +1547,8 @@ class ProductionSystem(System):
         self._nu_settle: Any = None
         # docs/p7-ret.md (unused while the budget is off)
         self._budget: Any = None
+        self._entry_prev: Any = None
+        self.entry_record: dict[int, Any] = {}
         self._split: Any = None
         self._h_clear: Any = None
         self._budget_burn: dict[str, NDArray[np.float64]] | None = None
@@ -3573,6 +3575,7 @@ class ProductionSystem(System):
             self._full_memo, self._land_memo = self._land_memo, kept
         else:
             gross_lam, ref, harvest, prov = self.land(ctx, crop_used, water)
+        full_gross = gross_lam  # docs/p7-entry.md: the crops' potentials on all the arable land
         land_prov = prov
         if LABOUR_SHARES in ctx.state:
             # this year's labour was set at the end of last year from last year's land:
@@ -3697,6 +3700,11 @@ class ProductionSystem(System):
                 wage = np.asarray(wage, dtype=np.float64).copy()
                 shares[:, o], next_shares[:, o] = season.merged, season.merged_next
                 labour[:, o], y[:, o], wage[o] = season.labour, season.output, season.wage
+        entry_split = None
+        bud_entry = getattr(self._budget, "entry", None) if intensity is not None else None
+        if bud_entry is not None and LABOUR_SHARES in ctx.state and arable is not None:
+            next_shares, entry_split = self._entry(ctx, shares, next_shares, full_gross, farm,
+                                                   arable)  # fmt: skip
         eps = self._harvest_factor(ctx)
         y_gross = y / nu[:, None]
         gross = eps[None, :] * y_gross
@@ -3958,9 +3966,79 @@ class ProductionSystem(System):
         if intensity is not None and self._budget is not None:  # docs/p7-ret.md
             from eranshahr.systems.clearing import BUDGET_LEDGER, LAND_SPLIT
 
-            out[LAND_SPLIT] = Update(np.ascontiguousarray(self._split), land_prov)
+            split_out = self._split if entry_split is None else entry_split
+            out[LAND_SPLIT] = Update(np.ascontiguousarray(split_out), land_prov)
             out[BUDGET_LEDGER] = Update(self._ledger(farm, labour, lam, ref), land_prov)
         return out
+
+    def _entry(
+        self,
+        ctx: SystemContext,
+        shares: NDArray[np.float64],
+        next_shares: NDArray[np.float64],
+        full_gross: NDArray[np.float64],
+        farm: NDArray[np.float64],
+        arable: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``docs/p7-entry.md``, :mod:`eranshahr.systems.entry`: the nodes whose crop
+        enterprise has no days are judged (when their crop knowledge or tools changed, the
+        land was recomputed, or at the first run) and those with entry get the crop share
+        ``1/m`` next year (the other livelihoods give it up in proportion) and the entry's
+        land split. Returns next year's shares ``(K, N)`` and the land split ``(N, 2)``;
+        the decisions in :attr:`entry_record` (node -> :func:`~eranshahr.systems.entry.judge`)."""
+        from eranshahr.systems.entry import judge
+        from eranshahr.systems.knowledge import KNOWN_TOOLS
+
+        n = len(farm)
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        known = ctx.state.get(KNOWN_CROPS, None)
+        knows = np.zeros((len(self.table), n), dtype=bool)
+        for k in np.flatnonzero(crops):
+            key = self.table[k].crop
+            if known is None or key is None:
+                knows[k] = True
+            elif key in known.keys:
+                knows[k] = np.asarray(known.known[:, known.index(key)], dtype=bool)
+        rows = knows & (np.asarray(full_gross) > 0)
+        zero = np.clip(shares[crops], 0.0, None).sum(axis=0) <= 0
+        cand = zero & rows.any(axis=0) & (farm > 0) & (arable > 0)
+        kc = None if known is None else np.asarray(known.known, dtype=bool).copy()
+        kt = None
+        if KNOWN_TOOLS in ctx.state:
+            kt = np.asarray(ctx.state[KNOWN_TOOLS].known, dtype=bool).copy()
+        prev = self._entry_prev
+        if prev is None:
+            trig = np.ones(n, dtype=bool)
+        else:
+            trig = np.zeros(n, dtype=bool)
+            for now, before in zip((kc, kt), prev, strict=True):
+                if now is not None and before is not None and now.shape == before.shape:
+                    trig |= (now != before).any(axis=1)
+                elif (now is None) != (before is None):
+                    trig[:] = True
+            if self.land_computed and abs(self.land_computed[-1] - ctx.t) < 1e-9:
+                trig[:] = True
+        self._entry_prev = (kc, kt)
+        m = float(self.params.cropland.intensity.infield.settlement)
+        delta = 1.0 / m
+        out = next_shares.copy()
+        split = np.asarray(self._split, dtype=np.float64).copy()
+        self.entry_record = {}
+        for node in np.flatnonzero(cand & trig):
+            res = judge(self, ctx, int(node), float(farm[node]), float(arable[node]),
+                        [int(k) for k in np.flatnonzero(rows[:, node])])  # fmt: skip
+            self.entry_record[int(node)] = res
+            if res["crop"] is None:
+                continue
+            col = np.where(crops, 0.0, np.clip(out[:, node], 0.0, None))
+            tot = float(col.sum())
+            if tot < delta:
+                continue
+            col = col * (1.0 - delta / tot)
+            col[res["crop"]] = delta
+            out[:, node] = col
+            split[node] = res["q"][:2]
+        return out, split
 
     def _ledger(
         self,

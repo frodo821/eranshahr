@@ -813,6 +813,66 @@ def cmd_sites(args: argparse.Namespace) -> None:
     print(out, f"{res['seconds']:.0f} s")
 
 
+def entry_judgement(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> dict[str, Any]:
+    """``docs/p7-entry.md`` §6: the entry mechanism's own judgement (candidate A,
+    :func:`eranshahr.systems.entry.judge`) of the settlement in ``x0``: ``G`` of every crop it
+    judged (both proportions, every ``β``), rules A and B on the chosen proportions of the
+    site's crop ``crop``, and the crop the mechanism would let enter (rule A)."""
+    from eranshahr.engine import Simulation
+    from eranshahr.systems import ProductionSystem
+    from eranshahr.systems.entry import EntryParams, verdict
+
+    assert sett.budget is not None
+    s = dataclasses.replace(sett, budget=dataclasses.replace(sett.budget, entry=EntryParams()))
+    prod = ProductionSystem(s.params())
+    systems = [FixedKnowledge(s.keys), FixedTools(s.iron), prod]
+    sim = Simulation(s.world(), systems, t0=s.t0, t1=s.t0 + 1.0, seed=0, initial=dict(x0))
+    sim.run()
+    res = prod.entry_record.get(0)
+    if res is None:
+        return {"judged": False}
+    k = NAMES.index(crop)
+    out: dict[str, Any] = {
+        "judged": True,
+        "G": {NAMES[r]: {q: {str(b): g for b, g in v.items()} for q, v in d.items()}
+              for r, d in res["G"].items()},
+        "entered": None if res["crop"] is None else NAMES[res["crop"]],
+        "q": res["q"],
+    }  # fmt: skip
+    if k in res["G"]:
+        ratio = res["ratio"][k]
+        g = res["G"][k][ratio]
+        out["site_crop"] = {"ratio": ratio, "G": {str(b): v for b, v in g.items()},
+                            "verdict": {"A": verdict(g, "A"), "B": verdict(g, "B")}}  # fmt: skip
+    return out
+
+
+def run_sites_entry(herds: str = "model", caps: Sequence[bool] = (False, True)) -> dict[str, Any]:
+    """``docs/p7-entry.md`` §6: the mechanism's judgement at every site (crop enterprise 0)."""
+    out: dict[str, Any] = {"sites": {}, "herds": herds}
+    for site in sites():
+        for cap in caps:
+            herd = site_herds(site, herds)
+            sett, clim = site_settlement(site, cap, herd)
+            crop = SITE_CROP[site.key]
+            x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
+            out["sites"][f"{site.name}|cap={cap}"] = {
+                "site": dataclasses.asdict(site), "climate": clim, "livestock": herd,
+                "entry": entry_judgement(sett, crop, x0)}  # fmt: skip
+    return out
+
+
+def cmd_sites_entry(args: argparse.Namespace) -> None:
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    a = time.perf_counter()
+    res = run_sites_entry(args.herds)
+    res["seconds"] = time.perf_counter() - a
+    out.write_text(json.dumps(res, indent=1, default=float))
+    print(out, f"{res['seconds']:.0f} s")
+
+
 def cmd_livestock(args: argparse.Namespace) -> None:
     res = model_livestock()
     print(json.dumps(res, indent=1))
@@ -844,6 +904,10 @@ def main() -> None:
     st.add_argument("--policies", default="", help="comma-separated (default: §7's two)")
     st.add_argument("--no-cap-runs", action="store_true", help="skip the growing-period cap")
     st.set_defaults(func=cmd_sites)
+    se = sub.add_parser("sites-entry")
+    se.add_argument("out")
+    se.add_argument("--herds", choices=HERDS, default="model")
+    se.set_defaults(func=cmd_sites_entry)
     lv = sub.add_parser("sites-livestock")
     lv.set_defaults(func=cmd_livestock)
     args = ap.parse_args()
