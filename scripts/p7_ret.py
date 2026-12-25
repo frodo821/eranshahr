@@ -1029,16 +1029,19 @@ def entry_decomposition(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> d
     with every path of the representative settlement recorded year by year (node 0's output
     and person-days of each livelihood), and for each judged crop and proportions ``ΔQ_T`` of
     each livelihood over ``D`` (its term of ``G``, kg per person-day; the terms add up to ``G``),
-    plus the baseline's year-0 marginal products ``alpha_k Y_k / L_k`` (kg per person-day)."""
+    plus the baseline's year-0 marginal products ``(1 - a_k) Y_k / L_k`` (kg per person-day;
+    ``Y = Λ (H / H°)^(1 - a)``, ``a`` the land elasticity), ``Λ``, ``H°`` and ``H / H°``."""
     from eranshahr.systems import entry as entry_mod
     from eranshahr.systems.entry import EntryParams
 
     rows: list[tuple[np.ndarray, np.ndarray]] = []
+    lv0: list[Any] = []
     orig = entry_mod.Representative.step
 
     def step(self: Any, state: Mapping[str, Any], t: float) -> tuple[dict[str, Any], float]:
         new, y = orig(self, state, t)
         lv = new[LIVELIHOODS]
+        lv0.append(lv)
         rows.append((np.asarray(lv.output)[:, 0].copy(), np.asarray(lv.labour)[:, 0] * 100.0))
         return new, y
 
@@ -1059,8 +1062,10 @@ def entry_decomposition(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> d
     days_b = np.stack([r[1] for r in chunks[0]])
     judged_crops = list(judged["G"])  # table order, as judge()
     labels = [(c, q) for c in judged_crops for q in ep.ratios]
-    if len(labels) != len(chunks) - 1:
-        raise RuntimeError(f"{len(chunks) - 1} entry paths for {len(labels)} (crop, ratio)")
+    per_node = 1 + len(labels)  # every node of the harness mesh is judged; node 0 first
+    if len(chunks) != per_node * int(judged["judged_nodes"]):
+        raise RuntimeError(f"{len(chunks)} paths for {judged['judged_nodes']} nodes x {per_node}")
+    chunks = chunks[:per_node]
     from eranshahr.systems import ProductionSystem
 
     alpha = np.asarray(ProductionSystem(sett.params()).alpha, dtype=np.float64)
@@ -1080,7 +1085,14 @@ def entry_decomposition(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> d
         }
     y0 = out_b[0]
     d0 = days_b[0]
-    mp = {nm: float(alpha[k] * y0[k] / d0[k]) for k, nm in enumerate(NAMES) if d0[k] > 0}
+    mp = {nm: float((1.0 - alpha[k]) * y0[k] / d0[k]) for k, nm in enumerate(NAMES) if d0[k] > 0}
+    first = lv0[0]  # the baseline's year 0 at node 0
+    lam0 = np.asarray(first.potential)[:, 0]
+    ref0 = np.asarray(first.reference)[:, 0]
+    lab0 = np.asarray(first.labour)[:, 0]
+    pressure = {nm: {"potential": float(lam0[k]), "reference_days": float(ref0[k]) * work,
+                     "H_over_Href": float(lab0[k] / ref0[k]) if ref0[k] > 0 else None}
+                for k, nm in enumerate(NAMES) if lam0[k] > 0}  # fmt: skip
     ap = {nm: float(y0[k] / d0[k]) for k, nm in enumerate(NAMES) if d0[k] > 0}
     return {
         "judgement": judged,
@@ -1089,6 +1101,7 @@ def entry_decomposition(sett: Settlement, crop: str, x0: Mapping[str, Any]) -> d
         "output_base": out_b.tolist(),
         "days_base": days_b.tolist(),
         "marginal_product_year0": mp,
+        "potential_year0": pressure,
         "average_product_year0": ap,
         "paths": paths,
     }
