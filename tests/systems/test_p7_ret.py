@@ -60,11 +60,9 @@ def alpha() -> dict[str, float]:
 def test_budget_is_off_by_default() -> None:
     assert IntensityParams().budget is None
     b = BudgetParams()
-    assert b.seed == "exempt"
+    assert not hasattr(b, "seed")  # the seed field is always paid with the budget
     assert b.season_cap
     assert b.initial is None
-    with pytest.raises(ValueError, match="seed"):
-        BudgetParams(seed="free")
     with pytest.raises(ValueError, match="initial"):
         BudgetParams(initial=(0.6, 0.5))
     with pytest.raises(ValueError, match="all_crops"):
@@ -234,65 +232,81 @@ def _mass(s: ret.Settlement) -> float:
     return float(np.asarray(s.world().mass)[0])
 
 
-def test_exempt_seed_field_is_the_only_fire_without_clearing_days() -> None:
-    """Virgin roots land with no clearing days: the exempt seed field (1 ha) is opened and
-    burned without days and recorded apart; with ``seed="paid"`` nothing is opened or burned.
-    The edge of the settlement's disc widens in the second year, but without clearing days
-    no new land is realised (the intensity is not copied onto land)."""
+def test_no_land_and_no_fire_without_clearing_days() -> None:
+    """Virgin roots land with no clearing days: the seed field is paid like any land, so
+    nothing is opened or burned, the crop has no land and its days are idle."""
     s = ret.roots_settlement()
     sh = ret.base_shares(s, "roots", 0.57)
     recs, _ = ret.path(s, s.virgin(sh, (0.0, 0.15)), s.t0, 3)
-    led = recs[0]["ledger"]
-    assert led["seed_free_ha"] == pytest.approx(1.0)
-    assert led["seed_paid_ha"] == 0.0
-    assert led["fire_seed"] > 0.0
-    assert led["fire_paid"] == 0.0
-    assert led["clear_spent"] == 0.0
-    for r in recs[1:]:
-        assert r["ledger"]["fire_seed"] == 0.0
-        assert r["ledger"]["fire_paid"] == 0.0
-        assert r["cropped_ha"] + r["fallow_ha"] <= 1.0 + 1e-9
-    assert recs[1]["A0"] > 10 * recs[0]["A0"]  # the seed field's θ = 1 in the second year
-    paid = dataclasses.replace(s, budget=BudgetParams(land_share=ret.LAND_SHARE, seed="paid"))
-    recs_p, _ = ret.path(paid, paid.virgin(sh, (0.0, 0.15)), paid.t0, 3)
-    for r in recs_p:
+    assert recs[0]["ledger"]["cult_idle"] == pytest.approx(0.85 * 0.57 * AVAIL)
+    for r in recs:
+        led = r["ledger"]
         assert r["cropped_ha"] == 0.0
         assert r["fallow_ha"] == 0.0
         assert r["theta"] == 0.0
-        assert r["ledger"]["seed_free_ha"] == 0.0
-        assert r["ledger"]["seed_paid_ha"] == 0.0
+        assert led["seed_free_ha"] == 0.0
+        assert led["seed_paid_ha"] == 0.0
+        assert led["fire_seed"] == 0.0
+        assert led["fire_paid"] == 0.0
+        assert led["cult"] == 0.0
+
+
+def test_the_seed_field_is_paid() -> None:
+    """Virgin roots land, clearing days for less than the seed field (1 ha): the new land
+    is what the days pay for (about ``spent / ℓ_n``, stone, mature forest), the seed field
+    its pro-rata part, none of it free; the fire is all paid."""
+    s = ret.roots_settlement()
+    sh = ret.base_shares(s, "roots", 0.57)
+    _, rec = s.step(s.virgin(sh, (0.05, 0.1)), s.t0)
+    led = rec["ledger"]
+    ell = float(clearing_days(1.0, False, ClearingParams()))
+    days = 0.05 * 0.57 * AVAIL
+    assert days < ell
+    assert led["clear_spent"] == pytest.approx(days)
+    new = rec["cleared_new"]
+    assert new == pytest.approx(days / ell, rel=0.01)
+    assert rec["cropped_ha"] + rec["fallow_ha"] == pytest.approx(new, rel=1e-9)
+    assert 0.0 < led["seed_paid_ha"] <= new + 1e-12
+    assert led["seed_free_ha"] == 0.0
+    assert led["fire_seed"] == 0.0
+    assert led["fire_paid"] > 0.0
 
 
 def test_the_intensity_profile_opens_no_land_without_clearing() -> None:
-    """The settlement's disc is its whole territory and the second year's intensity profile
-    (``A₀`` ≈ 1 from the seed field's ``θ``) asks for clearing far beyond the seed field;
-    without clearing days none of it is realised (``docs/p7-returns-review.md`` §2.3 2)."""
+    """The settlement's disc is its whole territory; the upkeep raises the intensity and
+    the clearing it asks for, but without clearing days none of it is realised and the
+    system land stays what the first year paid for (``docs/p7-returns-review.md`` §2.3 2)."""
     from eranshahr.systems.clearing import CLEARING_WANTED
 
     s = ret.roots_settlement()
     sh = ret.base_shares(s, "roots", 0.57)
-    st = s.virgin(sh, (0.0, 0.15))
-    st1, r1 = s.step(st, 0.0)
-    st2, r2 = s.step(st1, 1.0)
-    assert float(st2[INFIELD_EDGE][0]) == 1.0
-    assert float(st2[CLEARING_WANTED][0]) > 50 * float(st1[CLEARING_WANTED][0]) > 0.0
-    assert r2["A0"] > 10 * r1["A0"]
-    assert r2["cropped_ha"] + r2["fallow_ha"] == pytest.approx(1.0)  # only the seed field
-    assert r2["ledger"]["infield_stock"] > r1["ledger"]["infield_stock"]
+    st1, r1 = s.step(s.virgin(sh, (0.05, 0.1)), 0.0)
+    land1 = r1["cropped_ha"] + r1["fallow_ha"]
+    assert land1 > 0.0
+    u1 = ret.allocation(st1, FARM)
+    u = ret.moved(u1, u1["clear"], {"maint": 1.0}, "clear")  # all clearing days to upkeep
+    assert u is not None
+    cur = ret.with_allocation(st1, u, FARM)
+    for t in (1.0, 2.0, 3.0):
+        cur, r = s.step(cur, t)
+        cur = ret.with_allocation(cur, u, FARM)
+        assert float(cur[INFIELD_EDGE][0]) == 1.0
+        assert float(cur[CLEARING_WANTED][0]) > 0.0
+        assert r["ledger"]["clear_spent"] == 0.0
+        assert r["cropped_ha"] + r["fallow_ha"] == pytest.approx(land1, rel=1e-9)
+        assert r["ledger"]["fire_paid"] == 0.0
 
 
 # -- §4 2: the Near-East winter crop, the source of the upkeep ------------------------------
 
 
 @pytest.mark.parametrize("crop_share", ret.NE_CROP_SHARES)
-@pytest.mark.parametrize("seed", ["exempt", "paid"])
-def test_near_east_upkeep_sources(crop_share: float, seed: str) -> None:
+@pytest.mark.parametrize("open_land", [True, False])
+def test_near_east_upkeep_sources(crop_share: float, open_land: bool) -> None:
     """Winter cereals, one settlement on its territory (its count and territory fixed):
     10 days of upkeep from each source; the ledger keeps the clearing, upkeep, cultivation
     and the other livelihoods apart, and who paid for the seed field."""
-    ne = ret.ne_settlement(open_land=True)
-    assert ne.budget is not None
-    ne = dataclasses.replace(ne, budget=dataclasses.replace(ne.budget, seed=seed))
+    ne = ret.ne_settlement(open_land=open_land)
     x = ne.virgin(ret.base_shares(ne, "rain", crop_share), (0.1, 0.1))
     u = ret.allocation(x, FARM)
     base_new, base = year0(ne, x, u)
@@ -320,23 +334,24 @@ def test_near_east_upkeep_sources(crop_share: float, seed: str) -> None:
             assert float(new[key][0]) == float(base_new[key][0])
         if crop_share == 0.0:  # upkeep without cultivation harvests nothing
             assert rec["output"].get("rain", 0.0) == 0.0
-    # the seed field: free (exempt) or paid; open land costs no days
+    # the seed field: paid; on open land it costs no days, on forest ℓ_n a ha
     bl = base["ledger"]
-    if seed == "exempt":
-        assert bl["seed_free_ha"] == pytest.approx(1.0)
+    assert bl["seed_free_ha"] == 0.0
+    if crop_share == 0.0:  # no crop enterprise: no clearing days, no land
         assert bl["seed_paid_ha"] == 0.0
-    elif crop_share > 0.0:
-        assert bl["seed_free_ha"] == 0.0
+        assert base["cropped_ha"] == 0.0
+    elif open_land:
         assert bl["seed_paid_ha"] == pytest.approx(1.0)
-        assert bl["clear_spent"] == 0.0  # open land
+        assert bl["clear_spent"] == 0.0
+    else:
+        ell = float(clearing_days(1.0, False, ClearingParams()))
+        assert bl["seed_paid_ha"] == pytest.approx(min(bl["clear_chosen"] / ell, 1.0), rel=1e-6)
 
 
 def test_near_east_joint_entry_pays_for_its_land() -> None:
     """Zero crop labour, the seed field paid, forest: only a joint move with clearing days
     opens land, ``spent / ℓ_n`` ha (stone, mature forest)."""
     ne = ret.ne_settlement(open_land=False)
-    assert ne.budget is not None
-    ne = dataclasses.replace(ne, budget=dataclasses.replace(ne.budget, seed="paid"))
     x = ne.virgin(ret.base_shares(ne, "rain", 0.0), (0.1, 0.1))
     u = ret.allocation(x, FARM)
     _, base = year0(ne, x, u)
@@ -358,23 +373,41 @@ def test_near_east_joint_entry_pays_for_its_land() -> None:
     assert rec["output"]["rain"] > 0.0
 
 
-def test_two_seasons_counted_once() -> None:
-    """A node with a winter and a summer crop: the year-round rows are counted once; the
-    days beyond ``D N_f`` (each season gets the full year in the two-season economy) are
-    recorded in ``over``."""
+def _two_seasons(budget: bool, season_days: str = "full") -> list[dict[str, Any]]:
+    kw: dict[str, Any] = {} if budget else {"budget": None}
     ne = ret.Settlement(("winter_cereals", "millet", "livestock"), land_km2=float(np.pi * 25.0),
-                      t0=-3000.0)  # fmt: skip
-    sh = ret.base_shares(ne, "rain", 0.1)
-    sh = sh * 0.9
+                        t0=-3000.0, season_days=season_days, **kw)  # fmt: skip
+    sh = ret.base_shares(ne, "rain", 0.1) * 0.9
     sh[ret.NAMES.index("millet")] += 0.1
     recs, _ = ret.path(ne, ne.virgin(sh, (0.1, 0.1)), ne.t0, 3)
-    for r in recs:
+    return recs
+
+
+def test_two_seasons_one_budget() -> None:
+    """A node with a winter and a summer crop under the budget: one year of days, the
+    winter, summer and year-round rows each counted once and together ``D N_f``."""
+    for r in _two_seasons(True):
         led = r["ledger"]
         rows = led["days_winter_rows"] + led["days_summer_rows"] + led["days_year_rows"]
         assert rows == pytest.approx(sum(r["days"].values()), rel=1e-12)
-        assert led["over"] == pytest.approx(max(rows - AVAIL, 0.0), abs=1e-9)
+        assert rows == pytest.approx(AVAIL, rel=1e-12)
+        assert led["over"] == pytest.approx(0.0, abs=1e-9)
         assert led["days_winter_rows"] > 0.0
         assert led["days_summer_rows"] > 0.0
+
+
+def test_season_days() -> None:
+    """``acct-h`` (no budget): with ``season_days="full"`` (the default) each season has a
+    whole year of the farm persons' days, so the realised days exceed ``D N_f``; with
+    ``"annual"`` they are one budget."""
+    full = _two_seasons(False)
+    assert sum(full[0]["days"].values()) > 1.05 * AVAIL
+    for r in _two_seasons(False, "annual"):
+        assert sum(r["days"].values()) == pytest.approx(AVAIL, rel=1e-9)
+        assert r["days"]["rain"] > 0.0
+        assert r["days"]["millet"] > 0.0
+    with pytest.raises(ValueError, match="season_days"):
+        _two_seasons(False, "two")
 
 
 def test_policies(roots30: tuple[ret.Settlement, dict[str, Any]]) -> None:

@@ -537,6 +537,14 @@ class ProductionParams:
     its potential, the same reference labour), the summer economy likewise; each has its
     own labour shares (the summer ones in the state :data:`SUMMER_SHARES`), transition,
     output, ``K_f`` and ``K*``. Elsewhere nothing changes."""
+    season_days: str = "full"
+    """The days of the two seasons (``docs/p7-ret.md`` §2): ``"full"`` (the default, as
+    ``docs/p7-cap.md`` §2k): each season's labour is the farm persons' whole year, ``D`` days
+    each (the reference labour is ``ℓ P / D`` in every season), so a node's realised days can
+    reach ``2 D N_f``; ``"annual"``: one budget of ``D N_f`` days a year shared by the winter,
+    summer and year-round rows, each crop's days against its actual cultivation days
+    ``ℓ P`` (no two-season economy; no season lengths are assumed). The person-day
+    budget (``IntensityParams.budget``) is always ``"annual"``."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
@@ -1540,6 +1548,7 @@ class ProductionSystem(System):
         self._h_clear: Any = None
         self._budget_burn: dict[str, NDArray[np.float64]] | None = None
         self._budget_stock: dict[str, NDArray[np.float64]] | None = None
+        self._crop_days: Any = None
         self._land_extra: dict[str, Any] | None = None
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
@@ -2530,6 +2539,7 @@ class ProductionSystem(System):
         work = float(param(p.work_days))
         h_crop = np.clip(h[crops], 0.0, None).sum(axis=0)
         self._split = split
+        self._crop_days = h_crop * work
         self._h_clear = split[:, 0] * h_crop * work
         h_maint = split[:, 1] * h_crop * work
         avail = work * farm
@@ -2983,6 +2993,10 @@ class ProductionSystem(System):
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
         if self._swida or bud is not None:  # the seed field per crop
             self._seed_rows = np.where(crop_ok, (seed / n_ok)[None, :], 0.0)
+            if bud is not None:  # docs/p7-ret.md: no seed field without crop days
+                self._seed_rows = np.where(self._crop_days[None, :] > 0, self._seed_rows, 0.0)
+        if bud is not None:  # docs/p7-ret.md: no crop days, no planting (no land, no fire)
+            f = np.where(self._crop_days[None, :] > 0, f, 0.0)
         cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
         if self._swida and self._system_act is not None:  # only the land cleared
             f = self._system_act
@@ -3304,7 +3318,7 @@ class ProductionSystem(System):
             # the seed field is a household's first field: not charged
             seed_need = np.clip(seed - (p0 + f0), 0.0, None)
             free_seed = seed_need
-            if bud is not None and bud.seed == "paid":  # docs/p7-ret.md: funded like any
+            if bud is not None:  # docs/p7-ret.md: the seed field is funded like any land
                 free_seed = np.zeros_like(seed_need)
             new_paid = np.where(pay, np.clip(new - free_seed, 0.0, None), 0.0)
             free_new = new - new_paid
@@ -3324,7 +3338,7 @@ class ProductionSystem(System):
                         1.0 - param(self.params.rural_nonfarm)) * (pop - dw)  # fmt: skip
                     budget = np.minimum(budget, cp.season_share * work * farm)
             (r_back, r_tf, r_new), spent = fund(budget, (w_back, w_tf, w_new))
-            if bud is not None and bud.seed == "paid":
+            if bud is not None:
                 seed_paid = (np.minimum(new_paid, seed_need).sum(axis=0) * r_new) * om_ha
             wanted = w_back + w_tf + w_new
             # the land not cleared stays out of the system land: the year again on it
@@ -3340,11 +3354,11 @@ class ProductionSystem(System):
             new = new - new_paid * (1.0 - r_new)[None, :]
             # the returning fallow not cleared stays fallow
             lost_back = np.where(pay, back * (1.0 - r_back)[None, :], 0.0)
-            lost_all = lost_back
+            # the unfunded return is not cleared at all; the part that left cropping again
+            # within the year is fallow already (docs/p7-swidA.md 訂正 2026-12-25: it was
+            # capped by the land still cropped and the rest counted as cleared and burned)
+            back = back - lost_back
             lost_back = np.minimum(lost_back, cropped)
-            # docs/p7-ret.md: the unfunded return is not cleared at all (the part that left
-            # cropping again within the year is fallow already, not burned)
-            back = back - (lost_all if bud is not None else lost_back)
             cropped = cropped - lost_back
             fallow = fallow + lost_back
         system_act = cropped + fallow
@@ -3619,7 +3633,10 @@ class ProductionSystem(System):
                 0.0,
             )
         season = None
-        if p.seasons is not None:  # two seasons where a node has both (docs/p7-cap.md §2k)
+        if p.season_days not in ("full", "annual"):
+            raise ValueError(f"season_days must be 'full' or 'annual', got {p.season_days!r}")
+        two_seasons = p.season_days == "full" and self._budget is None
+        if p.seasons is not None and two_seasons:  # docs/p7-cap.md §2k (docs/p7-ret.md §2)
             season = self._seasonal(ctx, lam, ref, alpha, farm, shares, rates)
             if season is not None:
                 o = season.nodes

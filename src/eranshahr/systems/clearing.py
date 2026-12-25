@@ -34,8 +34,10 @@ the intensity ``H_maint``, the crops' cultivation ``H_cult,i`` and the other liv
 enterprise's (clearing, upkeep and cultivation together); the state :data:`LAND_SPLIT` holds
 the clearing's and the upkeep's fractions of it. The settlements stay ``N_f / m`` (their
 count and territory), the centre intensity's labour is ``H_maint / (D N_f)`` of ``m``, the
-clearing is funded from ``H_clear`` only (the unspent days are idle) and the cultivation's
-reference labour is ``(1 - s_land) ℓ P``. The realised days are kept in
+clearing is funded from ``H_clear`` only (the unspent days are idle; the seed field too: no
+land and no fire without days) and the cultivation's reference labour is ``(1 - s_land) ℓ P``.
+Where ``ProductionParams.seasons`` gives two seasons, the year's days are one budget (no
+season gets a whole year of days). The realised days are kept in
 :data:`BUDGET_LEDGER`.
 """
 
@@ -126,9 +128,9 @@ LEDGER_COLUMNS: Final = (
     "days_summer_rows",  # ... of the summer-season rows
     "days_year_rows",  # ... of the year-round rows (counted once)
     "over",  # realised days beyond D N_f (> 0 only where two seasons each get a year)
-    "seed_free_ha",  # new seed-field land opened without clearing days (exempt)
+    "seed_free_ha",  # new seed-field land opened without clearing days (0: paid)
     "seed_paid_ha",  # new seed-field land funded from H_clear
-    "fire_seed",  # Γ of the exempt seed field (share of Ω per year)
+    "fire_seed",  # Γ of seed-field land opened without days (0 with the budget)
     "fire_paid",  # Γ of the land cleared with days (share of Ω per year)
     "infield_stock",  # Σ A ds of the settlements' discs over Ω (the intensity's land)
 )
@@ -321,17 +323,11 @@ class BudgetParams:
     season_cap: bool = True
     """``H_clear`` is spent within the clearing season, at most ``s_c D N_f`` days (the rest
     idle); ``False``: no seasonal cap."""
-    seed: str = "exempt"
-    """The seed field (one household's first field): ``"exempt"`` (cleared without days,
-    as before; recorded apart in :data:`BUDGET_LEDGER`) or ``"paid"`` (its new land is
-    funded from ``H_clear`` like any other)."""
     initial: tuple[float, float] | None = None
     """``(f_c, f_m)`` where :data:`LAND_SPLIT` is not in the state; ``None``: the state
     must hold it (no default value is assumed)."""
 
     def __post_init__(self) -> None:
-        if self.seed not in ("exempt", "paid"):
-            raise ValueError(f"seed must be 'exempt' or 'paid', got {self.seed!r}")
         for k, v in self.land_share.items():
             if not 0 <= v < 1:
                 raise ValueError(f"land_share[{k!r}] must be in [0, 1), got {v}")

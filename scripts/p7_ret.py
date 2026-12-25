@@ -140,10 +140,10 @@ class FixedTools(System):
 
 
 def production_params(budget: BudgetParams | None, *, veg_split: bool = True,
-                      transfer: bool = True) -> Any:  # fmt: skip
+                      transfer: bool = True, season_days: str = "full") -> Any:  # fmt: skip
     """``acct-h``'s production (``p7_burn``) on one settlement: active nodes off, the budget
-    ``budget`` (``None``: ``acct-h`` itself), ``V_n``/``V_r`` (``veg_split``) and the fallow
-    passed between rules (``transfer``)."""
+    ``budget`` (``None``: ``acct-h`` itself), ``V_n``/``V_r`` (``veg_split``), the fallow
+    passed between rules (``transfer``) and ``ProductionParams.season_days``."""
     import p7_burn
 
     sc, _ = p7_burn.scenario("acct-h")
@@ -154,7 +154,7 @@ def production_params(budget: BudgetParams | None, *, veg_split: bool = True,
         bp = dataclasses.replace(ip.burn, split_vegetation=veg_split)
         ip = dataclasses.replace(ip, budget=budget, fallow=fp, burn=bp)
     cl = dataclasses.replace(pp.cropland, intensity=ip)
-    return dataclasses.replace(pp, active_nodes=False, cropland=cl)
+    return dataclasses.replace(pp, active_nodes=False, cropland=cl, season_days=season_days)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -171,9 +171,10 @@ class Settlement:
         default_factory=lambda: BudgetParams(land_share=LAND_SHARE)
     )
     climate: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    season_days: str = "full"
 
     def params(self) -> Any:
-        return production_params(self.budget)
+        return production_params(self.budget, season_days=self.season_days)
 
     def world(self) -> World:
         return world(self.land_km2, **self.climate)
@@ -500,7 +501,8 @@ def ne_moves(other: str) -> dict[str, tuple[str, dict[str, float]]]:
 
 def run_grid() -> dict[str, Any]:
     """docs/p7-ret.md §5: the roots settlement after 30 years and the Near-East winter crop
-    settlement from virgin land at three crop shares, three clearing set-ups."""
+        settlement from virgin land at three crop shares, on forest and on open land (the seed
+    field paid in clearing days)."""
     out: dict[str, Any] = {"horizons": HORIZONS, "betas": BETAS}
     roots = roots_settlement()
     sh = base_shares(roots, "roots", 0.57)
@@ -509,11 +511,8 @@ def run_grid() -> dict[str, Any]:
     out["roots"] = compare(dataclasses.replace(roots, t0=roots.t0 + 30), x30, ROOTS_MOVES,
                            (10.0, 100.0))  # fmt: skip
     out["ne"] = {}
-    for label, open_land, seed in (("exempt", False, "exempt"), ("paid-forest", False, "paid"),
-                                   ("paid-open", True, "paid")):  # fmt: skip
+    for label, open_land in (("forest", False), ("open", True)):
         ne = ne_settlement(open_land)
-        assert ne.budget is not None
-        ne = dataclasses.replace(ne, budget=dataclasses.replace(ne.budget, seed=seed))
         other = "pastoral"
         for cs in NE_CROP_SHARES:
             sh = base_shares(ne, "rain", cs)
