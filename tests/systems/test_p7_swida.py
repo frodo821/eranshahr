@@ -30,6 +30,7 @@ from eranshahr.engine.system import param
 from eranshahr.mesh.spec import rectangle_mesh
 from eranshahr.systems import ProductionParams, ProductionSystem
 from eranshahr.systems.clearing import (
+    CLEARED_BACK,
     CLEARED_NEW,
     CLEARING_LABOUR,
     CLEARING_SHARE,
@@ -149,7 +150,8 @@ KEYS = (INTENSITY, CROPPED, FALLOW, FERTILITY, VEGETATION, OMEGA, CLEARING_LABOU
 
 def settle_tools(ip: IntensityParams, iron: bool, years: int = 10,
                  keys: tuple[str, ...] = ("roots",),
-                 switch: Any = None) -> list[dict[str, np.ndarray]]:  # fmt: skip
+                 switch: Any = None,
+                 keys_out: tuple[str, ...] = KEYS) -> list[dict[str, np.ndarray]]:  # fmt: skip
     w = settlement_world()
     pp = ProductionParams(livelihoods=WORLD_LIVELIHOODS, world=WorldLandParams(),
                           cropland=CroplandParams(intensity=ip), crop_knowledge=True)  # fmt: skip
@@ -161,7 +163,7 @@ def settle_tools(ip: IntensityParams, iron: bool, years: int = 10,
     out = []
     for t in range(1, years + 1):
         sim.run(until=float(t))
-        rec = {k: np.array(sim.state[k].value, dtype=np.float64) for k in KEYS}
+        rec = {k: np.array(sim.state[k].value, dtype=np.float64) for k in keys_out}
         rec["mass"] = np.asarray(w.mass, dtype=np.float64)
         out.append(rec)
     return out
@@ -243,6 +245,22 @@ def test_settlement_first_ten_years_swa(iron: bool) -> None:
     assert max(row[1] for row in got) < 0.2 * max(base_new)  # the 391 ha chain is cut
     if not iron:  # stone: about 435 days/ha, the season of 100 persons ~ 9.6 ha a year
         assert max(row[1] for row in got) < 9.6 + 1.0
+
+
+def test_unfunded_fallow_return_is_neither_cleared_nor_burned() -> None:
+    """``docs/p7-swidA.md`` 訂正 (2026-12-25): with (almost) no clearing days a fallow return
+    is not funded and stays fallow. The old code capped the unfunded return by the land still
+    cropped, so once the crop was gone the whole return counted as cleared and burned every
+    year (θ ≈ 0.003 with no crop and no clearing days)."""
+    keys = (*KEYS, CLEARED_BACK)
+    for iron in (False, True):
+        ip = swidden(clearing=ClearingParams(season_share=1e-9))
+        recs = settle_tools(ip, iron, years=14, keys_out=keys)
+        for r in recs[8:]:
+            assert ha(r, CROPPED) < 1e-6
+            assert float(r[CLEARING_LABOUR][0]) < 1e-3
+            assert float(r[CLEARED_BACK][0]) < 1e-6
+            assert float(r[FERTILITY][0]) < 1e-6
 
 
 def test_switch_crop_with_transfer() -> None:

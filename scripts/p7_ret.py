@@ -1,0 +1,757 @@
+"""P7 ret (docs/p7-ret.md): the returns of a person-day moved between tasks in one settlement
+(``docs/p7-returns-review.md`` §2.4) with the person-day budget
+(:class:`~eranshahr.systems.clearing.BudgetParams`, off by default in the model). Diagnostics
+on one settlement, nothing tuned.
+
+    uv run python scripts/p7_ret.py grid <out.json>      # the β / T / π grid (docs/p7-ret.md §5)
+
+**The settlement**: production alone on a small mesh (every node the same settlement; node 0
+is read), population, climate, knowledge and tools fixed, the P7 main setting ``acct-h``'s
+production (``p7_burn.scenario("acct-h")``) with the budget on. Each year is its own
+:class:`~eranshahr.engine.Simulation` started from the previous year's state, so a branch is
+a copy of the state with this year's allocation changed.
+
+**Q and G** (``docs/p7-returns-review.md`` §2.4): ``Q_T(X, u) = Σ_{k<T} β^k Y(X_k, u_k)`` with
+the terminal value 0, ``Y`` the sum of every livelihood's average-year net output at the
+settlement (kg/yr), ``u_0 = u`` and ``u_k`` (k ≥ 1) from the decision rule ``π``:
+``"replicator"`` (the labour transition of the model; the clearing and upkeep fractions of the
+crop enterprise held) or ``"hold"`` (the year-0 allocation every year).
+``G_{i←j}(Δ) = (Q_T(X, u + Δ (e_i - e_j)) - Q_T(X, u)) / Δ`` (kg per person-day); a joint entry
+moves ``Δ`` from ``j`` into clearing, upkeep and cultivation in given proportions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT, ROOT / "scripts"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import numpy as np  # noqa: E402
+
+from eranshahr.data.domestication import KNOWLEDGE_KEYS  # noqa: E402
+from eranshahr.engine import Simulation, System  # noqa: E402
+from eranshahr.layers import ConstantLayer, LayerSet  # noqa: E402
+from eranshahr.mesh.spec import rectangle_mesh  # noqa: E402
+from eranshahr.state.world import World  # noqa: E402
+from eranshahr.systems.agriculture import KnownCrops  # noqa: E402
+from eranshahr.systems.clearing import (  # noqa: E402
+    BUDGET_LEDGER,
+    CLEARED_BACK,
+    CLEARED_NEW,
+    LAND_SPLIT,
+    LEDGER_COLUMNS,
+    BudgetParams,
+)
+from eranshahr.systems.common import (  # noqa: E402
+    KNOWN_CROPS,
+    LABOUR_SHARES,
+    LIVELIHOODS,
+    POPULATION,
+)
+from eranshahr.systems.cropland import INTENSITY  # noqa: E402
+from eranshahr.systems.fallow import (  # noqa: E402
+    CROPPED,
+    FALLOW,
+    FERTILITY,
+    OMEGA,
+    VEGETATION,
+)
+from eranshahr.systems.knowledge import KNOWN_TOOLS, KnownKeys  # noqa: E402
+from eranshahr.systems.livelihoods_world import WORLD_LIVELIHOODS  # noqa: E402
+
+LAND_SHARE: dict[str, float] = {
+    "roots": 0.15, "milpa": 0.15, "dates": 0.0,
+    **dict.fromkeys(("rain", "canal", "stream", "qanat", "paddy", "millet", "andean"), 0.2),
+}  # fmt: skip
+"""``s_land`` of ``docs/p7-swidA.md`` §2.3 (roots supported, milpa and the permanent fields
+range only, dates 【仮置】): the land work's share of ``ℓ_i``, used as the reference unit."""
+
+NAMES = tuple(lv.name for lv in WORLD_LIVELIHOODS)
+CROPS = tuple(lv.name for lv in WORLD_LIVELIHOODS if lv.labour_days is not None)
+CROP_ROW = np.array([lv.labour_days is not None for lv in WORLD_LIVELIHOODS])
+CLIMATE = {"temperature": 18.0, "precipitation": 550.0, "cropland_fraction": 0.0,
+           "irrigated_fraction": 0.0}  # fmt: skip
+"""The generic test climate of ``tests/systems/systems_support.py`` (winter cereals grow)."""
+H = 100_000.0
+
+
+def world(land_km2: float, **values: float) -> World:
+    """Two nodes of a rectangle mesh (the settlement tests' mesh), the node land ``land_km2``
+    and constant layers."""
+    mesh = rectangle_mesh((0.0, 0.0, 2 * H, H), 2, 1)
+    base = World(mesh, LayerSet.of(ConstantLayer("land_fraction", 1.0)), {}, ())
+    mass = float(np.asarray(base.mass)[0])
+    kw = {**CLIMATE, "elevation": 200.0, **values, "land_fraction": land_km2 * 1e6 / mass}
+    return World(mesh, LayerSet.of(*(ConstantLayer(k, v) for k, v in kw.items())), {}, ())
+
+
+class FixedKnowledge(System):
+    """The crop knowledge, the same at every node."""
+
+    name = "knowledge"
+    outputs = (KNOWN_CROPS,)
+
+    def __init__(self, keys: Sequence[str]) -> None:
+        super().__init__()
+        self.keys = tuple(keys)
+
+    def initialize(self, ctx: Any) -> Any:
+        n = ctx.mesh.n_nodes
+        known = np.zeros((n, len(KNOWLEDGE_KEYS)), dtype=bool)
+        for k in self.keys:
+            known[:, KNOWLEDGE_KEYS.index(k)] = True
+        since = np.where(known, ctx.t, np.nan)
+        return {KNOWN_CROPS: KnownCrops(tuple(KNOWLEDGE_KEYS), known, since)}
+
+    def run(self, ctx: Any) -> Any:
+        return {}
+
+
+class FixedTools(System):
+    """The tool knowledge, the same at every node: iron usable or not."""
+
+    name = "tools"
+    outputs = (KNOWN_TOOLS,)
+
+    def __init__(self, iron: bool) -> None:
+        super().__init__()
+        self.iron = iron
+
+    def initialize(self, ctx: Any) -> Any:
+        n = ctx.mesh.n_nodes
+        k = np.zeros((n, 3), dtype=bool)
+        k[:, 2] = self.iron
+        since = np.where(k, ctx.t, np.nan)
+        return {KNOWN_TOOLS: KnownKeys(("copper", "bronze", "iron"), k, since, k.copy(),
+                                       since.copy())}  # fmt: skip
+
+    def run(self, ctx: Any) -> Any:
+        return {}
+
+
+def production_params(budget: BudgetParams | None, *, veg_split: bool = True,
+                      transfer: bool = True, season_days: str = "full") -> Any:  # fmt: skip
+    """``acct-h``'s production (``p7_burn``) on one settlement: active nodes off, the budget
+    ``budget`` (``None``: ``acct-h`` itself), ``V_n``/``V_r`` (``veg_split``), the fallow
+    passed between rules (``transfer``) and ``ProductionParams.season_days``."""
+    import p7_burn
+
+    sc, _ = p7_burn.scenario("acct-h")
+    pp = object.__new__(sc).system_params(None)["production"]
+    ip = pp.cropland.intensity
+    if budget is not None:
+        fp = dataclasses.replace(ip.fallow, transfer=transfer)
+        bp = dataclasses.replace(ip.burn, split_vegetation=veg_split)
+        ip = dataclasses.replace(ip, budget=budget, fallow=fp, burn=bp)
+    cl = dataclasses.replace(pp.cropland, intensity=ip)
+    return dataclasses.replace(pp, active_nodes=False, cropland=cl, season_days=season_days)
+
+
+@dataclasses.dataclass(frozen=True)
+class Settlement:
+    """One settlement (module docstring): ``farm`` farm persons on ``land_km2``, ``keys``
+    known, iron or stone, from model year ``t0``."""
+
+    keys: tuple[str, ...]
+    farm: float = 100.0
+    land_km2: float = 28.0
+    iron: bool = False
+    t0: float = 0.0
+    budget: BudgetParams | None = dataclasses.field(
+        default_factory=lambda: BudgetParams(land_share=LAND_SHARE)
+    )
+    climate: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    season_days: str = "full"
+
+    def params(self) -> Any:
+        return production_params(self.budget, season_days=self.season_days)
+
+    def world(self) -> World:
+        return world(self.land_km2, **self.climate)
+
+    def population(self) -> float:
+        from eranshahr.engine.system import param
+
+        sigma = float(param(self.params().rural_nonfarm))
+        return self.farm / (1.0 - sigma)
+
+    def virgin(self, shares: np.ndarray, split: tuple[float, float]) -> dict[str, Any]:
+        """A new settlement on virgin land with this allocation (``shares`` ``(K,)``)."""
+        w = self.world()
+        n = w.mesh.n_nodes
+        k = len(CROPS)
+        out: dict[str, Any] = {
+            POPULATION: np.full(n, self.population()),
+            INTENSITY: np.zeros(n), CROPPED: np.zeros((n, k)), FALLOW: np.zeros((n, k)),
+            VEGETATION: np.ones(n), LABOUR_SHARES: np.tile(shares, (n, 1)),
+        }  # fmt: skip
+        if self.budget is not None:
+            out[LAND_SPLIT] = np.tile(np.asarray(split, dtype=np.float64), (n, 1))
+        return out
+
+    def step(self, state: Mapping[str, Any], t: float) -> tuple[dict[str, Any], dict[str, Any]]:
+        """One year from ``state`` at ``t``: the state after it and node 0's record."""
+        from eranshahr.systems import ProductionSystem
+
+        w = self.world()
+        prod = ProductionSystem(self.params())
+        systems = [FixedKnowledge(self.keys), FixedTools(self.iron), prod]
+        sim = Simulation(w, systems, t0=t, t1=t + 1.0, seed=0, initial=dict(state))
+        sim.run()
+        new = {k: _copy(v.value) for k, v in sim.state.items()}
+        return new, record(new, w, self.land_km2 * 1e6 / float(np.asarray(w.mass)[0]))
+
+
+def _copy(v: Any) -> Any:
+    return v.copy() if isinstance(v, np.ndarray) else v
+
+
+def record(after: Mapping[str, Any], w: World, lf: float) -> dict[str, Any]:
+    """Node 0's year: the outputs, labour (person-days), land (ha), the hunters' and the
+    herds' land (shares of the node), ``A₀``, ``θ`` and the ledger."""
+    lv = after[LIVELIHOODS]
+    work = 100.0
+    mass = float(np.asarray(w.mass)[0])
+    om = float(np.asarray(after[OMEGA])[0]) if OMEGA in after else 1.0
+    p_sh = float(np.asarray(after[CROPPED])[0].sum() * om)
+    f_sh = float(np.asarray(after[FALLOW])[0].sum() * om)
+    out: dict[str, Any] = {
+        "Y": float(np.asarray(lv.output)[:, 0].sum()),
+        "output": {nm: float(np.asarray(lv.output)[k, 0]) for k, nm in enumerate(NAMES)},
+        "days": {nm: float(np.asarray(lv.labour)[k, 0]) * work for k, nm in enumerate(NAMES)},
+        "cropped_ha": p_sh * mass / 1e4,
+        "fallow_ha": f_sh * mass / 1e4,
+        "cropped_share": p_sh,
+        "system_share": p_sh + f_sh,
+        # acct-h: the hunters' land lf - P (w_F = 1), the herds' lf - c (shares of the node)
+        "hunt_land": lf - p_sh,
+        "herd_land": lf - p_sh - f_sh,
+        "A0": float(np.asarray(after[INTENSITY])[0]),
+        "theta": float(np.asarray(after[FERTILITY])[0]),
+        "vegetation": float(np.asarray(after[VEGETATION])[0]),
+    }
+    for key in (CLEARED_NEW, CLEARED_BACK):
+        if key in after:
+            out[key] = float(np.asarray(after[key])[0])
+    if BUDGET_LEDGER in after:
+        row = np.asarray(after[BUDGET_LEDGER])[0]
+        out["ledger"] = {c: float(row[i]) for i, c in enumerate(LEDGER_COLUMNS)}
+    return out
+
+
+# -- allocations ------------------------------------------------------------------------
+
+
+def allocation(state: Mapping[str, Any], farm: float, work: float = 100.0) -> dict[str, float]:
+    """The year's chosen allocation in ``state`` at node 0 (person-days): ``"clear"``,
+    ``"maint"``, each crop's cultivation and each other livelihood."""
+    s = np.asarray(state[LABOUR_SHARES], dtype=np.float64)[0]
+    split = np.asarray(state[LAND_SPLIT], dtype=np.float64)[0]
+    days = s * farm * work
+    crop = float(days[CROP_ROW].sum())
+    out = {"clear": float(split[0]) * crop, "maint": float(split[1]) * crop}
+    cult = 1.0 - float(split.sum())
+    for k, nm in enumerate(NAMES):
+        out[nm] = float(days[k]) * (cult if CROP_ROW[k] else 1.0)
+    return out
+
+
+def with_allocation(state: Mapping[str, Any], u: Mapping[str, float], farm: float,
+                    work: float = 100.0) -> dict[str, Any]:  # fmt: skip
+    """``state`` with the allocation ``u`` (person-days, :func:`allocation`'s keys) at every
+    node. A crop enterprise without cultivation keeps last year's crop proportions."""
+    total = farm * work
+    cult = np.array([u[nm] for nm in NAMES])
+    crop_land = u["clear"] + u["maint"]
+    crop_cult = float(cult[CROP_ROW].sum())
+    crop = crop_land + crop_cult
+    s = np.where(CROP_ROW, 0.0, cult) / total
+    if crop > 0:
+        if crop_cult > 0:
+            w = np.where(CROP_ROW, cult, 0.0) / crop_cult
+        else:
+            prev = np.asarray(state[LABOUR_SHARES], dtype=np.float64)[0]
+            pc = np.where(CROP_ROW, prev, 0.0)
+            w = pc / pc.sum() if pc.sum() > 0 else np.where(CROP_ROW, 1.0, 0.0) / CROP_ROW.sum()
+        s = s + w * crop / total
+        split = np.array([u["clear"] / crop, u["maint"] / crop])
+    else:
+        split = np.asarray(state[LAND_SPLIT], dtype=np.float64)[0]
+    if abs(s.sum() - 1.0) > 1e-9:
+        raise ValueError(
+            f"the allocation must use the year's {total} person-days: {s.sum() * total}"
+        )
+    out = dict(state)
+    n = np.asarray(state[LABOUR_SHARES]).shape[0]
+    out[LABOUR_SHARES] = np.tile(s, (n, 1))
+    out[LAND_SPLIT] = np.tile(split, (n, 1))
+    return out
+
+
+def moved(u: Mapping[str, float], delta: float, into: Mapping[str, float],
+          source: str) -> dict[str, float] | None:  # fmt: skip
+    """``u`` with ``delta`` person-days moved from ``source`` into ``into`` (proportions summing
+    to 1); ``None`` if the source has fewer days."""
+    if u[source] < delta - 1e-12:
+        return None
+    out = dict(u)
+    out[source] -= delta
+    for k, f in into.items():
+        out[k] += f * delta
+    return out
+
+
+# -- paths, Q and G ---------------------------------------------------------------------
+
+
+POLICIES = ("open-loop", "closed-loop-base", "replicator", "replicator-held", "hold")
+"""``π`` from year 1 (``docs/p7-ret.md`` §1.5). The labour shares are state (the replicator's
+inertia), so a one-year move carries forward the physical state (``P, F, V, θ, A``) and the
+moved shares themselves; the rules differ in the latter.
+
+- ``"open-loop"`` (main): the baseline path's allocations ``u_k`` (shares and land split)
+  every year from year 1; only the physical state differs.
+- ``"closed-loop-base"`` (sensitivity): from year 1 the replicator from the baseline path's
+  shares ``s_1`` (and its land split ``f̄``): the rule reacts to the changed physical state
+  without the moved shares' inertia.
+- ``"replicator"``: the replicator on the branch's own shares, the land split set to ``f̄``.
+- ``"replicator-held"``: the same with each branch's year-0 land split kept.
+- ``"hold"``: each branch's year-0 shares and land split every year.
+
+The baseline path itself always follows ``"replicator"``."""
+PLAN_KEYS = (LABOUR_SHARES, LAND_SPLIT)
+
+
+def path(sett: Settlement, state: Mapping[str, Any], t: float, years: int,
+         policy: str = "replicator", split: Any = None,
+         plan: Sequence[Mapping[str, Any]] | None = None,
+         ) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
+    """``years`` years from ``state`` at ``t`` under ``policy`` (:data:`POLICIES`; ``split``
+    the rule's ``f̄``, ``None``: the state's; ``plan`` the baseline path's allocations at the
+    start of each year, :func:`plan_of`, for the two baseline rules): the records (each with
+    ``"alloc"``, the allocation the year used) and the end state."""
+    if policy not in POLICIES:
+        raise ValueError(f"policy must be one of {POLICIES}, got {policy!r}")
+    if policy in ("open-loop", "closed-loop-base") and (plan is None or len(plan) < years):
+        raise ValueError(f"{policy} needs the baseline plan of {years} years")
+    held = {k: _copy(state[k]) for k in PLAN_KEYS if k in state}
+    f_bar = held.get(LAND_SPLIT) if split is None else split
+    recs = []
+    cur = dict(state)
+    for k in range(years):
+        alloc = {key: _copy(cur[key]) for key in PLAN_KEYS if key in cur}
+        cur, rec = sett.step(cur, t + k)
+        rec["alloc"] = alloc
+        recs.append(rec)
+        nxt = k + 1
+        if policy == "hold":
+            cur.update({key: _copy(v) for key, v in held.items()})
+        elif policy == "open-loop" or (policy == "closed-loop-base" and nxt == 1):
+            assert plan is not None
+            if nxt < len(plan):
+                cur.update({key: _copy(v) for key, v in plan[nxt].items()})
+        elif policy in ("replicator", "closed-loop-base") and f_bar is not None:
+            cur[LAND_SPLIT] = _copy(f_bar)
+    return recs, cur
+
+
+def plan_of(recs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The allocations a path used, year by year (its records' ``"alloc"``)."""
+    return [dict(r["alloc"]) for r in recs]
+
+
+def q_value(y: Sequence[float], horizon: int, beta: float) -> float:
+    """``Σ_{k<T} β^k Y_k`` (terminal value 0)."""
+    ys = np.asarray(y[:horizon], dtype=np.float64)
+    if len(ys) < horizon:
+        raise ValueError(f"the path has {len(ys)} years, need {horizon}")
+    return float((ys * beta ** np.arange(horizon)).sum())
+
+
+def gains(y_base: Sequence[float], y_new: Sequence[float], delta: float,
+          horizons: Sequence[int], betas: Sequence[float]) -> dict[str, float]:  # fmt: skip
+    """``G = (Q_T(new) - Q_T(base)) / Δ`` for every ``T`` and ``β`` (keys ``"T=…,b=…"``)."""
+    return {f"T={h},b={b}": (q_value(y_new, h, b) - q_value(y_base, h, b)) / delta
+            for h in horizons for b in betas}  # fmt: skip
+
+
+# -- the grid (docs/p7-ret.md §5) --------------------------------------------------------
+
+HORIZONS = (1, 10, 29, 60)
+"""``T``: this year, ten years, one fallow cycle (``τ_p + τ_f`` ≈ 2 + 26.9 ≈ 29 years for
+roots, ``docs/p7-acct.md`` §2.3) and two cycles."""
+BETAS = (1.0, 0.97, 0.95)
+
+
+def ne_settlement(open_land: bool = False) -> Settlement:
+    """Winter cereals and livestock, 100 farm persons on ``π d_max²`` (one settlement, its
+    territory the whole land), stone, at -7,000 (the winter cereals' yield ramp)."""
+    clim = {"swida_open_share": 1.0} if open_land else {}
+    bud = BudgetParams(land_share=LAND_SHARE, clearing=_clearing(open_land))
+    return Settlement(("winter_cereals", "livestock"), land_km2=float(np.pi * 25.0),
+                      t0=-7000.0, budget=bud, climate=clim)  # fmt: skip
+
+
+def _clearing(open_land: bool) -> Any:
+    from eranshahr.systems.clearing import ClearingParams
+
+    return ClearingParams(open_layer="swida_open_share") if open_land else ClearingParams()
+
+
+def roots_settlement() -> Settlement:
+    """Roots, 100 farm persons on 28 km² at 25 °C and 2,000 mm (the settlement of
+    ``docs/p7-qualitative-review.md`` §2.1 and ``tests/systems/test_p7_acct.py``), stone."""
+    return Settlement(("roots",), land_km2=28.0,
+                      climate={"temperature": 25.0, "precipitation": 2000.0})  # fmt: skip
+
+
+def base_shares(sett: Settlement, crop: str, crop_share: float) -> np.ndarray:
+    """``crop_share`` on ``crop`` and the rest on the other livelihoods with land, split as the
+    model's own allocation of a settlement without crops (one year of the labour transition
+    from the equal-marginal-product start)."""
+    st = sett.virgin(np.zeros(len(NAMES)), (0.0, 0.0))
+    st.pop(LABOUR_SHARES)
+    new, _ = sett.step(st, sett.t0)
+    lv = new[LIVELIHOODS]
+    lab = np.asarray(lv.labour)[:, 0].copy()
+    lab[CROP_ROW] = 0.0
+    other = lab / lab.sum()
+    s: np.ndarray = (1.0 - crop_share) * other
+    s[NAMES.index(crop)] += crop_share
+    return s
+
+
+def run_branch(sett: Settlement, x: Mapping[str, Any], u: Mapping[str, float], years: int,
+               policy: str, plan: Sequence[Mapping[str, Any]] | None = None,
+               ) -> list[dict[str, Any]]:  # fmt: skip
+    """The path from ``x`` with this year's allocation ``u``; the rule's ``f̄`` is ``x``'s;
+    ``plan`` the baseline path's allocations (the two baseline rules)."""
+    f_bar = _copy(x[LAND_SPLIT]) if LAND_SPLIT in x else None
+    recs, _ = path(sett, with_allocation(x, u, sett.farm), sett.t0, years, policy, f_bar, plan)
+    return recs
+
+
+def _terminal(y: Sequence[float], horizon: int, beta: float) -> float:
+    """The perpetuity of year ``T``'s output, ``β^T Y_T / (1 - β)`` (a contrast to 0)."""
+    return 0.0 if beta >= 1.0 else float(beta**horizon * y[horizon] / (1.0 - beta))
+
+
+Moves = Mapping[str, tuple[str, Mapping[str, float]]]
+
+
+def compare(sett: Settlement, x: Mapping[str, Any], moves: Moves,
+            deltas: Sequence[float], policies: Sequence[str] = POLICIES,
+            years: int = 61) -> dict[str, Any]:  # fmt: skip
+    """``G`` of each move (name → (source, proportions into)) and ``Δ`` from the state ``x``
+    (its own allocation the base), every ``T``, ``β`` and ``π``; with the year-0 ledger of
+    each branch and the crop share of the path."""
+    u = allocation(x, sett.farm)
+    out: dict[str, Any] = {"u": u, "policies": {}}
+    baseline = run_branch(sett, x, u, years, "replicator")
+    plan = plan_of(baseline)
+    for pol in policies:
+        base = baseline if pol in ("open-loop", "closed-loop-base", "replicator") else (
+            run_branch(sett, x, u, years, pol))  # fmt: skip
+        yb = [r["Y"] for r in base]
+        res: dict[str, Any] = {"base": summary(base), "moves": {}}
+        for name, (src, into) in moves.items():
+            for d in deltas:
+                un = moved(u, d, into, src)
+                key = f"{name}|{d:g}"
+                if un is None:
+                    res["moves"][key] = None
+                    continue
+                recs = run_branch(sett, x, un, years, pol, plan)
+                yn = [r["Y"] for r in recs]
+                g0 = gains(yb, yn, d, HORIZONS, BETAS)
+                gt = {f"T={h},b={b}": g0[f"T={h},b={b}"]
+                      + (_terminal(yn, h, b) - _terminal(yb, h, b)) / d
+                      for h in HORIZONS for b in BETAS if b < 1.0}  # fmt: skip
+                dy = [a - b for a, b in zip(yn, yb, strict=True)]
+                res["moves"][key] = {"G": g0, "G_perpetuity": gt, "path": summary(recs), "dY": dy}
+        out["policies"][pol] = res
+    return out
+
+
+def summary(recs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Year 0's ledger, outputs and land, and the crop share and output along the path."""
+    r0 = recs[0]
+    crop = [sum(r["days"][c] for c in CROPS) / sum(r["days"].values()) for r in recs]
+    keep = ("Y", "cropped_ha", "fallow_ha", "A0", "theta", "hunt_land", "herd_land",
+            CLEARED_NEW, CLEARED_BACK)  # fmt: skip
+    return {
+        "year0": {
+            **{k: r0.get(k) for k in keep},
+            "ledger": r0.get("ledger"),
+            "output": {k: v for k, v in r0["output"].items() if v},
+            "days": {k: v for k, v in r0["days"].items() if v},
+        },
+        "crop_share": [crop[k] for k in (0, 1, 9, 28, len(crop) - 1)],
+        "Y": [recs[k]["Y"] for k in (0, 1, 9, 28, len(recs) - 1)],
+        "cropped_ha": [recs[k]["cropped_ha"] for k in (0, 1, 9, 28, len(recs) - 1)],
+    }
+
+
+ROOTS_MOVES: dict[str, tuple[str, dict[str, float]]] = {
+    "clear<-hunter": ("hunter", {"clear": 1.0}),
+    "maint<-hunter": ("hunter", {"maint": 1.0}),
+    "roots<-hunter": ("hunter", {"roots": 1.0}),
+    "hunter<-clear": ("clear", {"hunter": 1.0}),
+    "hunter<-maint": ("maint", {"hunter": 1.0}),
+    "hunter<-roots": ("roots", {"hunter": 1.0}),
+    "maint<-roots": ("roots", {"maint": 1.0}),
+    "clear<-roots": ("roots", {"clear": 1.0}),
+}
+"""The roots settlement's moves (``i<-j``)."""
+
+
+def ne_moves(other: str) -> dict[str, tuple[str, dict[str, float]]]:
+    """The Near-East moves: the upkeep from each source (``docs/p7-returns-review.md`` §4 2),
+    cultivation and clearing alone, and the joint entry from ``other``."""
+    s = LAND_SHARE["rain"]
+    return {
+        "maint<-rain": ("rain", {"maint": 1.0}),
+        "maint<-clear": ("clear", {"maint": 1.0}),
+        "maint<-hunter": ("hunter", {"maint": 1.0}),
+        f"maint<-{other}": (other, {"maint": 1.0}),
+        f"rain<-{other}": (other, {"rain": 1.0}),
+        f"clear<-{other}": (other, {"clear": 1.0}),
+        f"joint(1/3)<-{other}": (other, {"clear": 1 / 3, "maint": 1 / 3, "rain": 1 / 3}),
+        f"joint(s_land)<-{other}": (other, {"clear": s / 2, "maint": s / 2, "rain": 1.0 - s}),
+    }
+
+
+def run_grid() -> dict[str, Any]:
+    """docs/p7-ret.md §5: the roots settlement after 30 years and the Near-East winter crop
+        settlement from virgin land at three crop shares, on forest and on open land (the seed
+    field paid in clearing days)."""
+    out: dict[str, Any] = {"horizons": HORIZONS, "betas": BETAS}
+    roots = roots_settlement()
+    sh = base_shares(roots, "roots", 0.57)
+    _, x = path(roots, roots.virgin(sh, (0.075, 0.075)), roots.t0, 30)
+    x30 = dict(x)
+    out["roots"] = compare(dataclasses.replace(roots, t0=roots.t0 + 30), x30, ROOTS_MOVES,
+                           (10.0, 100.0))  # fmt: skip
+    out["ne"] = {}
+    for label, open_land in (("forest", False), ("open", True)):
+        ne = ne_settlement(open_land)
+        other = "pastoral"
+        for cs in NE_CROP_SHARES:
+            sh = base_shares(ne, "rain", cs)
+            x0 = ne.virgin(sh, (0.1, 0.1))
+            out["ne"][f"{label}|{cs:g}"] = compare(ne, x0, ne_moves(other), (10.0, 100.0, 1000.0))
+    return out
+
+
+NE_CROP_SHARES = (0.0, 0.0115, 0.0893)
+"""Zero, tiny and mixed: ``acct-h``'s median crop labour shares of the Near-East box's crop
+nodes at -6,700 and -2,200 (``docs/p7-returns-review.md`` §1)."""
+
+
+# -- the test sites of docs/p7-ret.md §7 (fixed before computing) -------------------------
+
+BEYER_FILE = Path("data/raw/beyer2020/LateQuaternary_Environment.nc")
+BEYER_PRESENT = 1950.0
+
+
+def _beyer_bands(var: str, ybp: float) -> list[int]:
+    import rasterio
+
+    with rasterio.open(f'NETCDF:"{BEYER_FILE}":{var}') as ds:
+        found = {}
+        for b in range(1, ds.count + 1):
+            t = ds.tags(b)
+            if float(t["NETCDF_DIM_time"]) == ybp:
+                found[int(t.get("NETCDF_DIM_month", 0))] = b
+    return [found[m] for m in sorted(found)]
+
+
+def beyer_slice(year: float) -> float:
+    """The Beyer et al. 2020 slice (years since 1950) nearest the calendar ``year``."""
+    slices = np.array([*range(-120000, -22000, 2000), *range(-22000, 1, 1000)], dtype=float)
+    return float(slices[np.argmin(np.abs(slices - (year - BEYER_PRESENT)))])
+
+
+def beyer_box(var: str, year: float, bbox: Sequence[float]) -> tuple[Any, np.ndarray]:
+    """``(grid, values (bands, ny, nx))`` of ``var`` in ``bbox`` at the slice nearest ``year``
+    (monthly variables: 12 bands)."""
+    from eranshahr.data.sources.base import read_netcdf
+
+    return read_netcdf(BEYER_FILE, var, bbox, _beyer_bands(var, beyer_slice(year)))
+
+
+def beyer_monthly(lat: float, lon: float, year: float) -> tuple[np.ndarray, np.ndarray]:
+    """Monthly mean temperature (°C) and precipitation (mm) of the 0.5° cell at
+    ``(lat, lon)`` at the slice nearest ``year``."""
+    out = []
+    for var in ("temperature", "precipitation"):
+        g, v = beyer_box(var, year, (lon - 0.5, lat - 0.5, lon + 0.5, lat + 0.5))
+        j, i = int((lat - g.south) // g.dlat), int((lon - g.west) // g.dlon)
+        out.append(np.asarray(v[:, j, i], dtype=np.float64))
+    return out[0], out[1]
+
+
+def site_climate(lat: float, lon: float, year: float) -> dict[str, float]:
+    """The constant layers of a site (``docs/p7-ret.md`` §7.2): annual mean temperature and
+    precipitation, the summer-rain share from the warmest and coldest three months and the
+    growing period (:func:`~eranshahr.systems.growing.growing_period`)."""
+    from eranshahr.systems.growing import growing_period
+
+    t, p = beyer_monthly(lat, lon, year)
+    q = np.array([np.roll(t, -k)[:3].mean() for k in range(12)])
+    pq = np.array([np.roll(p, -k)[:3].sum() for k in range(12)])
+    p_wq, p_cq = pq[int(np.argmax(q))], pq[int(np.argmin(q))]
+    r = p_wq / (p_wq + p_cq) if p_wq + p_cq > 0 else 0.5
+    return {
+        "temperature": float(t.mean()),
+        "precipitation": float(p.sum()),
+        "summer_rain_share": float(r),
+        "lgp_days": float(growing_period(t, p, lat)[0]),
+    }
+
+
+def arid_cell(year: float = -7000.0) -> tuple[float, float]:
+    """S4's cell (``docs/p7-ret.md`` §7.2): in 33-36°N, 37-40°E the land cell with annual
+    precipitation below 200 mm at the slice nearest ``year``, northernmost, then easternmost."""
+    g, v = beyer_box("precipitation", year, (37.0, 33.0, 40.0, 36.0))
+    annual = np.asarray(v, dtype=np.float64).sum(axis=0)
+    ok = np.argwhere(np.isfinite(annual) & (annual < 200.0))
+    if not len(ok):
+        raise ValueError("no cell below 200 mm")
+    j, i = max(ok.tolist(), key=lambda ji: (ji[0], ji[1]))
+    return g.south + (j + 0.5) * g.dlat, g.west + (i + 0.5) * g.dlon
+
+
+SITE_CROP = {"roots": "roots", "maize": "milpa", "winter_cereals": "rain"}
+
+
+@dataclasses.dataclass(frozen=True)
+class Site:
+    """A test site of ``docs/p7-ret.md`` §7.1."""
+
+    name: str
+    lat: float
+    lon: float
+    year: float
+    key: str
+    open_land: bool
+    expect: str  # "entry" / "no entry"
+    label: str  # "supported" / "range only" / "excluded"
+
+
+def sites() -> tuple[Site, ...]:
+    lat4, lon4 = arid_cell()
+    return (
+        Site("S1", -5.8, 144.3, -8000.0, "roots", False, "entry", "supported"),
+        Site("S2", 8.5, -82.5, -5000.0, "roots", False, "entry", "supported"),
+        Site("S2-maize", 8.5, -82.5, -5000.0, "maize", False, "entry", "supported"),
+        Site("S3", 36.4, 38.2, -9000.0, "winter_cereals", True, "entry", "supported"),
+        Site("S4", lat4, lon4, -7000.0, "winter_cereals", True, "no entry", "range only"),
+        Site("S5", 62.0, 26.0, -3000.0, "winter_cereals", False, "no entry", "range only"),
+        Site("S6", 55.5, 10.0, -5000.0, "winter_cereals", False, "no entry", "excluded"),
+    )
+
+
+def site_settlement(site: Site, lgp_cap: bool = False) -> tuple[Settlement, dict[str, float]]:
+    clim = site_climate(site.lat, site.lon, site.year)
+    layers = dict(clim)
+    if site.open_land:
+        layers["swida_open_share"] = 1.0
+    bud = BudgetParams(land_share=LAND_SHARE, clearing=_clearing(site.open_land),
+                       season_layer="lgp_days" if lgp_cap else None)  # fmt: skip
+    sett = Settlement((site.key,), land_km2=float(np.pi * 25.0), t0=site.year, budget=bud,
+                      climate=layers)  # fmt: skip
+    return sett, clim
+
+
+SITE_POLICIES = ("open-loop", "closed-loop-base")
+SITE_DELTAS = (10.0, 100.0, 1000.0)
+
+
+def verdicts(g: Mapping[str, float]) -> dict[str, str]:
+    """Rules A and B of ``docs/p7-ret.md`` §7.3 on the ``G`` of one move."""
+    vals = [g[f"T=29,b={b}"] for b in BETAS]
+    a = "entry" if all(v > 0 for v in vals) else ("no entry" if all(v <= 0 for v in vals)
+                                                  else "undecided")  # fmt: skip
+    b = "entry" if g["T=29,b=1.0"] > 0 else "no entry"
+    return {"A": a, "B": b}
+
+
+def run_sites() -> dict[str, Any]:
+    out: dict[str, Any] = {"sites": {}}
+    for site in sites():
+        for cap in (False, True):
+            sett, clim = site_settlement(site, cap)
+            crop = SITE_CROP[site.key]
+            x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
+            u = allocation(x0, sett.farm)
+            other = max((k for k in NAMES if not CROP_ROW[NAMES.index(k)]), key=lambda k: u[k])
+            moves = {"joint(1/3)": (other, {"clear": 1 / 3, "maint": 1 / 3, crop: 1 / 3})}
+            res = compare(sett, x0, moves, SITE_DELTAS, SITE_POLICIES)
+            rows = {}
+            for pol in SITE_POLICIES:
+                for d in SITE_DELTAS:
+                    v = res["policies"][pol]["moves"][f"joint(1/3)|{d:g}"]
+                    rows[f"{pol}|{d:g}"] = (
+                        None
+                        if v is None
+                        else {
+                            "G": v["G"],
+                            "verdict": verdicts(v["G"]),
+                            "year0": v["path"]["year0"],
+                            "crop_share": v["path"]["crop_share"],
+                        }
+                    )
+            out["sites"][f"{site.name}|cap={cap}"] = {
+                "site": dataclasses.asdict(site), "climate": clim, "other": other,
+                "base": res["policies"]["open-loop"]["base"], "rows": rows}  # fmt: skip
+    return out
+
+
+def cmd_sites(args: argparse.Namespace) -> None:
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    a = time.perf_counter()
+    res = run_sites()
+    res["seconds"] = time.perf_counter() - a
+    out.write_text(json.dumps(res, indent=1, default=float))
+    print(out, f"{res['seconds']:.0f} s")
+
+
+def cmd_grid(args: argparse.Namespace) -> None:
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    a = time.perf_counter()
+    res = run_grid()
+    res["seconds"] = time.perf_counter() - a
+    out.write_text(json.dumps(res, indent=1, default=float))
+    print(out, f"{res['seconds']:.0f} s")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    g = sub.add_parser("grid")
+    g.add_argument("out")
+    g.set_defaults(func=cmd_grid)
+    st = sub.add_parser("sites")
+    st.add_argument("out")
+    st.set_defaults(func=cmd_sites)
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

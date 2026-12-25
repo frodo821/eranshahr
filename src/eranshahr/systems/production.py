@@ -537,6 +537,14 @@ class ProductionParams:
     its potential, the same reference labour), the summer economy likewise; each has its
     own labour shares (the summer ones in the state :data:`SUMMER_SHARES`), transition,
     output, ``K_f`` and ``K*``. Elsewhere nothing changes."""
+    season_days: str = "full"
+    """The days of the two seasons (``docs/p7-ret.md`` §2): ``"full"`` (the default, as
+    ``docs/p7-cap.md`` §2k): each season's labour is the farm persons' whole year, ``D`` days
+    each (the reference labour is ``ℓ P / D`` in every season), so a node's realised days can
+    reach ``2 D N_f``; ``"annual"``: one budget of ``D N_f`` days a year shared by the winter,
+    summer and year-round rows, each crop's days against its actual cultivation days
+    ``ℓ P`` (no two-season economy; no season lengths are assumed). The person-day
+    budget (``IntensityParams.budget``) is always ``"annual"``."""
     state_grain: str = "export"
     """Where the state's grain left after the granaries goes (``docs/global.md`` §4.4,
     §7 の 12): ``"export"`` (regional: handed to the polity, the rest leaves the study
@@ -1480,9 +1488,24 @@ class ProductionSystem(System):
                     from eranshahr.systems.clearing import LAND_WORK_SHARE
 
                     self.outputs = (*self.outputs, LAND_WORK_SHARE)
+                if getattr(ip, "budget", None) is not None:  # docs/p7-ret.md
+                    from eranshahr.systems.clearing import (
+                        BUDGET_LEDGER,
+                        CLEARED_BACK,
+                        CLEARED_NEW,
+                        CLEARING_LABOUR,
+                        CLEARING_SHARE,
+                        CLEARING_WANTED,
+                        LAND_SPLIT,
+                    )
+
+                    self.outputs = (*self.outputs, CLEARING_LABOUR, CLEARING_SHARE,
+                                    CLEARING_WANTED, CLEARED_NEW, CLEARED_BACK, LAND_SPLIT,
+                                    BUDGET_LEDGER)  # fmt: skip
                 if (
                     getattr(ip, "clearing", None) is not None
                     or getattr(ip, "easy", None) is not None
+                    or getattr(ip, "budget", None) is not None
                 ):
                     from eranshahr.systems.knowledge import KNOWN_TOOLS
 
@@ -1519,6 +1542,15 @@ class ProductionSystem(System):
         self._seed_rows: Any = None
         self._system_act: Any = None
         self._nu_settle: Any = None
+        # docs/p7-ret.md (unused while the budget is off)
+        self._budget: Any = None
+        self._split: Any = None
+        self._h_clear: Any = None
+        self._budget_burn: dict[str, NDArray[np.float64]] | None = None
+        self._budget_stock: dict[str, NDArray[np.float64]] | None = None
+        self._crop_days: Any = None
+        self._cult_cap: Any = None
+        self._season_idle: Any = None
         self._land_extra: dict[str, Any] | None = None
         self._capacity: NDArray[np.float64] | None = None
         self._k_food: NDArray[np.float64] | None = None
@@ -2471,6 +2503,71 @@ class ProductionSystem(System):
                 self._cost_band = band
         return omega
 
+    def _budget_setup(
+        self, ctx: SystemContext, h: NDArray[np.float64], farm: NDArray[np.float64]
+    ) -> None:
+        """``docs/p7-ret.md``: the year's chosen split of the crop enterprise's days
+        (``self._split``, ``(N, 2)``: clearing and upkeep fractions), the clearing days
+        ``H_clear`` (``self._h_clear``), the upkeep factor ``H_maint / (D N_f)`` of the
+        settlements' ``m`` (``self._labour_factor``) and the tools (``self._iron``)."""
+        from eranshahr.systems.clearing import LAND_SPLIT
+
+        p = self.params
+        ip = p.cropland.intensity
+        bud = self._budget
+        if (
+            ip.infield is None
+            or not getattr(ip, "land_once", False)
+            or ip.workers != "farm"
+            or ip.fallow is None
+        ):
+            raise ValueError("the budget needs the infield, land_once, workers=farm, the fallow")
+        if any(getattr(ip, k, None) is not None for k in ("labour_split", "clearing", "easy")):
+            raise ValueError("the budget does not combine with labour_split, clearing or easy")
+        n = len(farm)
+        split = None
+        if LAND_SPLIT in ctx.state:
+            sv = np.asarray(ctx.state[LAND_SPLIT], dtype=np.float64)
+            if sv.shape == (n, 2):
+                split = sv
+        if split is None:
+            if bud.initial is None:
+                raise ValueError("the budget needs the land_split state or BudgetParams.initial")
+            split = np.broadcast_to(np.asarray(bud.initial, dtype=np.float64), (n, 2)).copy()
+        split = np.clip(split, 0.0, 1.0)
+        if np.any(split.sum(axis=1) > 1.0 + 1e-12):
+            raise ValueError("land_split: the clearing and upkeep fractions exceed 1")
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        work = float(param(p.work_days))
+        h_crop = np.clip(h[crops], 0.0, None).sum(axis=0)
+        self._split = split
+        self._crop_days = h_crop * work
+        self._h_clear = split[:, 0] * h_crop * work
+        h_maint = split[:, 1] * h_crop * work
+        avail = work * farm
+        self._labour_factor = np.where(avail > 0, h_maint / np.where(avail > 0, avail, 1.0), 0.0)
+        self._n_land = self._h_clear / float(bud.clearing.work_days)
+        self._seed_rows = None
+        self._budget_burn = None
+        self._budget_stock = {}
+        iron = np.zeros(n, dtype=bool)
+        from eranshahr.systems.knowledge import KNOWN_TOOLS
+
+        if KNOWN_TOOLS in ctx.state:
+            kt = ctx.state[KNOWN_TOOLS]
+            keys = [bud.clearing.iron_key]
+            if bud.clearing.bronze_as_iron:
+                keys.append(bud.clearing.bronze_key)
+            for key in keys:
+                if key in kt.keys:
+                    iron |= np.asarray(kt.known[:, kt.index(key)], dtype=bool)
+        self._iron = iron
+        self._cost_band = None
+        self._cult_cap = None
+        if bud.season_layer is not None and ctx.has_layer(bud.season_layer):
+            lgp = np.nan_to_num(np.asarray(ctx.values(bud.season_layer), dtype=np.float64))
+            self._cult_cap = avail * np.clip(lgp / 365.0, 0.0, 1.0)
+
     def _intensity_split(
         self,
         ctx: SystemContext,
@@ -2530,6 +2627,11 @@ class ProductionSystem(System):
             getattr(x, y, None) is not None
             for x, y in ((ip, "clearing"), (ip, "labour_split"), (ip, "easy"), (cp, "non_farm"))
         )
+        self._budget = getattr(ip, "budget", None)
+        if self._budget is not None:  # docs/p7-ret.md: one person-day budget
+            if self._swida:
+                raise ValueError("the budget does not combine with docs/p7-swidA.md's split")
+            self._budget_setup(ctx, h, farm)
         if self._swida:  # docs/p7-swidA.md
             lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
             arable = self._swida_setup(ctx, lam, ref, gross, h, farm, workers, arable)
@@ -2795,6 +2897,8 @@ class ProductionSystem(System):
         swida: dict[str, Any] = {}
         if self._swida:
             swida = {"labour_factor": self._labour_factor, "territory_share": self._territory}
+        elif self._budget is not None:  # docs/p7-ret.md: m H_maint / (D N_f)
+            swida = {"labour_factor": self._labour_factor, "stock_out": self._budget_stock}
         f_pair, a_now, inner = infield_plant(
             workers, arable_km2, food, g[pc], steep, prev, stock, ip.infield, ctx.dt,
             width=ip.width, fertility=fert, diagnostics=diag,
@@ -2887,11 +2991,18 @@ class ProductionSystem(System):
         days_c = days[rows_k]
         if self._swida and ls is not None:  # ℓ_cult = ℓ (1 - s_land) (docs/p7-swidA.md)
             days_c = days_c * np.array([1.0 - float(ls.land_share.get(nm, 0.0)) for nm in names])
+        bud = self._budget
+        if bud is not None:  # docs/p7-ret.md: the land work is paid apart
+            days_c = days_c * np.array([1.0 - float(bud.land_share.get(nm, 0.0)) for nm in names])
         ref_area = np.where(ok_pair, (days_c / (1e4 * work))[pc][:, None], 0.0)
         ref_eff = np.where(has, om_m2[None, :] * by_crop(ref_area * f_pair) / fs, 0.0)
         lam, ref, gross = lam.copy(), ref.copy(), gross.copy()
-        if self._swida:  # the seed field per crop (not charged for clearing)
+        if self._swida or bud is not None:  # the seed field per crop
             self._seed_rows = np.where(crop_ok, (seed / n_ok)[None, :], 0.0)
+            if bud is not None:  # docs/p7-ret.md: no seed field without crop days
+                self._seed_rows = np.where(self._crop_days[None, :] > 0, self._seed_rows, 0.0)
+        if bud is not None:  # docs/p7-ret.md: no crop days, no planting (no land, no fire)
+            f = np.where(self._crop_days[None, :] > 0, f, 0.0)
         cropped = self._fallow_burn(ctx, f, names)  # docs/p7-burn.md (f itself when off)
         if self._swida and self._system_act is not None:  # only the land cleared
             f = self._system_act
@@ -2900,6 +3011,23 @@ class ProductionSystem(System):
         ref[crops] = ref_eff * cropped
         if self._swida and ls is not None and self._a_prev is not None:
             self._land_work(lam, ref, gross, crops, eta, ls)
+        if bud is not None:  # the crop enterprise cultivates (1 - f_c - f_m) of its days
+            cult = np.clip(1.0 - self._split.sum(axis=1), 0.0, 1.0)
+            fac = np.power(cult[None, :], 1.0 - self.alpha[crops][:, None])
+            lam[crops] = lam[crops] * fac
+            gross[crops] = gross[crops] * fac
+            self._season_idle = np.zeros_like(cult)
+            if self._cult_cap is not None:  # the growing period's cap on cultivation days
+                days_cult = cult * self._crop_days
+                fit = np.where(
+                    days_cult > self._cult_cap,
+                    self._cult_cap / np.where(days_cult > 0, days_cult, 1.0),
+                    1.0,
+                )
+                fac = np.power(fit[None, :], 1.0 - self.alpha[crops][:, None])
+                lam[crops] = lam[crops] * fac
+                gross[crops] = gross[crops] * fac
+                self._season_idle = days_cult * (1.0 - fit)
         self._infield = inner * arable
         return lam, ref, gross, f.sum(axis=0) * arable, a_now
 
@@ -3016,7 +3144,8 @@ class ProductionSystem(System):
             getattr(ip, "clearing", None) is not None
             or getattr(fp, "transfer", False)
             or getattr(bp, "split_vegetation", False)
-        ):  # docs/p7-swidA.md
+            or getattr(ip, "budget", None) is not None
+        ):  # docs/p7-swidA.md, docs/p7-ret.md
             return self._clear_burn(ctx, system, names)
         from eranshahr.systems.fallow import (
             CROPPED,
@@ -3122,6 +3251,9 @@ class ProductionSystem(System):
         ip = self.params.cropland.intensity
         fp, bp = ip.fallow, ip.burn
         cp: Any = getattr(ip, "clearing", None)
+        bud: Any = getattr(ip, "budget", None)
+        if bud is not None:  # docs/p7-ret.md: the clearing costs of the budget
+            cp = bud.clearing
         cfg = cp if cp is not None else ClearingParams()
         kc, n = system.shape
         dt = float(ctx.dt)
@@ -3178,6 +3310,8 @@ class ProductionSystem(System):
         v_r = cfg.x_regrown
         om_ha = np.asarray(self._omega, dtype=np.float64) * np.asarray(ctx.mass) / 1e4
         spent = wanted = np.zeros(n)
+        free_new = np.zeros_like(system)  # the exempt seed field's new land (docs/p7-ret.md)
+        seed_paid = np.zeros(n)
         if cp is not None:
             iron = self._iron if self._iron is not None else np.zeros(n, dtype=bool)
             forest = np.ones(n)
@@ -3200,14 +3334,30 @@ class ProductionSystem(System):
             pay = pays[:, None]
             seed = self._seed_rows if self._seed_rows is not None else np.zeros_like(system)
             # the seed field is a household's first field: not charged
-            free_seed = np.clip(seed - (p0 + f0), 0.0, None)
+            seed_need = np.clip(seed - (p0 + f0), 0.0, None)
+            free_seed = seed_need
+            if bud is not None:  # docs/p7-ret.md: the seed field is funded like any land
+                free_seed = np.zeros_like(seed_need)
             new_paid = np.where(pay, np.clip(new - free_seed, 0.0, None), 0.0)
+            free_new = new - new_paid
             tf_paid = np.where(pay, t_fal, 0.0)
             w_back = np.where(pay, back, 0.0).sum(axis=0) * om_ha * days_back
             w_tf = tf_paid.sum(axis=0) * om_ha * days_tf
             w_new = new_paid.sum(axis=0) * om_ha * days_new
-            budget = cp.season_share * cp.work_days * self._n_land
+            if bud is None:
+                budget = cp.season_share * cp.work_days * self._n_land
+            else:  # H_clear, within the clearing season of the farm persons
+                budget = np.asarray(self._h_clear, dtype=np.float64)
+                if bud.season_cap:
+                    work = float(param(self.params.work_days))
+                    pop = np.clip(np.asarray(ctx.state[POPULATION], dtype=np.float64), 0.0, None)
+                    _, _, dw, _ = self.urban(ctx, pop)
+                    farm = param(self.params.town_farmers) * dw + (
+                        1.0 - param(self.params.rural_nonfarm)) * (pop - dw)  # fmt: skip
+                    budget = np.minimum(budget, cp.season_share * work * farm)
             (r_back, r_tf, r_new), spent = fund(budget, (w_back, w_tf, w_new))
+            if bud is not None:
+                seed_paid = (np.minimum(new_paid, seed_need).sum(axis=0) * r_new) * om_ha
             wanted = w_back + w_tf + w_new
             # the land not cleared stays out of the system land: the year again on it
             lost_new = tf_paid * (1.0 - r_tf)[None, :] + new_paid * (1.0 - r_new)[None, :]
@@ -3222,8 +3372,11 @@ class ProductionSystem(System):
             new = new - new_paid * (1.0 - r_new)[None, :]
             # the returning fallow not cleared stays fallow
             lost_back = np.where(pay, back * (1.0 - r_back)[None, :], 0.0)
-            lost_back = np.minimum(lost_back, cropped)
+            # the unfunded return is not cleared at all; the part that left cropping again
+            # within the year is fallow already (docs/p7-swidA.md 訂正 2026-12-25: it was
+            # capped by the land still cropped and the rest counted as cleared and burned)
             back = back - lost_back
+            lost_back = np.minimum(lost_back, cropped)
             cropped = cropped - lost_back
             fallow = fallow + lost_back
         system_act = cropped + fallow
@@ -3232,6 +3385,14 @@ class ProductionSystem(System):
             CROPPED: np.ascontiguousarray(cropped.T),
             FALLOW: np.ascontiguousarray(fallow.T),
         }
+        if bud is not None:  # docs/p7-ret.md
+            self._budget_burn = {
+                "fire_seed": np.zeros(n),
+                "fire_paid": np.zeros(n),
+                "clear_spent": spent,
+                "seed_free_ha": free_new.sum(axis=0) * om_ha,
+                "seed_paid_ha": seed_paid,
+            }
         if cp is not None:
             out[CLEARING_LABOUR] = spent
             d_a = cp.work_days * self._n_land
@@ -3255,17 +3416,32 @@ class ProductionSystem(System):
                     + v_r * (back * b).sum(axis=0)
                     + x_f * (t_fal * b).sum(axis=0)
                 ) / dt
+                if bud is not None:  # the exempt seed field's part (before the cap)
+                    g_seed = v_n * (free_new * b).sum(axis=0) / dt
                 if self._people is not None:
                     gamma = np.where(self._people, gamma, 0.0)
+                gamma_w = gamma
                 gamma = np.minimum(gamma, x_cap / dt)
                 lam = np.where(x_cap > 0, gamma / np.where(x_cap > 0, x_cap, 1.0), 0.0)
                 theta = float(bp.conversion) * gamma
             else:
                 fire = ((new + t_fal + back) * b).sum(axis=0) / dt
+                if bud is not None:
+                    g_seed = (free_new * b).sum(axis=0) / dt  # area for now
                 if self._people is not None:
                     fire = np.where(self._people, fire, 0.0)
+                gamma_w = fire
                 lam = np.where(unused > 0, fire / np.where(unused > 0, unused, 1.0), 0.0)
                 theta = float(bp.conversion) * lam * x_cap
+                if bud is not None:
+                    gamma = lam * x_cap
+            if bud is not None:  # Γ split by the exempt seed field and the paid clearing
+                if self._people is not None:
+                    g_seed = np.where(self._people, g_seed, 0.0)
+                frac = np.where(gamma_w > 0, g_seed / np.where(gamma_w > 0, gamma_w, 1.0), 0.0)
+                assert self._budget_burn is not None
+                self._budget_burn["fire_seed"] = frac * gamma
+                self._budget_burn["fire_paid"] = (1.0 - frac) * gamma
             out[VEGETATION] = vegetation_step(x_cap, unused, rho_b, lam, dt)
             if getattr(bp, "per_area", False):
                 c_b = (system_act * b).sum(axis=0)
@@ -3428,17 +3604,22 @@ class ProductionSystem(System):
             shares = np.where(farm > 0, labour / np.maximum(farm, 1e-300), 0.0)
             next_shares = shares
         else:
-            shares, _ = labour_transition(
-                self._shares(ctx, lam, ref, alpha, farm),
-                lam,
-                ref,
-                alpha,
-                farm,
-                rates,
-                0.0,
-                0.0,
-                cap=cap,
-            )
+            if self._budget is not None and LABOUR_SHARES in ctx.state:
+                # docs/p7-ret.md: the chosen days as they are (a livelihood without land
+                # this year keeps its days, idle; they are not handed to the others)
+                shares = self._shares(ctx, lam, ref, alpha, farm)
+            else:
+                shares, _ = labour_transition(
+                    self._shares(ctx, lam, ref, alpha, farm),
+                    lam,
+                    ref,
+                    alpha,
+                    farm,
+                    rates,
+                    0.0,
+                    0.0,
+                    cap=cap,
+                )
             labour = shares * farm[None, :]
             if active is None:
                 next_shares, substeps = labour_transition(
@@ -3470,7 +3651,10 @@ class ProductionSystem(System):
                 0.0,
             )
         season = None
-        if p.seasons is not None:  # two seasons where a node has both (docs/p7-cap.md §2k)
+        if p.season_days not in ("full", "annual"):
+            raise ValueError(f"season_days must be 'full' or 'annual', got {p.season_days!r}")
+        two_seasons = p.season_days == "full" and self._budget is None
+        if p.seasons is not None and two_seasons:  # docs/p7-cap.md §2k (docs/p7-ret.md §2)
             season = self._seasonal(ctx, lam, ref, alpha, farm, shares, rates)
             if season is not None:
                 o = season.nodes
@@ -3739,7 +3923,69 @@ class ProductionSystem(System):
             if season is not None:
                 summer[season.nodes] = season.summer_next.T
             out[SUMMER_SHARES] = Update(summer, land_prov)
+        if intensity is not None and self._budget is not None:  # docs/p7-ret.md
+            from eranshahr.systems.clearing import BUDGET_LEDGER, LAND_SPLIT
+
+            out[LAND_SPLIT] = Update(np.ascontiguousarray(self._split), land_prov)
+            out[BUDGET_LEDGER] = Update(self._ledger(farm, labour, lam, ref), land_prov)
         return out
+
+    def _ledger(
+        self,
+        farm: NDArray[np.float64],
+        labour: NDArray[np.float64],
+        lam: NDArray[np.float64],
+        ref: NDArray[np.float64],
+    ) -> NDArray[np.float64]:
+        """``docs/p7-ret.md``: the year's realised person-days and land
+        (:data:`~eranshahr.systems.clearing.LEDGER_COLUMNS`) ``(N, C)``."""
+        from eranshahr.systems.clearing import LEDGER_COLUMNS
+
+        p = self.params
+        n = len(farm)
+        work = float(param(p.work_days))
+        crops = np.array([lv.labour_days is not None for lv in self.table])
+        has = (lam > 0) & (ref > 0)
+        days = np.clip(labour, 0.0, None) * work
+        split = self._split
+        crop_days = days[crops].sum(axis=0)
+        cult_k = days[crops] * np.clip(1.0 - split.sum(axis=1), 0.0, 1.0)[None, :]
+        burn = self._budget_burn or {}
+        zero = np.zeros(n)
+        spent = np.asarray(burn.get("clear_spent", zero), dtype=np.float64)
+        chosen = split[:, 0] * crop_days
+        seasons = p.seasons or {}
+        win = np.array([seasons.get(lv.name) == "winter" for lv in self.table])
+        summ = np.array([seasons.get(lv.name) == "summer" for lv in self.table])
+        total = days.sum(axis=0)
+        stock = (self._budget_stock or {}).get("infield_stock", zero)
+        cult_on = np.where(has[crops], cult_k, 0.0).sum(axis=0)
+        s_idle = zero if self._season_idle is None else np.asarray(self._season_idle)
+        s_idle = np.minimum(np.where(cult_on > 0, s_idle, 0.0), cult_on)
+        cols = {
+            "available": work * farm,
+            "clear_chosen": chosen,
+            "clear_spent": spent,
+            "clear_idle": np.clip(chosen - spent, 0.0, None),
+            "maint": split[:, 1] * crop_days,
+            "cult": cult_on - s_idle,
+            "cult_idle": np.where(has[crops], 0.0, cult_k).sum(axis=0) + s_idle,
+            "other": np.where(has[~crops], days[~crops], 0.0).sum(axis=0),
+            "other_idle": np.where(has[~crops], 0.0, days[~crops]).sum(axis=0),
+            "days_winter_rows": days[win].sum(axis=0),
+            "days_summer_rows": days[summ].sum(axis=0),
+            "days_year_rows": days[~(win | summ)].sum(axis=0),
+            "over": np.clip(total - work * farm, 0.0, None),
+            "seed_free_ha": burn.get("seed_free_ha", zero),
+            "seed_paid_ha": burn.get("seed_paid_ha", zero),
+            "fire_seed": burn.get("fire_seed", zero),
+            "fire_paid": burn.get("fire_paid", zero),
+            "infield_stock": stock,
+            "season_idle": s_idle,
+        }
+        return np.ascontiguousarray(
+            np.stack([np.asarray(cols[c], dtype=np.float64) for c in LEDGER_COLUMNS], axis=1)
+        )
 
 
 @dataclass(frozen=True, eq=False)
