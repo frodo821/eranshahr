@@ -563,16 +563,11 @@ def test_zero_crop_labour_has_no_entry_in_the_budget() -> None:
     assert out["acct-h"][1] > 0
 
 
-PHANTOM = (
-    "docs/p7-entry.md §1.4: clearing days paid for fallow returns that the unfunded new land "
-    "made up (not fixed in this stage)"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=PHANTOM)
 def test_clearing_days_spent_only_on_land() -> None:
-    """The clearing days spent are at most the days of the land actually cleared (new land at
-    most ``ℓ(v = 1)`` per ha, returning fallow ``ℓ(x_r)``) once the system land is large."""
+    """``docs/p7-entry.md`` §1.4: the clearing days spent are at most the days of the land
+    actually cleared (new land at most ``ℓ(v = 1)`` per ha, returning fallow ``ℓ(x_r)``) when
+    the wanted system land is far beyond the budget (it was paid for returns that only the
+    unfunded new land would have made)."""
     s = ret.roots_settlement()
     x0 = s.virgin(ret.base_shares(s, "roots", 0.0), (0.1, 0.1))
     u = ret.allocation(x0, FARM)
