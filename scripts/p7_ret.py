@@ -314,7 +314,9 @@ def moved(u: Mapping[str, float], delta: float, into: Mapping[str, float],
 # -- paths, Q and G ---------------------------------------------------------------------
 
 
-POLICIES = ("open-loop", "closed-loop-base", "replicator", "replicator-held", "hold")
+POLICIES = (
+    "open-loop", "closed-loop-base", "replicator", "replicator-held", "hold", "open-loop-entry",
+)  # fmt: skip
 """``π`` from year 1 (``docs/p7-ret.md`` §1.5). The labour shares are state (the replicator's
 inertia), so a one-year move carries forward the physical state (``P, F, V, θ, A``) and the
 moved shares themselves; the rules differ in the latter.
@@ -327,23 +329,31 @@ moved shares themselves; the rules differ in the latter.
 - ``"replicator"``: the replicator on the branch's own shares, the land split set to ``f̄``.
 - ``"replicator-held"``: the same with each branch's year-0 land split kept.
 - ``"hold"``: each branch's year-0 shares and land split every year.
+- ``"open-loop-entry"`` (``docs/p7-entry.md`` §2, a candidate's diagnostic): the baseline
+  path's allocations from year 1 with the branch's move (``entry``: ``Δ``, proportions,
+  source) applied to each of them, so an entry from zero keeps its days.
 
 The baseline path itself always follows ``"replicator"``."""
+Entry = tuple[float, Mapping[str, float], str]
 PLAN_KEYS = (LABOUR_SHARES, LAND_SPLIT)
 
 
 def path(sett: Settlement, state: Mapping[str, Any], t: float, years: int,
          policy: str = "replicator", split: Any = None,
-         plan: Sequence[Mapping[str, Any]] | None = None,
+         plan: Sequence[Mapping[str, Any]] | None = None, entry: Entry | None = None,
          ) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
     """``years`` years from ``state`` at ``t`` under ``policy`` (:data:`POLICIES`; ``split``
     the rule's ``f̄``, ``None``: the state's; ``plan`` the baseline path's allocations at the
-    start of each year, :func:`plan_of`, for the two baseline rules): the records (each with
-    ``"alloc"``, the allocation the year used) and the end state."""
+    start of each year, :func:`plan_of`, for the baseline rules; ``entry`` the move
+    ``"open-loop-entry"`` keeps): the records (each with ``"alloc"``, the allocation the year
+    used) and the end state."""
     if policy not in POLICIES:
         raise ValueError(f"policy must be one of {POLICIES}, got {policy!r}")
-    if policy in ("open-loop", "closed-loop-base") and (plan is None or len(plan) < years):
+    planned = ("open-loop", "closed-loop-base", "open-loop-entry")
+    if policy in planned and (plan is None or len(plan) < years):
         raise ValueError(f"{policy} needs the baseline plan of {years} years")
+    if (policy == "open-loop-entry") != (entry is not None):
+        raise ValueError("open-loop-entry needs the entry move (and only it takes one)")
     held = {k: _copy(state[k]) for k in PLAN_KEYS if k in state}
     f_bar = held.get(LAND_SPLIT) if split is None else split
     recs = []
@@ -356,6 +366,11 @@ def path(sett: Settlement, state: Mapping[str, Any], t: float, years: int,
         nxt = k + 1
         if policy == "hold":
             cur.update({key: _copy(v) for key, v in held.items()})
+        elif policy == "open-loop-entry":
+            assert plan is not None
+            assert entry is not None
+            if nxt < len(plan):
+                cur.update(entry_allocation(plan[nxt], entry, sett.farm))
         elif policy == "open-loop" or (policy == "closed-loop-base" and nxt == 1):
             assert plan is not None
             if nxt < len(plan):
@@ -363,6 +378,17 @@ def path(sett: Settlement, state: Mapping[str, Any], t: float, years: int,
         elif policy in ("replicator", "closed-loop-base") and f_bar is not None:
             cur[LAND_SPLIT] = _copy(f_bar)
     return recs, cur
+
+
+def entry_allocation(alloc: Mapping[str, Any], entry: Entry, farm: float) -> dict[str, Any]:
+    """The baseline allocation ``alloc`` (:data:`PLAN_KEYS`) with the move ``entry`` applied
+    (``"open-loop-entry"``)."""
+    delta, into, source = entry
+    un = moved(allocation(alloc, farm), delta, into, source)
+    if un is None:
+        raise ValueError(f"the baseline allocation has fewer than {delta} days on {source}")
+    out = with_allocation(alloc, un, farm)
+    return {key: out[key] for key in PLAN_KEYS}
 
 
 def plan_of(recs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -433,11 +459,13 @@ def base_shares(sett: Settlement, crop: str, crop_share: float) -> np.ndarray:
 
 def run_branch(sett: Settlement, x: Mapping[str, Any], u: Mapping[str, float], years: int,
                policy: str, plan: Sequence[Mapping[str, Any]] | None = None,
-               ) -> list[dict[str, Any]]:  # fmt: skip
+               entry: Entry | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """The path from ``x`` with this year's allocation ``u``; the rule's ``f̄`` is ``x``'s;
-    ``plan`` the baseline path's allocations (the two baseline rules)."""
+    ``plan`` the baseline path's allocations (the baseline rules), ``entry`` the move
+    ``"open-loop-entry"`` keeps."""
     f_bar = _copy(x[LAND_SPLIT]) if LAND_SPLIT in x else None
-    recs, _ = path(sett, with_allocation(x, u, sett.farm), sett.t0, years, policy, f_bar, plan)
+    recs, _ = path(sett, with_allocation(x, u, sett.farm), sett.t0, years, policy, f_bar, plan,
+                   entry)  # fmt: skip
     return recs
 
 
@@ -460,8 +488,8 @@ def compare(sett: Settlement, x: Mapping[str, Any], moves: Moves,
     baseline = run_branch(sett, x, u, years, "replicator")
     plan = plan_of(baseline)
     for pol in policies:
-        base = baseline if pol in ("open-loop", "closed-loop-base", "replicator") else (
-            run_branch(sett, x, u, years, pol))  # fmt: skip
+        shared = ("open-loop", "closed-loop-base", "replicator", "open-loop-entry")
+        base = baseline if pol in shared else run_branch(sett, x, u, years, pol)
         yb = [r["Y"] for r in base]
         res: dict[str, Any] = {"base": summary(base), "moves": {}}
         for name, (src, into) in moves.items():
@@ -471,7 +499,8 @@ def compare(sett: Settlement, x: Mapping[str, Any], moves: Moves,
                 if un is None:
                     res["moves"][key] = None
                     continue
-                recs = run_branch(sett, x, un, years, pol, plan)
+                ent = (d, into, src) if pol == "open-loop-entry" else None
+                recs = run_branch(sett, x, un, years, pol, plan, ent)
                 yn = [r["Y"] for r in recs]
                 g0 = gains(yb, yn, d, HORIZONS, BETAS)
                 gt = {f"T={h},b={b}": g0[f"T={h},b={b}"]
@@ -662,14 +691,60 @@ def sites() -> tuple[Site, ...]:
     )
 
 
-def site_settlement(site: Site, lgp_cap: bool = False) -> tuple[Settlement, dict[str, float]]:
+SITE_LIVESTOCK_RUN = "p7fix1-modal-acct-h"
+"""The run whose crop knowledge says where the model has livestock (``docs/p7-entry.md`` §3)."""
+SITE_LIVESTOCK: Mapping[str, bool] = {
+    "S1": False, "S2": False, "S2-maize": False, "S3": False, "S4": True, "S5": True, "S6": True,
+}  # fmt: skip
+"""``docs/p7-entry.md`` §3 (fixed before computing ``G``): livestock known at the site's
+nearest node of :data:`SITE_LIVESTOCK_RUN` by the site's year (``final_knowledge.npz``'s
+``crop_since``; :func:`model_livestock` recomputes it). The livestock centre's year is -7,050
+(9,000 BP), so no site before it has herds."""
+HERDS = ("none", "model", "all")
+"""Herds at the sites: none (``docs/p7-ret.md`` §7.2), where the model has livestock
+(:data:`SITE_LIVESTOCK`, main of ``docs/p7-entry.md`` §3) or everywhere (sensitivity; the
+model's own herd rules, e.g. no herds under closed tropical forest, still apply)."""
+
+
+def model_livestock(run: str = SITE_LIVESTOCK_RUN) -> dict[str, Any]:
+    """Per site: the nearest node of the P7 mesh, its year of learning livestock in ``run``
+    and whether that is by the site's year."""
+    import p7_acct
+    import p7_swida
+
+    g = p7_swida._geo()
+    z = np.load(p7_acct._resolve(run) / "final_knowledge.npz")
+    keys = [str(k) for k in z["crop_keys"]]
+    i = keys.index("livestock")
+    out: dict[str, Any] = {}
+    for site in sites():
+        d = (g["lat"] - site.lat) ** 2 + ((g["lon"] - site.lon) * np.cos(np.radians(site.lat))) ** 2
+        n = int(np.argmin(d))
+        since = float(z["crop_since"][n, i])
+        known = bool(np.isfinite(since) and since <= site.year)
+        out[site.name] = {"node": n, "lat": float(g["lat"][n]), "lon": float(g["lon"][n]),
+                          "since": since, "known": known}  # fmt: skip
+    return out
+
+
+def site_herds(site: Site, herds: str) -> bool:
+    if herds not in HERDS:
+        raise ValueError(f"herds must be one of {HERDS}, got {herds!r}")
+    return herds == "all" or (herds == "model" and SITE_LIVESTOCK[site.name])
+
+
+def site_settlement(site: Site, lgp_cap: bool = False,
+                    livestock: bool = False) -> tuple[Settlement, dict[str, float]]:  # fmt: skip
+    """The settlement of ``site`` (``docs/p7-ret.md`` §7.2), with herds (the ``livestock``
+    key known) if ``livestock``."""
     clim = site_climate(site.lat, site.lon, site.year)
     layers = dict(clim)
     if site.open_land:
         layers["swida_open_share"] = 1.0
     bud = BudgetParams(land_share=LAND_SHARE, clearing=_clearing(site.open_land),
                        season_layer="lgp_days" if lgp_cap else None)  # fmt: skip
-    sett = Settlement((site.key,), land_km2=float(np.pi * 25.0), t0=site.year, budget=bud,
+    keys = (site.key, "livestock") if livestock else (site.key,)
+    sett = Settlement(keys, land_km2=float(np.pi * 25.0), t0=site.year, budget=bud,
                       climate=layers)  # fmt: skip
     return sett, clim
 
@@ -687,19 +762,24 @@ def verdicts(g: Mapping[str, float]) -> dict[str, str]:
     return {"A": a, "B": b}
 
 
-def run_sites() -> dict[str, Any]:
-    out: dict[str, Any] = {"sites": {}}
+def run_sites(herds: str = "none", policies: Sequence[str] = SITE_POLICIES,
+              caps: Sequence[bool] = (False, True)) -> dict[str, Any]:  # fmt: skip
+    """``docs/p7-ret.md`` §7 (``herds="none"``, the default policies and caps) or
+    ``docs/p7-entry.md`` §3 (herds where the model has livestock or everywhere; the
+    candidates' policies)."""
+    out: dict[str, Any] = {"sites": {}, "herds": herds, "policies": list(policies)}
     for site in sites():
-        for cap in (False, True):
-            sett, clim = site_settlement(site, cap)
+        for cap in caps:
+            herd = site_herds(site, herds)
+            sett, clim = site_settlement(site, cap, herd)
             crop = SITE_CROP[site.key]
             x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
             u = allocation(x0, sett.farm)
             other = max((k for k in NAMES if not CROP_ROW[NAMES.index(k)]), key=lambda k: u[k])
             moves = {"joint(1/3)": (other, {"clear": 1 / 3, "maint": 1 / 3, crop: 1 / 3})}
-            res = compare(sett, x0, moves, SITE_DELTAS, SITE_POLICIES)
+            res = compare(sett, x0, moves, SITE_DELTAS, policies)
             rows = {}
-            for pol in SITE_POLICIES:
+            for pol in policies:
                 for d in SITE_DELTAS:
                     v = res["policies"][pol]["moves"][f"joint(1/3)|{d:g}"]
                     rows[f"{pol}|{d:g}"] = (
@@ -714,7 +794,9 @@ def run_sites() -> dict[str, Any]:
                     )
             out["sites"][f"{site.name}|cap={cap}"] = {
                 "site": dataclasses.asdict(site), "climate": clim, "other": other,
-                "base": res["policies"]["open-loop"]["base"], "rows": rows}  # fmt: skip
+                "livestock": herd, "base": res["policies"][policies[0]]["base"],
+                "base_by_policy": {p: res["policies"][p]["base"] for p in policies},
+                "rows": rows}  # fmt: skip
     return out
 
 
@@ -723,10 +805,20 @@ def cmd_sites(args: argparse.Namespace) -> None:
     if out.exists():
         raise FileExistsError(out)
     a = time.perf_counter()
-    res = run_sites()
+    pols = tuple(args.policies.split(",")) if args.policies else SITE_POLICIES
+    caps = (False,) if args.no_cap_runs else (False, True)
+    res = run_sites(args.herds, pols, caps)
     res["seconds"] = time.perf_counter() - a
     out.write_text(json.dumps(res, indent=1, default=float))
     print(out, f"{res['seconds']:.0f} s")
+
+
+def cmd_livestock(args: argparse.Namespace) -> None:
+    res = model_livestock()
+    print(json.dumps(res, indent=1))
+    got = {k: v["known"] for k, v in res.items()}
+    if got != dict(SITE_LIVESTOCK):
+        raise SystemExit(f"SITE_LIVESTOCK differs from {SITE_LIVESTOCK_RUN}: {got}")
 
 
 def cmd_grid(args: argparse.Namespace) -> None:
@@ -748,7 +840,12 @@ def main() -> None:
     g.set_defaults(func=cmd_grid)
     st = sub.add_parser("sites")
     st.add_argument("out")
+    st.add_argument("--herds", choices=HERDS, default="none")
+    st.add_argument("--policies", default="", help="comma-separated (default: §7's two)")
+    st.add_argument("--no-cap-runs", action="store_true", help="skip the growing-period cap")
     st.set_defaults(func=cmd_sites)
+    lv = sub.add_parser("sites-livestock")
+    lv.set_defaults(func=cmd_livestock)
     args = ap.parse_args()
     args.func(args)
 
