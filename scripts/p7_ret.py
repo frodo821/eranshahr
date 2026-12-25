@@ -558,6 +558,177 @@ NE_CROP_SHARES = (0.0, 0.0115, 0.0893)
 nodes at -6,700 and -2,200 (``docs/p7-returns-review.md`` §1)."""
 
 
+# -- the test sites of docs/p7-ret.md §7 (fixed before computing) -------------------------
+
+BEYER_FILE = Path("data/raw/beyer2020/LateQuaternary_Environment.nc")
+BEYER_PRESENT = 1950.0
+
+
+def _beyer_bands(var: str, ybp: float) -> list[int]:
+    import rasterio
+
+    with rasterio.open(f'NETCDF:"{BEYER_FILE}":{var}') as ds:
+        found = {}
+        for b in range(1, ds.count + 1):
+            t = ds.tags(b)
+            if float(t["NETCDF_DIM_time"]) == ybp:
+                found[int(t.get("NETCDF_DIM_month", 0))] = b
+    return [found[m] for m in sorted(found)]
+
+
+def beyer_slice(year: float) -> float:
+    """The Beyer et al. 2020 slice (years since 1950) nearest the calendar ``year``."""
+    slices = np.array([*range(-120000, -22000, 2000), *range(-22000, 1, 1000)], dtype=float)
+    return float(slices[np.argmin(np.abs(slices - (year - BEYER_PRESENT)))])
+
+
+def beyer_box(var: str, year: float, bbox: Sequence[float]) -> tuple[Any, np.ndarray]:
+    """``(grid, values (bands, ny, nx))`` of ``var`` in ``bbox`` at the slice nearest ``year``
+    (monthly variables: 12 bands)."""
+    from eranshahr.data.sources.base import read_netcdf
+
+    return read_netcdf(BEYER_FILE, var, bbox, _beyer_bands(var, beyer_slice(year)))
+
+
+def beyer_monthly(lat: float, lon: float, year: float) -> tuple[np.ndarray, np.ndarray]:
+    """Monthly mean temperature (°C) and precipitation (mm) of the 0.5° cell at
+    ``(lat, lon)`` at the slice nearest ``year``."""
+    out = []
+    for var in ("temperature", "precipitation"):
+        g, v = beyer_box(var, year, (lon - 0.5, lat - 0.5, lon + 0.5, lat + 0.5))
+        j, i = int((lat - g.south) // g.dlat), int((lon - g.west) // g.dlon)
+        out.append(np.asarray(v[:, j, i], dtype=np.float64))
+    return out[0], out[1]
+
+
+def site_climate(lat: float, lon: float, year: float) -> dict[str, float]:
+    """The constant layers of a site (``docs/p7-ret.md`` §7.2): annual mean temperature and
+    precipitation, the summer-rain share from the warmest and coldest three months and the
+    growing period (:func:`~eranshahr.systems.growing.growing_period`)."""
+    from eranshahr.systems.growing import growing_period
+
+    t, p = beyer_monthly(lat, lon, year)
+    q = np.array([np.roll(t, -k)[:3].mean() for k in range(12)])
+    pq = np.array([np.roll(p, -k)[:3].sum() for k in range(12)])
+    p_wq, p_cq = pq[int(np.argmax(q))], pq[int(np.argmin(q))]
+    r = p_wq / (p_wq + p_cq) if p_wq + p_cq > 0 else 0.5
+    return {
+        "temperature": float(t.mean()),
+        "precipitation": float(p.sum()),
+        "summer_rain_share": float(r),
+        "lgp_days": float(growing_period(t, p, lat)[0]),
+    }
+
+
+def arid_cell(year: float = -7000.0) -> tuple[float, float]:
+    """S4's cell (``docs/p7-ret.md`` §7.2): in 33-36°N, 37-40°E the land cell with annual
+    precipitation below 200 mm at the slice nearest ``year``, northernmost, then easternmost."""
+    g, v = beyer_box("precipitation", year, (37.0, 33.0, 40.0, 36.0))
+    annual = np.asarray(v, dtype=np.float64).sum(axis=0)
+    ok = np.argwhere(np.isfinite(annual) & (annual < 200.0))
+    if not len(ok):
+        raise ValueError("no cell below 200 mm")
+    j, i = max(ok.tolist(), key=lambda ji: (ji[0], ji[1]))
+    return g.south + (j + 0.5) * g.dlat, g.west + (i + 0.5) * g.dlon
+
+
+SITE_CROP = {"roots": "roots", "maize": "milpa", "winter_cereals": "rain"}
+
+
+@dataclasses.dataclass(frozen=True)
+class Site:
+    """A test site of ``docs/p7-ret.md`` §7.1."""
+
+    name: str
+    lat: float
+    lon: float
+    year: float
+    key: str
+    open_land: bool
+    expect: str  # "entry" / "no entry"
+    label: str  # "supported" / "range only" / "excluded"
+
+
+def sites() -> tuple[Site, ...]:
+    lat4, lon4 = arid_cell()
+    return (
+        Site("S1", -5.8, 144.3, -8000.0, "roots", False, "entry", "supported"),
+        Site("S2", 8.5, -82.5, -5000.0, "roots", False, "entry", "supported"),
+        Site("S2-maize", 8.5, -82.5, -5000.0, "maize", False, "entry", "supported"),
+        Site("S3", 36.4, 38.2, -9000.0, "winter_cereals", True, "entry", "supported"),
+        Site("S4", lat4, lon4, -7000.0, "winter_cereals", True, "no entry", "range only"),
+        Site("S5", 62.0, 26.0, -3000.0, "winter_cereals", False, "no entry", "range only"),
+        Site("S6", 55.5, 10.0, -5000.0, "winter_cereals", False, "no entry", "excluded"),
+    )
+
+
+def site_settlement(site: Site, lgp_cap: bool = False) -> tuple[Settlement, dict[str, float]]:
+    clim = site_climate(site.lat, site.lon, site.year)
+    layers = dict(clim)
+    if site.open_land:
+        layers["swida_open_share"] = 1.0
+    bud = BudgetParams(land_share=LAND_SHARE, clearing=_clearing(site.open_land),
+                       season_layer="lgp_days" if lgp_cap else None)  # fmt: skip
+    sett = Settlement((site.key,), land_km2=float(np.pi * 25.0), t0=site.year, budget=bud,
+                      climate=layers)  # fmt: skip
+    return sett, clim
+
+
+SITE_POLICIES = ("open-loop", "closed-loop-base")
+SITE_DELTAS = (10.0, 100.0, 1000.0)
+
+
+def verdicts(g: Mapping[str, float]) -> dict[str, str]:
+    """Rules A and B of ``docs/p7-ret.md`` §7.3 on the ``G`` of one move."""
+    vals = [g[f"T=29,b={b}"] for b in BETAS]
+    a = "entry" if all(v > 0 for v in vals) else ("no entry" if all(v <= 0 for v in vals)
+                                                  else "undecided")  # fmt: skip
+    b = "entry" if g["T=29,b=1.0"] > 0 else "no entry"
+    return {"A": a, "B": b}
+
+
+def run_sites() -> dict[str, Any]:
+    out: dict[str, Any] = {"sites": {}}
+    for site in sites():
+        for cap in (False, True):
+            sett, clim = site_settlement(site, cap)
+            crop = SITE_CROP[site.key]
+            x0 = sett.virgin(base_shares(sett, crop, 0.0), (0.1, 0.1))
+            u = allocation(x0, sett.farm)
+            other = max((k for k in NAMES if not CROP_ROW[NAMES.index(k)]), key=lambda k: u[k])
+            moves = {"joint(1/3)": (other, {"clear": 1 / 3, "maint": 1 / 3, crop: 1 / 3})}
+            res = compare(sett, x0, moves, SITE_DELTAS, SITE_POLICIES)
+            rows = {}
+            for pol in SITE_POLICIES:
+                for d in SITE_DELTAS:
+                    v = res["policies"][pol]["moves"][f"joint(1/3)|{d:g}"]
+                    rows[f"{pol}|{d:g}"] = (
+                        None
+                        if v is None
+                        else {
+                            "G": v["G"],
+                            "verdict": verdicts(v["G"]),
+                            "year0": v["path"]["year0"],
+                            "crop_share": v["path"]["crop_share"],
+                        }
+                    )
+            out["sites"][f"{site.name}|cap={cap}"] = {
+                "site": dataclasses.asdict(site), "climate": clim, "other": other,
+                "base": res["policies"]["open-loop"]["base"], "rows": rows}  # fmt: skip
+    return out
+
+
+def cmd_sites(args: argparse.Namespace) -> None:
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    a = time.perf_counter()
+    res = run_sites()
+    res["seconds"] = time.perf_counter() - a
+    out.write_text(json.dumps(res, indent=1, default=float))
+    print(out, f"{res['seconds']:.0f} s")
+
+
 def cmd_grid(args: argparse.Namespace) -> None:
     out = Path(args.out)
     if out.exists():
@@ -575,6 +746,9 @@ def main() -> None:
     g = sub.add_parser("grid")
     g.add_argument("out")
     g.set_defaults(func=cmd_grid)
+    st = sub.add_parser("sites")
+    st.add_argument("out")
+    st.set_defaults(func=cmd_sites)
     args = ap.parse_args()
     args.func(args)
 
