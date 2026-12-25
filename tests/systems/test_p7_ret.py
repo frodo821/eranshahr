@@ -483,3 +483,107 @@ def test_growing_period_cap(roots30: tuple[ret.Settlement, dict[str, Any]]) -> N
     want = base["output"]["roots"] * (cap / bl["cult"]) ** (1 - a)
     assert r100["output"]["roots"] == pytest.approx(want, rel=1e-9)
     assert r100["output"]["hunter"] == pytest.approx(base["output"]["hunter"], rel=1e-12)
+
+
+# -- docs/p7-entry.md: herds at the test sites and the open-loop-entry diagnostic ---------
+
+
+def test_site_herds() -> None:
+    """Herds where the model has livestock (``SITE_LIVESTOCK``), everywhere or nowhere."""
+    s3, s4 = (next(s for s in ret.sites() if s.name == n) for n in ("S3", "S4"))
+    assert not ret.site_herds(s3, "model")
+    assert ret.site_herds(s4, "model")
+    assert ret.site_herds(s3, "all")
+    assert not ret.site_herds(s4, "none")
+    assert set(ret.SITE_LIVESTOCK) == {s.name for s in ret.sites()}
+    with pytest.raises(ValueError, match="herds"):
+        ret.site_herds(s3, "some")
+
+
+def test_livestock_key_adds_the_herds() -> None:
+    """The ``livestock`` key brings the model's own herds; without it there are none."""
+    ne = ret.ne_settlement(True)
+    out = {}
+    for keys in (("winter_cereals", "livestock"), ("winter_cereals",)):
+        s = dataclasses.replace(ne, keys=keys)
+        st = s.virgin(np.zeros(len(ret.NAMES)), (0.1, 0.1))
+        st.pop(LABOUR_SHARES)
+        _, rec = s.step(st, s.t0)
+        out[keys] = rec["output"]["pastoral"]
+    assert out[("winter_cereals", "livestock")] > 0
+    assert out[("winter_cereals",)] == 0
+
+
+def test_open_loop_entry_keeps_the_entry() -> None:
+    """From zero crop labour, ``open-loop`` drops the entered enterprise from year 1 (no crop
+    days, the year-0 land unused); ``open-loop-entry`` keeps the move's days on the baseline
+    plan, so the land is cropped again."""
+    ne = ret.ne_settlement(True)
+    x0 = ne.virgin(ret.base_shares(ne, "rain", 0.0), (0.1, 0.1))
+    u = ret.allocation(x0, FARM)
+    into = {"clear": 1 / 3, "maint": 1 / 3, "rain": 1 / 3}
+    un = ret.moved(u, 100.0, into, "pastoral")
+    assert un is not None
+    base = ret.run_branch(ne, x0, u, 3, "replicator")
+    plan = ret.plan_of(base)
+    ol = ret.run_branch(ne, x0, un, 3, "open-loop", plan)
+    oe = ret.run_branch(ne, x0, un, 3, "open-loop-entry", plan, (100.0, into, "pastoral"))
+    for k in (1, 2):
+        assert ol[k]["cropped_ha"] == 0
+        assert oe[k]["cropped_ha"] > 0
+        a = ret.allocation(oe[k]["alloc"], FARM)
+        b = ret.allocation(plan[k], FARM)
+        for key, f in into.items():
+            assert a[key] - b[key] == pytest.approx(100.0 * f, rel=1e-9)
+        assert b["pastoral"] - a["pastoral"] == pytest.approx(100.0, rel=1e-9)
+    assert oe[0]["Y"] == ol[0]["Y"]
+    with pytest.raises(ValueError, match="entry"):
+        ret.run_branch(ne, x0, un, 3, "open-loop-entry", plan)
+
+
+def test_zero_crop_labour_has_no_entry_in_the_budget() -> None:
+    """``docs/p7-entry.md`` §1: with the budget a crop at zero labour has no planting, so no
+    land potential or reference labour: ``m_k = 0`` in the entry term ``ε (m_k - s_k)`` and
+    the replicator keeps it at 0. Without the budget (``acct-h``) the free seed field gives it
+    ``H° > 0`` and the entry term starts it."""
+    ne = ret.ne_settlement(False)
+    rain = ret.NAMES.index("rain")
+    out = {}
+    for label, s in (("budget", ne), ("acct-h", dataclasses.replace(ne, budget=None))):
+        st = s.virgin(ret.base_shares(s, "rain", 0.0), (0.1, 0.1))
+        for k in range(3):
+            st, _ = s.step(st, s.t0 + k)
+        lv = st[LIVELIHOODS]
+        out[label] = (
+            float(np.asarray(lv.reference)[rain, 0]),
+            float(np.asarray(st[LABOUR_SHARES])[0, rain]),
+        )
+    assert out["budget"] == (0.0, 0.0)
+    assert out["acct-h"][0] > 0
+    assert out["acct-h"][1] > 0
+
+
+PHANTOM = (
+    "docs/p7-entry.md §1.4: clearing days paid for fallow returns that the unfunded new land "
+    "made up (not fixed in this stage)"
+)
+
+
+@pytest.mark.xfail(strict=True, reason=PHANTOM)
+def test_clearing_days_spent_only_on_land() -> None:
+    """The clearing days spent are at most the days of the land actually cleared (new land at
+    most ``ℓ(v = 1)`` per ha, returning fallow ``ℓ(x_r)``) once the system land is large."""
+    s = ret.roots_settlement()
+    x0 = s.virgin(ret.base_shares(s, "roots", 0.0), (0.1, 0.1))
+    u = ret.allocation(x0, FARM)
+    into = {"clear": 1 / 3, "maint": 1 / 3, "roots": 1 / 3}
+    un = ret.moved(u, 100.0, into, "hunter")
+    assert un is not None
+    plan = ret.plan_of(ret.run_branch(s, x0, u, 3, "replicator"))
+    recs = ret.run_branch(s, x0, un, 3, "open-loop-entry", plan, (100.0, into, "hunter"))
+    cp = ClearingParams()
+    d_new = float(clearing_days(np.array([1.0]), np.array([False]), cp)[0])
+    d_back = float(clearing_days(np.array([cp.x_regrown]), np.array([False]), cp)[0])
+    for r in recs[1:]:
+        land = r.get("cleared_new", 0.0) * d_new + r.get("cleared_back", 0.0) * d_back
+        assert r["ledger"]["clear_spent"] <= land * (1 + 1e-6) + 1e-9
