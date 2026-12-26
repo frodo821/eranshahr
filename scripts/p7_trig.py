@@ -286,6 +286,58 @@ def cmd_entry_cost(args: argparse.Namespace) -> None:
     print(json.dumps(res, indent=1))
 
 
+BENCH_CELLS = (2, 8, 32, 128)
+"""Mesh sizes (cells of a row of a rectangle mesh; ``p7_ret.world``'s is 2) of
+:func:`cmd_batch_bench`."""
+
+
+def cmd_batch_bench(args: argparse.Namespace) -> None:
+    """The cost of one year of the representative settlement's production on a mesh of
+    ``n`` identical settlements (the Near-East settlement of ``p7_ret``, crop enterprise 0):
+    how the time per settlement-year falls with ``n``, i.e. what putting the judgements'
+    settlements in one mesh could save. Only the time: whether such a mesh gives each
+    settlement the same values as its own mesh (the runoff is routed over the mesh) is not
+    checked."""
+    import time
+
+    import p7_ret as ret
+    from eranshahr.engine import Simulation
+    from eranshahr.layers import ConstantLayer, LayerSet
+    from eranshahr.mesh.spec import rectangle_mesh
+    from eranshahr.state.world import World
+    from eranshahr.systems import ProductionSystem
+
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    ne = ret.ne_settlement(True)
+    st2 = ne.virgin(ret.base_shares(ne, "rain", 0.0), (0.1, 0.1))
+    res: dict[str, Any] = {"settlement": "p7_ret.ne_settlement(True)", "years": args.years}
+    for n in BENCH_CELLS:
+        mesh = rectangle_mesh((0.0, 0.0, n * ret.H, ret.H), n, 1)
+        base = World(mesh, LayerSet.of(ConstantLayer("land_fraction", 1.0)), {}, ())
+        mass = float(np.asarray(base.mass)[0])
+        kw = {**ret.CLIMATE, "elevation": 200.0, **ne.climate,
+              "land_fraction": ne.land_km2 * 1e6 / mass}  # fmt: skip
+        w = World(mesh, LayerSet.of(*(ConstantLayer(k, v) for k, v in kw.items())), {}, ())
+        nn = mesh.n_nodes
+        n0 = ne.world().mesh.n_nodes
+        st = {k: (np.repeat(v[:1], nn, axis=0) if isinstance(v, np.ndarray) and v.ndim >= 1
+                  and len(v) == n0 else v) for k, v in st2.items()}  # fmt: skip
+        times = []
+        for _ in range(args.years):
+            a = time.perf_counter()
+            sim = Simulation(w, [ret.FixedKnowledge(ne.keys), ret.FixedTools(False),
+                                 ProductionSystem(ne.params())],
+                             t0=ne.t0, t1=ne.t0 + 1.0, seed=0, initial=dict(st))  # fmt: skip
+            sim.run()
+            times.append(time.perf_counter() - a)
+        med = float(np.median(times))
+        res[str(nn)] = {"seconds_per_year_median": med, "per_settlement_s": med / nn}
+        print(nn, f"{med:.4f} s/yr, {med / nn * 1e3:.2f} ms per settlement-year", flush=True)
+    out.write_text(json.dumps(res, indent=1) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -301,6 +353,10 @@ def main() -> None:
     e.add_argument("run")
     e.add_argument("--ref", default=None)
     e.set_defaults(func=cmd_entry_cost)
+    b = sub.add_parser("batch-bench")
+    b.add_argument("out")
+    b.add_argument("--years", type=int, default=7)
+    b.set_defaults(func=cmd_batch_bench)
     args = ap.parse_args()
     args.func(args)
 
