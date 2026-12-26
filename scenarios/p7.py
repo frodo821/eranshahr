@@ -53,7 +53,7 @@ model code is off by default):
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final
 
@@ -116,14 +116,18 @@ from eranshahr.systems.livelihoods_world import (
 
 __all__ = [
     "AFRICA_POINT",
+    "SLOPE_LAYERS",
     "P7Farmers",
     "P7Foragers",
     "P7Inputs",
     "P7Options",
     "StartRecord",
     "p7_inputs",
+    "require_slope_layers",
     "simulate",
+    "slope_layers",
     "with_gentle_slopes",
+    "world_land_params",
 ]
 
 AFRICA_POINT: Final = (20.0, 5.0)
@@ -184,6 +188,14 @@ class P7Options:
     arcs between land components leave the routing and crossings become discrete voyages
     (:class:`~eranshahr.sealevel.voyages.SeaVoyages`, outcomes from
     :meth:`P7Foragers.voyage_outcomes`)."""
+    slopes: str | None = None
+    """The sub-node slope shares of the global rules' small streams, qanats and paddies
+    (``WorldLandParams.stream_slope``, ``qanat_slope``, ``paddy_flat``; ``docs/p7-trig.md``):
+    ``None`` (the default): the P7 world has none of their layers, so the rules read 1
+    everywhere (as before); a key of :data:`SLOPE_LAYERS` (``"node"``: the share of the
+    node's whole area, dry shelves included, as ``docs/p7-crop.md`` §1.2; ``"land"``: the
+    share of its area at or above 0 m) points the three at those layers, which the world
+    must hold (:func:`with_gentle_slopes` with ``slopes``; missing ones raise)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -303,6 +315,7 @@ class P7Foragers(Scenario):
             layers = layers.with_layer(ConstantLayer(name, 0.0))
         for crop in CROPS_1CE.crops:  # no crops, herds, fly or qanats; people anywhere
             layers = layers.with_layer(ConstantLayer(crop_layer(crop), float(crop == "inhabited")))
+        require_slope_layers(layers, type(self).options.slopes)
         return layers
 
     @classmethod
@@ -332,7 +345,7 @@ class P7Foragers(Scenario):
         return {
             "production": ProductionParams(
                 livelihoods=WORLD_LIVELIHOODS,
-                world=WorldLandParams(),
+                world=world_land_params(o.slopes),
                 state_grain="elite",
                 active_nodes=o.active_nodes,
                 ice_layer=ICE_FRACTION.name,
@@ -471,6 +484,40 @@ class P7Foragers(Scenario):
 GENTLE_SLOPE: Final = "slope_fraction_below[0.15]"
 """The share of a node with slopes below 0.15 m/m (the sub-node terrain product; all of
 the node's area, so the shelves a low sea leaves dry count too)."""
+SLOPE_LAYERS: Final[Mapping[str, tuple[str, str]]] = {
+    "node": ("slope_fraction_below[0.15]", "slope_fraction_below[0.05]"),
+    "land": ("land_slope_fraction_below[0.15]", "land_slope_fraction_below[0.05]"),
+}
+"""``P7Options.slopes``: the layers of the small streams (``< 0.15`` m/m) and of the qanats
+and paddies (``< 0.05`` m/m; the thresholds of :data:`~eranshahr.data.terrain.SLOPE_THRESHOLDS`)."""
+
+
+def slope_layers(slopes: str) -> tuple[str, str]:
+    """The ``(stream, qanat and paddy)`` layers of ``P7Options.slopes``."""
+    if slopes not in SLOPE_LAYERS:
+        raise ValueError(f"slopes must be one of {tuple(SLOPE_LAYERS)} or None, got {slopes!r}")
+    return SLOPE_LAYERS[slopes]
+
+
+def require_slope_layers(layers: Iterable[str], slopes: str | None) -> None:
+    """``KeyError`` unless ``layers`` (names) hold the layers of ``slopes`` (``None``:
+    nothing needed): an absent slope layer is not read as 1 (``docs/p7-trig.md``)."""
+    if slopes is None:
+        return
+    have = set(layers)
+    missing = [n for n in slope_layers(slopes) if n not in have]
+    if missing:
+        raise KeyError(f"slopes={slopes!r} needs the layers {missing} "
+                       "(with_gentle_slopes(..., slopes=...))")  # fmt: skip
+
+
+def world_land_params(slopes: str | None) -> WorldLandParams:
+    """The global rules of the P7 world: their defaults, or with ``slopes`` the small
+    streams, qanats and paddies read :func:`slope_layers` (``docs/p7-trig.md``)."""
+    if slopes is None:
+        return WorldLandParams()
+    stream, flat = slope_layers(slopes)
+    return WorldLandParams(stream_slope=stream, qanat_slope=flat, paddy_flat=flat)
 
 
 class P7Farmers(P7Foragers):
@@ -488,10 +535,12 @@ class P7Farmers(P7Foragers):
     )
 
 
-def with_gentle_slopes(inputs: P7Inputs, paths: DataPaths) -> P7Inputs:
+def with_gentle_slopes(inputs: P7Inputs, paths: DataPaths, slopes: str | None = None) -> P7Inputs:
     """``inputs`` with :data:`GENTLE_SLOPE` on the P7 mesh among the static layers (for
-    ``CroplandParams(slope_layer=GENTLE_SLOPE)``); only that layer, so the global rules
-    that read the ``land_slope_fraction_below`` layers keep their defaults."""
+    ``CroplandParams(slope_layer=GENTLE_SLOPE)``); with ``slopes`` ``None`` (the default)
+    only that layer, so the global rules that read the ``land_slope_fraction_below`` layers
+    keep their defaults; otherwise also the layers of ``P7Options.slopes``
+    (:func:`slope_layers`, ``docs/p7-trig.md``)."""
     from eranshahr.data.world import GlobalDataConfig, build_global_products
     from eranshahr.data.world_area import P7_WORLD, SUBGRID_TERRAIN, build_world_area
 
@@ -504,6 +553,15 @@ def with_gentle_slopes(inputs: P7Inputs, paths: DataPaths) -> P7Inputs:
         raise RuntimeError(f"no {GENTLE_SLOPE} on the P7 mesh (sub-node terrain missing)")
     base = inputs.base.with_layer(area.layers[GENTLE_SLOPE])
     keys = {**inputs.keys, "gentle_slope": GENTLE_SLOPE}
+    if slopes is not None:
+        names = slope_layers(slopes)
+        missing = [n for n in names if n not in area.layers]
+        if missing:
+            raise RuntimeError(f"no {missing} on the P7 mesh (sub-node terrain missing)")
+        for name in names:
+            if name != GENTLE_SLOPE:
+                base = base.with_layer(area.layers[name])
+        keys = {**keys, "slopes": slopes}
     return dataclasses.replace(inputs, base=base, keys=keys)
 
 

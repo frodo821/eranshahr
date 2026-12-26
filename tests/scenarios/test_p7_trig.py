@@ -1,0 +1,174 @@
+"""``docs/p7-trig.md``: the sub-node slope shares of the P7 world's small streams, qanats and
+paddies (``P7Options.slopes``, off by default), the entry's knowledge trigger and the sites'
+``--layers data`` default."""
+
+from __future__ import annotations
+
+import dataclasses
+import inspect
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+for p in (ROOT, ROOT / "scripts", ROOT / "tests" / "systems"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import p7_burn  # noqa: E402
+import p7_ret as ret  # noqa: E402
+from eranshahr.systems.livelihoods_world import WorldLandParams  # noqa: E402
+from scenarios.p7 import (  # noqa: E402
+    SLOPE_LAYERS,
+    P7Options,
+    require_slope_layers,
+    slope_layers,
+    world_land_params,
+)
+
+# -- the slope layers (owner decision 1 of 2026-12-27) ------------------------------------
+
+
+def test_slopes_off_by_default() -> None:
+    """Off: the global rules keep their defaults (the P7 world has none of their layers, so
+    they read 1), and ``acct-h`` is unchanged."""
+    assert P7Options().slopes is None
+    assert world_land_params(None) == WorldLandParams()
+    sc, changes = p7_burn.scenario("acct-h")
+    assert sc.options.slopes is None
+    assert "slopes" not in changes
+    assert "entry" not in changes
+    require_slope_layers([], None)
+
+
+def test_slopes_point_the_rules_at_the_layers() -> None:
+    """``"node"``: the whole node's shares (dry shelves included, as ``docs/p7-crop.md``
+    §1.2); ``"land"``: the shares at or above 0 m (the rules' own default names)."""
+    w = world_land_params("node")
+    assert (w.stream_slope, w.qanat_slope, w.paddy_flat) == (
+        "slope_fraction_below[0.15]",
+        "slope_fraction_below[0.05]",
+        "slope_fraction_below[0.05]",
+    )
+    d = WorldLandParams()
+    assert world_land_params("land") == d
+    assert SLOPE_LAYERS["land"] == (d.stream_slope, d.qanat_slope)
+    assert dataclasses.replace(w, stream_slope=d.stream_slope, qanat_slope=d.qanat_slope,
+                               paddy_flat=d.paddy_flat) == d  # fmt: skip
+    with pytest.raises(ValueError, match="slopes"):
+        slope_layers("steep")
+
+
+def test_absent_slope_layers_raise() -> None:
+    """With ``slopes`` on, a world without the layers is refused (not read as 1)."""
+    with pytest.raises(KeyError, match="slope_fraction_below"):
+        require_slope_layers(["slope_fraction_below[0.15]"], "node")
+    require_slope_layers(list(SLOPE_LAYERS["node"]), "node")
+
+
+@pytest.mark.parametrize(("variant", "slopes"), [("acct-h-slope", "node"),
+                                                 ("acct-h-slope-land", "land")])  # fmt: skip
+def test_slope_variants_are_acct_h_with_the_slopes(variant: str, slopes: str) -> None:
+    spec = p7_burn.VARIANTS[variant]
+    assert spec == {**p7_burn.VARIANTS["acct-h"], "slopes": slopes}
+    ref, ref_changes = p7_burn.scenario("acct-h")
+    sc, changes = p7_burn.scenario(variant)
+    assert sc.options == dataclasses.replace(ref.options, slopes=slopes)
+    assert changes == {**ref_changes, "burn_variant": variant, "slopes": slopes}
+    prod = object.__new__(sc).system_params(None)["production"]
+    prod0 = object.__new__(ref).system_params(None)["production"]
+    stream, flat = SLOPE_LAYERS[slopes]
+    assert prod.world == dataclasses.replace(prod0.world, stream_slope=stream,
+                                             qanat_slope=flat, paddy_flat=flat)  # fmt: skip
+    assert dataclasses.replace(prod, world=prod0.world) == prod0
+
+
+def test_entry_variant_is_acct_h_with_the_budget_and_entry() -> None:
+    """``acct-h-entry`` (the cost measurement): ``acct-h`` with the sites' budget and the
+    entry with the knowledge trigger."""
+    sc, changes = p7_burn.scenario("acct-h-entry")
+    ref, _ = p7_burn.scenario("acct-h")
+    bud = sc.options.cropland.intensity.budget
+    assert ref.options.cropland.intensity.budget is None
+    assert bud.entry.trigger == "knowledge"
+    assert dict(bud.land_share) == ret.LAND_SHARE
+    assert bud.initial == p7_burn.ENTRY_INITIAL
+    assert changes["entry"] == "knowledge"
+
+
+# -- the entry's trigger (owner decision 3) ------------------------------------------------
+
+
+def test_entry_trigger_default_is_knowledge() -> None:
+    from eranshahr.systems.entry import EntryParams
+
+    assert EntryParams().trigger == "knowledge"
+    with pytest.raises(ValueError, match="trigger"):
+        EntryParams(trigger="always")
+
+
+def test_triggered_nodes() -> None:
+    """First year: all; then the nodes whose crops or tools changed; a land recompute
+    triggers all only with ``trigger="land"``."""
+    from eranshahr.systems.entry import triggered
+
+    kc0 = np.zeros((4, 2), dtype=bool)
+    kt0 = np.zeros((4, 3), dtype=bool)
+    kc1, kt1 = kc0.copy(), kt0.copy()
+    kc1[1, 0] = True
+    kt1[3, 2] = True
+    first = triggered(None, (kc0, kt0), 4, land_recomputed=False, trigger="knowledge")
+    assert first.all()
+    t = triggered((kc0, kt0), (kc1, kt1), 4, land_recomputed=True, trigger="knowledge")
+    np.testing.assert_array_equal(t, [False, True, False, True])
+    same = triggered((kc0, kt0), (kc0, kt0), 4, land_recomputed=True, trigger="knowledge")
+    assert not same.any()
+    old = triggered((kc0, kt0), (kc0, kt0), 4, land_recomputed=True, trigger="land")
+    assert old.all()
+    assert not triggered((kc0, kt0), (kc0, kt0), 4, land_recomputed=False, trigger="land").any()
+    assert triggered((kc0, None), (kc0, kt0), 4, land_recomputed=False,
+                     trigger="knowledge").all()  # fmt: skip
+
+
+@pytest.mark.parametrize("trigger", ["knowledge", "land"])
+def test_entry_judges_again_only_on_its_trigger(trigger: str) -> None:
+    """Two years at the Near-East settlement with maize (no entry, so the nodes stay
+    candidates): judged in the first year; in the second (knowledge unchanged) not with the
+    knowledge trigger, and with the land trigger exactly when the land was recomputed."""
+    from eranshahr.engine import Simulation
+    from eranshahr.systems import ProductionSystem
+    from eranshahr.systems.entry import EntryParams
+
+    ne = ret.ne_settlement(True)
+    assert ne.budget is not None
+    bud = dataclasses.replace(ne.budget, entry=EntryParams(horizon=2, trigger=trigger))
+    s = dataclasses.replace(ne, budget=bud, keys=("maize", "livestock"))
+    st = s.virgin(ret.base_shares(s, "rain", 0.0), (0.1, 0.1))
+    prod = ProductionSystem(s.params())
+    sim = Simulation(s.world(), [ret.FixedKnowledge(s.keys), ret.FixedTools(False), prod],
+                     t0=s.t0, t1=s.t0 + 2.0, seed=0, initial=st)  # fmt: skip
+    sim.run()
+    log = prod.entry_log
+    assert len(log) == 2
+    assert log[0]["candidates"] > 0
+    assert log[0]["judged"] == log[0]["candidates"]
+    assert log[0]["entered"] == 0
+    assert log[1]["candidates"] == log[0]["candidates"]
+    want = log[1]["candidates"] if (trigger == "land" and log[1]["land_recomputed"]) else 0
+    assert log[1]["judged"] == want
+
+
+# -- the sites' layers (owner decision 5) --------------------------------------------------
+
+
+def test_sites_default_to_the_data_layers() -> None:
+    """``--layers data`` is the main setting; ``none`` stays available (it reproduces
+    ``docs/p7-ret.md`` §7.2)."""
+    for f in (ret.site_settlement, ret.run_sites, ret.run_sites_entry,
+              ret.run_entry_decomposition):  # fmt: skip
+        assert inspect.signature(f).parameters["layers"].default == "data"
+    assert "none" in ret.LAYERS
+    site = ret.sites()[0]
+    assert ret.site_layer_values(site, "none", 78.5) == {}

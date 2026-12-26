@@ -90,7 +90,7 @@ def cmd_window(args: argparse.Namespace) -> None:
     sc, changes = scenario(cap, vital)
     out.mkdir(parents=True)
     a = time.perf_counter()
-    inputs = with_gentle_slopes(load_inputs(paths), paths)
+    inputs = with_gentle_slopes(load_inputs(paths), paths, slopes=changes.get("slopes"))
     snaps = np.arange(args.t0, args.t1 + 0.5, 500.0).tolist()
     if getattr(args, "snap_at", None):  # docs/p7-fix1.md: the observable pre-check's window
         snaps = sorted(float(x) for x in args.snap_at)
@@ -187,6 +187,9 @@ def cmd_window(args: argparse.Namespace) -> None:
         np.savez_compressed(out / "final_knowledge.npz", **fin)
     stacked: dict[str, Any] = {k: np.stack(v) for k, v in rec.items()}
     np.savez_compressed(out / "trace.npz", **stacked)
+    entry_log = [x for s in sim.systems for x in getattr(s, "entry_log", ())]
+    if entry_log:  # docs/p7-trig.md: the entry judgements' counts and time per year
+        (out / "entry_log.json").write_text(json.dumps(entry_log, indent=1) + "\n")
     sim.write(out / "run")
     summary = {"meta": meta, "seconds_per_100y": [w[1] for w in walls],
                "seconds_total": float(time.perf_counter() - a),
