@@ -748,6 +748,10 @@ layers the P7 main world (``acct-h``: ``with_gentle_slopes`` and ``P7Foragers.la
 at the site's nearest node and year; ``"data"``, those and the sub-node slope shares the
 global rules read (``WorldLandParams.stream_slope``, ``qanat_slope``, ``paddy_flat``), which
 the data have but the P7 main world does not supply."""
+LAYERS_HELP = (
+    "docs/p7-layer.md §3; default data (the main setting from docs/p7-trig.md, "
+    "the owner's decision of 2026-12-27); none reproduces docs/p7-ret.md §7.2"
+)
 MODEL_LAYERS = ("slope_fraction_below[0.15]", "ice_fraction", "fish_shelf_area",
                 "fish_deep_area", "river_channel_area")  # fmt: skip
 """The P7 main world's layers the harness of ``docs/p7-ret.md`` §7.2 did not have and the
@@ -904,7 +908,7 @@ def site_layer_values(site: Site, layers: str, land_km2: float) -> dict[str, flo
 
 
 def site_settlement(site: Site, lgp_cap: bool = False, livestock: bool = False,
-                    layers: str = "none") -> tuple[Settlement, dict[str, float]]:  # fmt: skip
+                    layers: str = "data") -> tuple[Settlement, dict[str, float]]:  # fmt: skip
     """The settlement of ``site`` (``docs/p7-ret.md`` §7.2), with herds (the ``livestock``
     key known) if ``livestock`` and the non-climate layers ``layers`` (:data:`LAYERS`)."""
     clim = site_climate(site.lat, site.lon, site.year)
@@ -935,7 +939,7 @@ def verdicts(g: Mapping[str, float]) -> dict[str, str]:
 
 def run_sites(herds: str = "none", policies: Sequence[str] = SITE_POLICIES,
               caps: Sequence[bool] = (False, True),
-              layers: str = "none") -> dict[str, Any]:  # fmt: skip
+              layers: str = "data") -> dict[str, Any]:  # fmt: skip
     """``docs/p7-ret.md`` §7 (``herds="none"``, the default policies and caps) or
     ``docs/p7-entry.md`` §3 (herds where the model has livestock or everywhere; the
     candidates' policies)."""
@@ -1136,7 +1140,7 @@ def cmd_entry_decomposition(args: argparse.Namespace) -> None:
 
 
 def run_sites_entry(herds: str = "model", caps: Sequence[bool] = (False, True),
-                    layers: str = "none") -> dict[str, Any]:  # fmt: skip
+                    layers: str = "data") -> dict[str, Any]:  # fmt: skip
     """``docs/p7-entry.md`` §6: the mechanism's judgement at every site (crop enterprise 0)."""
     out: dict[str, Any] = {"sites": {}, "herds": herds, "layers": layers}
     for site in sites():
@@ -1207,12 +1211,12 @@ def main() -> None:
     st.add_argument("--herds", choices=HERDS, default="none")
     st.add_argument("--policies", default="", help="comma-separated (default: §7's two)")
     st.add_argument("--no-cap-runs", action="store_true", help="skip the growing-period cap")
-    st.add_argument("--layers", choices=LAYERS, default="none", help="docs/p7-layer.md §3")
+    st.add_argument("--layers", choices=LAYERS, default="data", help=LAYERS_HELP)
     st.set_defaults(func=cmd_sites)
     se = sub.add_parser("sites-entry")
     se.add_argument("out")
     se.add_argument("--herds", choices=HERDS, default="model")
-    se.add_argument("--layers", choices=LAYERS, default="none", help="docs/p7-layer.md §3")
+    se.add_argument("--layers", choices=LAYERS, default="data", help=LAYERS_HELP)
     se.set_defaults(func=cmd_sites_entry)
     lv = sub.add_parser("sites-livestock")
     lv.set_defaults(func=cmd_livestock)

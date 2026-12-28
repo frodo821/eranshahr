@@ -24,8 +24,11 @@ settlement), the other livelihoods give it up in proportion to their shares, and
 split becomes its ``(q_c, q_m)``; from then on the labour transition as before.
 
 A node is judged when its crop enterprise is 0, it knows a crop with a land potential, it has
-farm persons and arable land, and in that year its crop knowledge or tools changed, the land
-potentials were recomputed, or it is the system's first run with entry. No new values: ``m``,
+farm persons and arable land, and in that year its crop knowledge or tools changed or it is
+the system's first run with entry (:func:`triggered`; ``EntryParams.trigger="knowledge"``, the
+owner's decision of 2026-12-27, ``docs/p7-trig.md``); ``trigger="land"`` also judges every
+candidate in a year the land potentials were recomputed (``docs/p7-entry.md`` §6.2: in P7 that
+is every year, ``docs/p7-layer.md`` §8). No new values: ``m``,
 ``d``, ``D``, ``s_land`` are the model's; ``T``, ``β`` and the rule are the owner's choices
 (``docs/p7-ret.md`` §5, ``docs/p7-entry.md`` §4).
 """
@@ -42,6 +45,7 @@ from numpy.typing import NDArray
 
 RATIOS: Final = ("third", "s_land")
 RULES: Final = ("A", "B")
+TRIGGERS: Final = ("knowledge", "land")
 REP_SIZE: Final = 100_000.0
 """The representative world's cell (m): the mesh of ``scripts/p7_ret.py``'s settlement."""
 
@@ -58,6 +62,10 @@ class EntryParams:
     """``"A"`` or ``"B"`` (module docstring)."""
     ratios: tuple[str, ...] = RATIOS
     """The joint entry's proportions tried (the larger ``Q_T`` is taken)."""
+    trigger: str = "knowledge"
+    """When a candidate node is judged (:func:`triggered`): ``"knowledge"`` (the default,
+    ``docs/p7-trig.md``) in the first year and when its crop knowledge or tools changed;
+    ``"land"`` (``docs/p7-entry.md`` §6.2) also in every year the land was recomputed."""
 
     def __post_init__(self) -> None:
         if self.horizon < 1:
@@ -68,6 +76,35 @@ class EntryParams:
             raise ValueError(f"rule must be one of {RULES}, got {self.rule!r}")
         if not self.ratios or any(r not in RATIOS for r in self.ratios):
             raise ValueError(f"ratios must be among {RATIOS}, got {self.ratios}")
+        if self.trigger not in TRIGGERS:
+            raise ValueError(f"trigger must be one of {TRIGGERS}, got {self.trigger!r}")
+
+
+def triggered(
+    prev: tuple[Any, Any] | None,
+    now: tuple[Any, Any],
+    n: int,
+    *,
+    land_recomputed: bool,
+    trigger: str,
+) -> NDArray[np.bool_]:
+    """The nodes ``(n,)`` whose judgement this year is triggered: all in the first year
+    (``prev`` ``None``); otherwise those whose known crops or tools (``(N, keys)`` arrays or
+    ``None``, ``now`` against ``prev``) changed, all if a key set appeared or vanished, and
+    with ``trigger="land"`` all in a year the land was recomputed."""
+    if trigger not in TRIGGERS:
+        raise ValueError(f"trigger must be one of {TRIGGERS}, got {trigger!r}")
+    if prev is None:
+        return np.ones(n, dtype=bool)
+    out = np.zeros(n, dtype=bool)
+    for cur, before in zip(now, prev, strict=True):
+        if cur is not None and before is not None and cur.shape == before.shape:
+            out |= (cur != before).any(axis=1)
+        elif (cur is None) != (before is None):
+            out[:] = True
+    if trigger == "land" and land_recomputed:
+        out[:] = True
+    return out
 
 
 def proportions(ratio: str, s_land: float) -> tuple[float, float, float]:

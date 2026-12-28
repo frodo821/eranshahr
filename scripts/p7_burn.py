@@ -165,6 +165,12 @@ VARIANTS.update({f"{v}-snap": {**VARIANTS[v], "snap_swida": True}
 # hunters' land lf - P - (1 - w_F) F, w_F = 1 (forage_fallow; no non-farm land, so nu_s = 0
 # and lf_net = lf): the same options as swH
 VARIANTS["acct-h"] = {**_ACCT, "hunt": 1.0}
+# docs/p7-trig.md: acct-h with the sub-node slope shares of the small streams, qanats and
+# paddies (P7Options.slopes: "node" the main, "land" the alternative), and acct-h with the
+# person-day budget and the entry (candidate A, the knowledge trigger) for its cost
+VARIANTS["acct-h-slope"] = {**VARIANTS["acct-h"], "slopes": "node"}
+VARIANTS["acct-h-slope-land"] = {**VARIANTS["acct-h"], "slopes": "land"}
+VARIANTS["acct-h-entry"] = {**VARIANTS["acct-h"], "entry": "knowledge"}
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -234,6 +240,49 @@ _WIN_SCENARIO = _win_scenario()
 
 
 def scenario(variant: str) -> tuple[Any, dict[str, Any]]:
+    cls, changes = _scenario(variant)
+    return trig_options(cls, changes, VARIANTS[variant])
+
+
+ENTRY_INITIAL = (0.1, 0.1)
+"""``BudgetParams.initial`` of ``acct-h-entry`` (【仮置】, the start split of the sites'
+settlements, ``p7_ret.run_sites``; no node has crop days at the window's start)."""
+
+
+def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tuple[Any, Any]:
+    """``docs/p7-trig.md``: ``cls`` with ``P7Options.slopes`` (``slopes``) and with the
+    person-day budget and the entry (``entry``: its trigger) where ``spec`` asks; otherwise
+    ``cls`` and ``changes`` unchanged."""
+    slopes, entry = spec.get("slopes"), spec.get("entry")
+    if slopes is None and entry is None:
+        return cls, changes
+    opts = cls.options
+    out = dict(changes)
+    if slopes is not None:
+        opts = dataclasses.replace(opts, slopes=slopes)
+        out["slopes"] = slopes
+    if entry is not None:
+        import p7_ret
+        from eranshahr.systems.clearing import BudgetParams
+        from eranshahr.systems.entry import EntryParams
+
+        ip = opts.cropland.intensity
+        bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL,
+                           entry=EntryParams(trigger=entry))  # fmt: skip
+        ip = dataclasses.replace(  # as p7_ret.production_params
+            ip, budget=bud, fallow=dataclasses.replace(ip.fallow, transfer=True),
+            burn=dataclasses.replace(ip.burn, split_vegetation=True),
+        )  # fmt: skip
+        opts = dataclasses.replace(opts, cropland=dataclasses.replace(opts.cropland, intensity=ip))
+        out["entry"] = entry
+
+    class Trig(cls):  # type: ignore[misc]
+        options = opts
+
+    return Trig, out
+
+
+def _scenario(variant: str) -> tuple[Any, dict[str, Any]]:
     import p7_win
 
     base, changes = _WIN_SCENARIO("infield-g", p7_win.ETA_MAIN)

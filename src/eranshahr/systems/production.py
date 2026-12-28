@@ -196,6 +196,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -1549,6 +1550,7 @@ class ProductionSystem(System):
         self._budget: Any = None
         self._entry_prev: Any = None
         self.entry_record: dict[int, Any] = {}
+        self.entry_log: list[dict[str, Any]] = []
         self._split: Any = None
         self._h_clear: Any = None
         self._budget_burn: dict[str, NDArray[np.float64]] | None = None
@@ -3981,12 +3983,13 @@ class ProductionSystem(System):
         arable: NDArray[np.float64],
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """``docs/p7-entry.md``, :mod:`eranshahr.systems.entry`: the nodes whose crop
-        enterprise has no days are judged (when their crop knowledge or tools changed, the
-        land was recomputed, or at the first run) and those with entry get the crop share
-        ``1/m`` next year (the other livelihoods give it up in proportion) and the entry's
-        land split. Returns next year's shares ``(K, N)`` and the land split ``(N, 2)``;
+        enterprise has no days are judged (when :func:`~eranshahr.systems.entry.triggered`:
+        their crop knowledge or tools changed, the first run, with ``trigger="land"`` also a
+        land recompute; counts and time in :attr:`entry_log`) and those with entry get the
+        crop share ``1/m`` next year (the other livelihoods give it up in proportion) and the
+        entry's land split. Returns next year's shares ``(K, N)`` and the land split ``(N, 2)``;
         the decisions in :attr:`entry_record` (node -> :func:`~eranshahr.systems.entry.judge`)."""
-        from eranshahr.systems.entry import judge
+        from eranshahr.systems.entry import judge, triggered
         from eranshahr.systems.knowledge import KNOWN_TOOLS
 
         n = len(farm)
@@ -4006,25 +4009,19 @@ class ProductionSystem(System):
         kt = None
         if KNOWN_TOOLS in ctx.state:
             kt = np.asarray(ctx.state[KNOWN_TOOLS].known, dtype=bool).copy()
-        prev = self._entry_prev
-        if prev is None:
-            trig = np.ones(n, dtype=bool)
-        else:
-            trig = np.zeros(n, dtype=bool)
-            for now, before in zip((kc, kt), prev, strict=True):
-                if now is not None and before is not None and now.shape == before.shape:
-                    trig |= (now != before).any(axis=1)
-                elif (now is None) != (before is None):
-                    trig[:] = True
-            if self.land_computed and abs(self.land_computed[-1] - ctx.t) < 1e-9:
-                trig[:] = True
+        land_now = bool(self.land_computed) and abs(self.land_computed[-1] - ctx.t) < 1e-9
+        ep = self._budget.entry
+        trig = triggered(self._entry_prev, (kc, kt), n, land_recomputed=land_now,
+                         trigger=ep.trigger)  # fmt: skip
         self._entry_prev = (kc, kt)
         m = float(self.params.cropland.intensity.infield.settlement)
         delta = 1.0 / m
         out = next_shares.copy()
         split = np.asarray(self._split, dtype=np.float64).copy()
         self.entry_record = {}
-        for node in np.flatnonzero(cand & trig):
+        judged = np.flatnonzero(cand & trig)
+        start = time.perf_counter()
+        for node in judged:
             res = judge(self, ctx, int(node), float(farm[node]), float(arable[node]),
                         [int(k) for k in np.flatnonzero(rows[:, node])])  # fmt: skip
             self.entry_record[int(node)] = res
@@ -4038,6 +4035,11 @@ class ProductionSystem(System):
             col[res["crop"]] = delta
             out[:, node] = col
             split[node] = res["q"][:2]
+        self.entry_log.append({  # docs/p7-trig.md: counts and wall time (not state)
+            "t": float(ctx.t), "candidates": int(cand.sum()), "judged": len(judged),
+            "entered": sum(r["crop"] is not None for r in self.entry_record.values()),
+            "land_recomputed": land_now, "seconds": time.perf_counter() - start,
+        })  # fmt: skip
         return out, split
 
     def _ledger(
