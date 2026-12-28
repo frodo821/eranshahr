@@ -171,6 +171,8 @@ VARIANTS["acct-h"] = {**_ACCT, "hunt": 1.0}
 VARIANTS["acct-h-slope"] = {**VARIANTS["acct-h"], "slopes": "node"}
 VARIANTS["acct-h-slope-land"] = {**VARIANTS["acct-h"], "slopes": "land"}
 VARIANTS["acct-h-entry"] = {**VARIANTS["acct-h"], "entry": "knowledge"}
+# docs/p7-alloc.md §4: the same, the year's judgements on one mesh (EntryParams.batch)
+VARIANTS["acct-h-entry-batch"] = {**VARIANTS["acct-h-entry"], "entry_batch": True}
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -267,14 +269,17 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
         from eranshahr.systems.entry import EntryParams
 
         ip = opts.cropland.intensity
+        batch = bool(spec.get("entry_batch", False))
         bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL,
-                           entry=EntryParams(trigger=entry))  # fmt: skip
+                           entry=EntryParams(trigger=entry, batch=batch))  # fmt: skip
         ip = dataclasses.replace(  # as p7_ret.production_params
             ip, budget=bud, fallow=dataclasses.replace(ip.fallow, transfer=True),
             burn=dataclasses.replace(ip.burn, split_vegetation=True),
         )  # fmt: skip
         opts = dataclasses.replace(opts, cropland=dataclasses.replace(opts.cropland, intensity=ip))
         out["entry"] = entry
+        if batch:
+            out["entry_batch"] = True
 
     class Trig(cls):  # type: ignore[misc]
         options = opts

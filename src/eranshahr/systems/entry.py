@@ -43,6 +43,9 @@ from typing import Any, Final
 import numpy as np
 from numpy.typing import NDArray
 
+from eranshahr.core.provenance import Provenance, Source, SourceKind
+from eranshahr.layers.base import Layer, Sample
+
 RATIOS: Final = ("third", "s_land")
 RULES: Final = ("A", "B")
 TRIGGERS: Final = ("knowledge", "land")
@@ -66,6 +69,15 @@ class EntryParams:
     """When a candidate node is judged (:func:`triggered`): ``"knowledge"`` (the default,
     ``docs/p7-trig.md``) in the first year and when its crop knowledge or tools changed;
     ``"land"`` (``docs/p7-entry.md`` §6.2) also in every year the land was recomputed."""
+    batch: bool = False
+    """``docs/p7-alloc.md`` §4 (off by default, then nothing changes): the year's judgements
+    run together, every path of every judged node a block of one strip mesh, the years in
+    lockstep (:func:`judge_batch`); an internal speed-up meant to give the same results
+    (``tests/systems/test_entry_batch.py``)."""
+    batch_blocks: int = 512
+    """With :attr:`batch`: the most paths (blocks) on one mesh; the judged nodes are taken in
+    order in chunks of whole nodes up to this many paths (memory; the blocks are independent,
+    so the chunks change nothing)."""
 
     def __post_init__(self) -> None:
         if self.horizon < 1:
@@ -78,6 +90,8 @@ class EntryParams:
             raise ValueError(f"ratios must be among {RATIOS}, got {self.ratios}")
         if self.trigger not in TRIGGERS:
             raise ValueError(f"trigger must be one of {TRIGGERS}, got {self.trigger!r}")
+        if self.batch_blocks < 1:
+            raise ValueError("batch_blocks must be >= 1")
 
 
 def triggered(
@@ -335,25 +349,54 @@ def judge(
     """The entry decision of ``node`` (module docstring) over the crop rows ``crops`` (table
     order): ``{"crop": row or None, "q": (q_c, q_m, q_u), "G": {row: {ratio: {β: G}}},
     "verdict": {row: str}}``."""
+    ep: EntryParams = system.params.cropland.intensity.budget.entry
+    rep, state = representative(system, ctx, node, farm_node, arable_node)
+    t = float(ctx.t)
+    y_out, plan = rep.path(state, t, ep.horizon)
+    ys: dict[tuple[int, str], list[float]] = {}
+    for k, ratio, move in _moves(system, crops):
+        ys[k, ratio], _ = rep.path(state, t, ep.horizon, plan, move)
+    return _decision(system, crops, y_out, ys)
+
+
+def _moves(system: Any, crops: Sequence[int]) -> list[tuple[int, str, Any]]:
+    """The joint entries tried, in :func:`judge`'s order: ``(row, ratio, move)``."""
+    bud = system.params.cropland.intensity.budget
+    m = float(system.params.cropland.intensity.infield.settlement)
+    crop_row = np.array([lv.labour_days is not None for lv in system.table])
+    names = [lv.name for lv in system.table]
+    return [
+        (
+            k,
+            ratio,
+            (crop_row, k, proportions(ratio, float(bud.land_share.get(names[k], 0.0))), 1.0 / m),
+        )
+        for k in crops
+        for ratio in bud.entry.ratios
+    ]
+
+
+def _decision(
+    system: Any,
+    crops: Sequence[int],
+    y_out: Sequence[float],
+    ys: Mapping[tuple[int, str], Sequence[float]],
+) -> dict[str, Any]:
+    """:func:`judge`'s record from the outputs of the paths (``ys[row, ratio]``)."""
     from eranshahr.engine.system import param
 
     bud = system.params.cropland.intensity.budget
     ep: EntryParams = bud.entry
     work = float(param(system.params.work_days))
-    rep, state = representative(system, ctx, node, farm_node, arable_node)
     m = float(system.params.cropland.intensity.infield.settlement)
     delta = 1.0 / m
-    t = float(ctx.t)
-    y_out, plan = rep.path(state, t, ep.horizon)
-    crop_row = np.array([lv.labour_days is not None for lv in system.table])
     names = [lv.name for lv in system.table]
     res: dict[str, Any] = {"crop": None, "q": None, "G": {}, "verdict": {}, "ratio": {}}
     best: tuple[float, int, tuple[float, float, float]] | None = None
     for k in crops:
         per: dict[str, dict[float, float]] = {}
         for ratio in ep.ratios:
-            q = proportions(ratio, float(bud.land_share.get(names[k], 0.0)))
-            y_in, _ = rep.path(state, t, ep.horizon, plan, (crop_row, k, q, delta))
+            y_in = ys[k, ratio]
             per[ratio] = {
                 b: (q_value(y_in, ep.horizon, b) - q_value(y_out, ep.horizon, b))
                 / (delta * m * work)
@@ -369,3 +412,227 @@ def judge(
     if best is not None:
         res["crop"], res["q"] = best[1], best[2]
     return res
+
+
+class NodalLayer(Layer):
+    """A layer of fixed values, one per mesh node (the batched settlements' layers): sampled
+    only at the nodes of its mesh, in node order."""
+
+    def __init__(self, name: str, values: NDArray[np.float64]) -> None:
+        super().__init__(name)
+        self._values = np.array(values, dtype=np.float64)
+        self._provenance = Provenance.of(Source(SourceKind.SYNTHETIC, name, "batched settlements"))
+
+    def sample(self, t: float, points: Any) -> Sample:
+        if len(points) != len(self._values):
+            raise ValueError(f"{self.name}: sampled at {len(points)} points, not the nodes")
+        return Sample.uniform(self._values.copy(), self._provenance)
+
+
+BRIDGE_CELLS_MIN: Final = 2
+"""The fewest bridge cells between two blocks of :class:`Batch` (always even: every block
+starts at an even column and keeps the representative mesh's diagonals)."""
+
+
+class Batch:
+    """The representative settlements ``reps`` (with their starting states) as blocks of one
+    strip mesh (``docs/p7-alloc.md`` §4): block ``b`` is a copy of settlement ``owner[b]``.
+    Each block has the representative mesh's six nodes, layer values and lumped masses; the
+    bridges between blocks have no land, no ``_area``, no people and the elevation of the
+    block they touch, and are long enough that no route of ``reach`` (m) joins two blocks.
+    The labour transition's substeps are per block (``ProductionParams.transition_groups``)."""
+
+    def __init__(
+        self,
+        reps: Sequence[Representative],
+        states: Sequence[Mapping[str, Any]],
+        owner: Sequence[int],
+        reach: float,
+    ) -> None:
+        import math
+
+        from eranshahr.layers import LayerSet
+        from eranshahr.mesh.spec import rectangle_mesh
+        from eranshahr.state.world import World
+        from eranshahr.systems.knowledge import KnownKeys
+
+        rep0 = reps[0]
+        mesh0 = rep0.world.mesh
+        n0 = mesh0.n_nodes
+        if n0 != 6:
+            raise ValueError("the representative mesh must be the 2 x 1 rectangle")
+        mass0 = np.asarray(rep0.world.mass, dtype=np.float64)
+        names = list(rep0.world.layers)
+        for r in reps:
+            if list(r.world.layers) != names or r.n != n0:
+                raise ValueError("the settlements must have the same layers")
+        values = [{nm: np.asarray(r.world.layers[nm].values(0.0, mesh0.sample_points),
+                                  dtype=np.float64) for nm in names} for r in reps]  # fmt: skip
+        for v in values:
+            for nm, arr in v.items():
+                if not np.all(arr == arr[0]):
+                    raise ValueError(f"layer {nm} is not constant on a settlement")
+        cost = [float(v["movement_cost"][0]) for v in values] if "movement_cost" in names else [1.0]
+        c_min = min(cost)
+        if not c_min > 0:
+            raise ValueError("the movement cost must be positive to keep the blocks apart")
+        size = float(mesh0.nodes[1, 0] - mesh0.nodes[0, 0])
+        gap = max(BRIDGE_CELLS_MIN, math.floor(reach / (size * c_min)) + 1)
+        gap += gap % 2  # even: the blocks start at even columns (the diagonals)
+        stride = 2 + gap
+        n_blocks = len(owner)
+        nx = n_blocks * stride - gap
+        mesh = rectangle_mesh((0.0, 0.0, nx * size, size), nx, 1)
+        n = mesh.n_nodes
+        cols = np.arange(n) % (nx + 1)
+        rows_ = np.arange(n) // (nx + 1)
+        block = np.minimum(cols // stride, n_blocks - 1)
+        local = cols - block * stride
+        inside = local <= 2
+        left = local - 2 <= (gap + 1) // 2  # bridge nodes next to their own block
+        side = np.where(inside | left, block, np.minimum(block + 1, n_blocks - 1))
+        self.nodes = [np.flatnonzero(inside & (block == b)) for b in range(n_blocks)]
+        """Per block: its mesh nodes, in the representative mesh's node order."""
+        for b, idx in enumerate(self.nodes):
+            want = rows_[idx] * 3 + local[idx]
+            self.nodes[b] = idx[np.argsort(want, kind="stable")]
+        src = np.array([owner[b] for b in side.tolist()], dtype=np.intp)
+        layers = []
+        for nm in names:
+            arr = np.array([values[o][nm][0] for o in src.tolist()], dtype=np.float64)
+            if nm == "land_fraction" or nm.endswith("_area"):
+                arr[~inside] = 0.0
+            layers.append(NodalLayer(nm, arr))
+        groups = np.where(inside, block, n_blocks + np.arange(n)).astype(np.intp)
+        world = World(mesh, LayerSet.of(*layers), {}, (), data={"transition_groups": groups})
+        mass = np.array(world.mass, dtype=np.float64)
+        for idx in self.nodes:
+            mass[idx] = mass0
+        mass.setflags(write=False)
+        world.__dict__["mass"] = mass  # the cached property (World is a frozen dataclass)
+        self.world = world
+        self.params = dataclasses.replace(rep0.params, transition_groups=True)
+        self.fixed: dict[str, dict[str, Any]] = {}
+        for sys_name, held in rep0.fixed.items():
+            out: dict[str, Any] = {}
+            for key, kk in held.items():
+                parts = [reps[o].fixed[sys_name][key] for o in src.tolist()]
+
+                def rows(attr: str, parts: list[Any] = parts) -> Any:
+                    if getattr(parts[0], attr) is None:
+                        return None
+                    return np.stack([np.asarray(getattr(q, attr))[0] for q in parts])
+
+                out[key] = KnownKeys(kk.keys, rows("known"), rows("since"), rows("make"),
+                                     rows("make_since"))  # fmt: skip
+            self.fixed[sys_name] = out
+        self.state: dict[str, Any] = {}
+        for key in states[0]:
+            parts = [np.asarray(states[o][key]) for o in src.tolist()]
+            arr = np.stack([q[0] for q in parts]).astype(parts[0].dtype)
+            for b, idx in enumerate(self.nodes):
+                arr[idx] = np.asarray(states[owner[b]][key])
+            self.state[key] = arr
+        from eranshahr.systems.common import POPULATION
+
+        self.state[POPULATION][~inside] = 0.0
+        self.n = n
+
+    def systems(self) -> list[Any]:
+        from eranshahr.systems import ProductionSystem
+
+        return [*(fixed_system(k, v) for k, v in self.fixed.items()), ProductionSystem(self.params)]
+
+    def step(self, state: Mapping[str, Any], t: float) -> tuple[dict[str, Any], list[float]]:
+        """One year of every block: the state after it and each block's output (node 0)."""
+        from eranshahr.engine import Simulation
+        from eranshahr.systems.common import LIVELIHOODS
+
+        sim = Simulation(self.world, self.systems(), t0=t, t1=t + 1.0, seed=0,
+                         initial=dict(state))  # fmt: skip
+        sim.run()
+        new: dict[str, Any] = {k: (v.value.copy() if isinstance(v.value, np.ndarray) else v.value)
+               for k, v in sim.state.items()}  # fmt: skip
+        out = np.asarray(new[LIVELIHOODS].output)
+        return new, [float(out[:, idx[0]].sum()) for idx in self.nodes]
+
+
+def judge_batch(
+    system: Any,
+    ctx: Any,
+    nodes: Sequence[tuple[int, float, float, Sequence[int]]],
+) -> list[dict[str, Any]]:
+    """:func:`judge` of every ``(node, farm, arable, crops)`` in ``nodes``, all paths as
+    blocks of :class:`Batch` meshes of at most ``EntryParams.batch_blocks`` paths (whole
+    nodes, in order), the years in lockstep (``docs/p7-alloc.md`` §4): each entry path's
+    year-``k`` allocation is the move on its node's staying-out path's allocation at the
+    start of year ``k`` (year 0: its own, the same state)."""
+    ep: EntryParams = system.params.cropland.intensity.budget.entry
+    n_ratios = len(ep.ratios)
+    out: list[dict[str, Any]] = []
+    chunk: list[tuple[int, float, float, Sequence[int]]] = []
+    size = 0
+    for a in nodes:
+        need = 1 + n_ratios * len(a[3])
+        if chunk and size + need > ep.batch_blocks:
+            out += _judge_chunk(system, ctx, chunk)
+            chunk, size = [], 0
+        chunk.append(a)
+        size += need
+    if chunk:
+        out += _judge_chunk(system, ctx, chunk)
+    return out
+
+
+def _judge_chunk(
+    system: Any,
+    ctx: Any,
+    nodes: Sequence[tuple[int, float, float, Sequence[int]]],
+) -> list[dict[str, Any]]:
+    """:func:`judge_batch` of one chunk: one :class:`Batch`."""
+    from eranshahr.engine.system import param
+    from eranshahr.systems.clearing import LAND_SPLIT
+    from eranshahr.systems.common import LABOUR_SHARES
+
+    if not nodes:
+        return []
+    ep: EntryParams = system.params.cropland.intensity.budget.entry
+    reps, states = [], []
+    for node, farm_node, arable_node, _ in nodes:
+        rep, st = representative(system, ctx, int(node), float(farm_node), float(arable_node))
+        reps.append(rep)
+        states.append(st)
+    owner: list[int] = []
+    paths: list[tuple[int, int | None, str | None, Any]] = []  # (node, row, ratio, move)
+    base_block: list[int] = []
+    for j, (_, _, _, crops) in enumerate(nodes):
+        base_block.append(len(owner))
+        owner.append(j)
+        paths.append((j, None, None, None))
+        for k, ratio, move in _moves(system, crops):
+            owner.append(j)
+            paths.append((j, k, ratio, move))
+    batch = Batch(reps, states, owner, float(param(system.params.transhumance_range)))
+    cur = dict(batch.state)
+    ys: list[list[float]] = [[] for _ in paths]
+    t = float(ctx.t)
+    for yr in range(ep.horizon):
+        shares = np.array(cur[LABOUR_SHARES], dtype=np.float64)
+        split = np.array(cur[LAND_SPLIT], dtype=np.float64)
+        for b, (j, _, _, move) in enumerate(paths):
+            if move is None:
+                continue
+            at = batch.nodes[b if yr == 0 else base_block[j]][0]
+            s, sp = moved_allocation(shares[at], split[at], *move)
+            idx = batch.nodes[b]
+            shares[idx] = s
+            split[idx] = sp
+        cur[LABOUR_SHARES], cur[LAND_SPLIT] = shares, split
+        cur, y = batch.step(cur, t + yr)
+        for b, v in enumerate(y):
+            ys[b].append(v)
+    out = []
+    for j, (_, _, _, crops) in enumerate(nodes):
+        mine = {(k, r): ys[b] for b, (o, k, r, _) in enumerate(paths) if o == j and k is not None}
+        out.append(_decision(system, crops, ys[base_block[j]], mine))  # type: ignore[arg-type]
+    return out
