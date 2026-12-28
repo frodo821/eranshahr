@@ -98,6 +98,26 @@ def test_entry_variant_is_acct_h_with_the_budget_and_entry() -> None:
     assert changes["entry"] == "knowledge"
 
 
+def test_budget_variant_is_the_entry_variant_without_the_entry() -> None:
+    """``acct-h-budget`` (``docs/p7-budget.md``): the budget of ``acct-h-entry`` (land
+    shares, start split, fallow transfer, split vegetation) with ``BudgetParams.entry``
+    ``None``; everything else the same."""
+    sc, changes = p7_burn.scenario("acct-h-budget")
+    ent, ent_changes = p7_burn.scenario("acct-h-entry")
+    bud = sc.options.cropland.intensity.budget
+    assert bud.entry is None
+    assert bud == dataclasses.replace(ent.options.cropland.intensity.budget, entry=None)
+    ip = dataclasses.replace(sc.options.cropland.intensity, budget=None)
+    assert ip == dataclasses.replace(ent.options.cropland.intensity, budget=None)
+    assert dataclasses.replace(sc.options, cropland=None) == dataclasses.replace(
+        ent.options, cropland=None
+    )
+    assert changes["budget"] is True
+    assert "entry" not in changes
+    rest = {k: v for k, v in changes.items() if k not in ("budget", "burn_variant")}
+    assert rest == {k: v for k, v in ent_changes.items() if k not in ("entry", "burn_variant")}
+
+
 # -- the entry's trigger (owner decision 3) ------------------------------------------------
 
 

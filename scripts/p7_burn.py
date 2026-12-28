@@ -173,6 +173,9 @@ VARIANTS["acct-h-slope-land"] = {**VARIANTS["acct-h"], "slopes": "land"}
 VARIANTS["acct-h-entry"] = {**VARIANTS["acct-h"], "entry": "knowledge"}
 # docs/p7-alloc.md §4: the same, the year's judgements on one mesh (EntryParams.batch)
 VARIANTS["acct-h-entry-batch"] = {**VARIANTS["acct-h-entry"], "entry_batch": True}
+# docs/p7-budget.md: acct-h with the person-day budget of acct-h-entry and no entry (the
+# budget alone, to separate the budget from the entry)
+VARIANTS["acct-h-budget"] = {**VARIANTS["acct-h"], "budget": True}
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -253,31 +256,36 @@ settlements, ``p7_ret.run_sites``; no node has crop days at the window's start).
 
 def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tuple[Any, Any]:
     """``docs/p7-trig.md``: ``cls`` with ``P7Options.slopes`` (``slopes``) and with the
-    person-day budget and the entry (``entry``: its trigger) where ``spec`` asks; otherwise
-    ``cls`` and ``changes`` unchanged."""
+    person-day budget and the entry (``entry``: its trigger) where ``spec`` asks, or the
+    budget alone (``budget``, ``docs/p7-budget.md``); otherwise ``cls`` and ``changes``
+    unchanged."""
     slopes, entry = spec.get("slopes"), spec.get("entry")
-    if slopes is None and entry is None:
+    budget = entry is not None or bool(spec.get("budget", False))
+    if slopes is None and not budget:
         return cls, changes
     opts = cls.options
     out = dict(changes)
     if slopes is not None:
         opts = dataclasses.replace(opts, slopes=slopes)
         out["slopes"] = slopes
-    if entry is not None:
+    if budget:
         import p7_ret
         from eranshahr.systems.clearing import BudgetParams
         from eranshahr.systems.entry import EntryParams
 
         ip = opts.cropland.intensity
         batch = bool(spec.get("entry_batch", False))
-        bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL,
-                           entry=EntryParams(trigger=entry, batch=batch))  # fmt: skip
+        ep = None if entry is None else EntryParams(trigger=entry, batch=batch)
+        bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL, entry=ep)
         ip = dataclasses.replace(  # as p7_ret.production_params
             ip, budget=bud, fallow=dataclasses.replace(ip.fallow, transfer=True),
             burn=dataclasses.replace(ip.burn, split_vegetation=True),
         )  # fmt: skip
         opts = dataclasses.replace(opts, cropland=dataclasses.replace(opts.cropland, intensity=ip))
-        out["entry"] = entry
+        if entry is not None:
+            out["entry"] = entry
+        else:  # docs/p7-budget.md: the budget without the entry
+            out["budget"] = True
         if batch:
             out["entry_batch"] = True
 
