@@ -118,6 +118,32 @@ def test_budget_variant_is_the_entry_variant_without_the_entry() -> None:
     assert rest == {k: v for k, v in ent_changes.items() if k not in ("entry", "burn_variant")}
 
 
+def test_open_variant_prices_open_land_at_no_cost() -> None:
+    """``acct-h-entry-batch-open`` (``docs/p7-budget.md`` §6): ``acct-h-entry-batch`` with
+    the budget's ``ClearingParams.open_layer`` the swidA open share and that layer loaded;
+    nothing else changes."""
+    from eranshahr.systems.clearing import OPEN_SHARE, ClearingParams
+
+    sc, changes = p7_burn.scenario("acct-h-entry-batch-open")
+    ent, ent_changes = p7_burn.scenario("acct-h-entry-batch")
+    bud = sc.options.cropland.intensity.budget
+    ref = ent.options.cropland.intensity.budget
+    assert ref.clearing.open_layer is None
+    assert bud.clearing == ClearingParams(open_layer=OPEN_SHARE)
+    assert bud == dataclasses.replace(ref, clearing=bud.clearing)
+    assert dataclasses.replace(sc.options.cropland.intensity, budget=ref) == (
+        ent.options.cropland.intensity
+    )
+    assert dataclasses.replace(sc.options, cropland=None) == dataclasses.replace(
+        ent.options, cropland=None
+    )
+    assert changes["budget_open"] is True
+    rest = {k: v for k, v in changes.items() if k not in ("budget_open", "burn_variant")}
+    assert rest == {k: v for k, v in ent_changes.items() if k != "burn_variant"}
+    assert "layers" in vars(sc)  # the swidA layers are added (the entry variant adds none)
+    assert "layers" not in vars(ent)
+
+
 # -- the entry's trigger (owner decision 3) ------------------------------------------------
 
 

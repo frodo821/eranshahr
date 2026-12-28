@@ -44,12 +44,21 @@ import numpy as np  # noqa: E402
 def _budget_bands() -> dict[str, tuple[str, str, float, float]]:
     import p7_trig
 
-    return {k: ("modal-budget", path, lo, hi) for k, (path, lo, hi) in p7_trig.band_table().items()}
+    bands = p7_trig.band_table()
+    out = {k: ("modal-budget", path, lo, hi) for k, (path, lo, hi) in bands.items()}
+    # docs/p7-budget.md §6 (registered after §2): the same bands on the open-land entry run
+    out.update({f"{k}@open": ("modal-open", path, lo, hi) for k, (path, lo, hi) in bands.items()})
+    return out
 
 
 PREREG: dict[str, tuple[str, str, float, float]] = _budget_bands()
-"""``docs/p7-budget.md`` §2: the existing bands ``p7_trig.band_table`` (unchanged) on the
-budget-only run ``p7budget-modal-budget``, read as references (no new criteria)."""
+"""``docs/p7-budget.md`` §2 and §6: the existing bands ``p7_trig.band_table`` (unchanged) on
+the budget-only run ``p7budget-modal-budget`` and (``@open``) on the open-land entry run
+``p7budget-modal-open``, read as references (no new criteria)."""
+PRECHECK_VARIANTS: dict[str, str] = {
+    "modal-budget": "acct-h-budget",
+    "modal-open": "acct-h-entry-batch-open",
+}
 PRECHECK_NONE_OK: tuple[str, ...] = ("/takeoff",)
 """A Near-East take-off that never happens is a value here."""
 
@@ -63,8 +72,7 @@ def run_metrics(run: Path, g: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def precheck_variant(suffix: str) -> str:
-    del suffix
-    return "acct-h-budget"
+    return PRECHECK_VARIANTS[suffix]
 
 
 # -- saved outputs (docs/p7-budget.md §1, §4) ------------------------------------------------
@@ -646,7 +654,8 @@ def cmd_diag_analyze(args: argparse.Namespace) -> None:
     if out.exists():
         raise FileExistsError(out)
     run = run_dir(args.diag)
-    z = np.load(run / "budget_diag.npz")
+    with np.load(run / "budget_diag.npz") as npz:  # decompress each array once
+        z = {k: np.asarray(npz[k]) for k in npz.files}
     info = json.loads((run / "budget_diag.json").read_text())
     res: dict[str, Any] = {"run": str(run), "tests": diag_tests(z, info)}
     if args.ref:
