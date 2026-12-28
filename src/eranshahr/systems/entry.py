@@ -74,6 +74,10 @@ class EntryParams:
     run together, every path of every judged node a block of one strip mesh, the years in
     lockstep (:func:`judge_batch`); an internal speed-up meant to give the same results
     (``tests/systems/test_entry_batch.py``)."""
+    batch_blocks: int = 512
+    """With :attr:`batch`: the most paths (blocks) on one mesh; the judged nodes are taken in
+    order in chunks of whole nodes up to this many paths (memory; the blocks are independent,
+    so the chunks change nothing)."""
 
     def __post_init__(self) -> None:
         if self.horizon < 1:
@@ -86,6 +90,8 @@ class EntryParams:
             raise ValueError(f"ratios must be among {RATIOS}, got {self.ratios}")
         if self.trigger not in TRIGGERS:
             raise ValueError(f"trigger must be one of {TRIGGERS}, got {self.trigger!r}")
+        if self.batch_blocks < 1:
+            raise ValueError("batch_blocks must be >= 1")
 
 
 def triggered(
@@ -557,9 +563,33 @@ def judge_batch(
     nodes: Sequence[tuple[int, float, float, Sequence[int]]],
 ) -> list[dict[str, Any]]:
     """:func:`judge` of every ``(node, farm, arable, crops)`` in ``nodes``, all paths as
-    blocks of one :class:`Batch`, the years in lockstep (``docs/p7-alloc.md`` §4): each
-    entry path's year-``k`` allocation is the move on its node's staying-out path's
-    allocation at the start of year ``k`` (year 0: its own, the same state)."""
+    blocks of :class:`Batch` meshes of at most ``EntryParams.batch_blocks`` paths (whole
+    nodes, in order), the years in lockstep (``docs/p7-alloc.md`` §4): each entry path's
+    year-``k`` allocation is the move on its node's staying-out path's allocation at the
+    start of year ``k`` (year 0: its own, the same state)."""
+    ep: EntryParams = system.params.cropland.intensity.budget.entry
+    n_ratios = len(ep.ratios)
+    out: list[dict[str, Any]] = []
+    chunk: list[tuple[int, float, float, Sequence[int]]] = []
+    size = 0
+    for a in nodes:
+        need = 1 + n_ratios * len(a[3])
+        if chunk and size + need > ep.batch_blocks:
+            out += _judge_chunk(system, ctx, chunk)
+            chunk, size = [], 0
+        chunk.append(a)
+        size += need
+    if chunk:
+        out += _judge_chunk(system, ctx, chunk)
+    return out
+
+
+def _judge_chunk(
+    system: Any,
+    ctx: Any,
+    nodes: Sequence[tuple[int, float, float, Sequence[int]]],
+) -> list[dict[str, Any]]:
+    """:func:`judge_batch` of one chunk: one :class:`Batch`."""
     from eranshahr.engine.system import param
     from eranshahr.systems.clearing import LAND_SPLIT
     from eranshahr.systems.common import LABOUR_SHARES

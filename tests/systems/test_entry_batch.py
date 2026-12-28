@@ -56,10 +56,11 @@ def world() -> World:
     return World(mesh, LayerSet.of(*layers), {}, ())
 
 
-def params(batch: bool, horizon: int) -> Any:
+def params(batch: bool, horizon: int, blocks: int = 512) -> Any:
     bud = BudgetParams(land_share=ret.LAND_SHARE, initial=(0.1, 0.1),
                        clearing=ret._clearing(True),
-                       entry=EntryParams(horizon=horizon, batch=batch))  # fmt: skip
+                       entry=EntryParams(horizon=horizon, batch=batch,
+                                         batch_blocks=blocks))  # fmt: skip
     return ret.production_params(bud)
 
 
@@ -87,8 +88,8 @@ def start() -> dict[str, Any]:
     return out
 
 
-def entry_year(batch: bool, st: dict[str, Any], horizon: int) -> tuple[Any, Any]:
-    prod = ProductionSystem(params(batch, horizon))
+def entry_year(batch: bool, st: dict[str, Any], horizon: int, blocks: int = 512) -> tuple[Any, Any]:
+    prod = ProductionSystem(params(batch, horizon, blocks))
     sim = Simulation(world(), [ret.FixedKnowledge(KEYS), ret.FixedTools(False), prod],
                      t0=-6999.0, t1=-6998.0, seed=0, initial=dict(st))  # fmt: skip
     sim.run()
@@ -130,6 +131,17 @@ def test_batched_judgements_are_bit_identical(start_state: dict[str, Any]) -> No
     assert s_one.keys() == s_many.keys()
     for key in s_one:
         assert same(s_one[key].value, s_many[key].value), key
+
+
+def test_batch_chunks_change_nothing(start_state: dict[str, Any]) -> None:
+    """Chunks of at most 7 paths (several meshes, one node's paths never split; a node with
+    more paths than that alone on its mesh) give the same as one mesh."""
+    whole, s_whole = entry_year(True, start_state, 5)
+    parts, s_parts = entry_year(True, start_state, 5, blocks=7)
+    for node, res in whole.entry_record.items():
+        assert same(res, parts.entry_record[node]), node
+    for key in s_whole:
+        assert same(s_whole[key].value, s_parts[key].value), key
 
 
 def test_transition_groups_of_one_node_each_change_nothing() -> None:
