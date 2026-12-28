@@ -487,6 +487,12 @@ class ProductionParams:
     """The global land parameters (:class:`~eranshahr.systems.livelihoods_world.WorldLandParams`)
     the global livelihoods read; ``None``: the regional rules (and the defaults of that
     class where a global livelihood is in the table)."""
+    transition_groups: bool = False
+    """Off by default (then nothing changes): the labour transition's stiff nodes take the
+    largest substep count of their own group (``world.data["transition_groups"]``, ``(N,)``
+    integer ids) instead of all such nodes one count: the batched representative settlements
+    of the entry (:func:`~eranshahr.systems.entry.judge_batch`), each a group, get what
+    each would get on its own mesh."""
     active_nodes: bool = False
     """P7 (``docs/p7-land.md`` §5.2; off by default, then nothing changes): advance the
     labour shares and compute the food capacity only at the **active nodes** (people
@@ -872,6 +878,7 @@ def labour_transition(
     *,
     min_labour: float = 1.0,
     cap: NDArray[np.float64] | None = None,
+    groups: NDArray[np.intp] | None = None,
 ) -> tuple[NDArray[np.float64], int]:
     """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
     higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
@@ -892,7 +899,11 @@ def labour_transition(
     one all take the largest such count). Returns the new shares and
     the largest number of substeps any node took (0 if ``dt`` or the rates are 0).
     ``cap`` (``(K,)``, diagnostic :attr:`ProductionParams.intensity_cap`): as in
-    :func:`factor_shares`, no marginal product beyond ``H / H° = cap``."""
+    :func:`factor_shares`, no marginal product beyond ``H / H° = cap``. ``groups`` (``(N,)``
+    integer ids, ``None`` by default: all nodes one group, as before): the nodes needing
+    more than one substep take the largest count within their own group (nodes of
+    independent problems batched on one mesh, :func:`~eranshahr.systems.entry.judge_batch`;
+    each node's integration is row-wise, so a group gets the substeps it would get alone)."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -929,11 +940,19 @@ def labour_transition(
     # them (few nodes: fewer, larger array operations). Rows are nodes (contiguous
     # sorts and sums per node)
     moving = avail.sum(axis=0) >= 2
-    groups = [(1, np.flatnonzero(moving & (n_sub == 1)))]
+    runs = [(1, np.flatnonzero(moving & (n_sub == 1)))]
     stiff_nodes = np.flatnonzero(moving & (n_sub > 1))
-    if len(stiff_nodes):
-        groups.append((int(n_sub[stiff_nodes].max()), stiff_nodes))
-    for n, sel in groups:
+    if len(stiff_nodes) and groups is None:
+        runs.append((int(n_sub[stiff_nodes].max()), stiff_nodes))
+    elif len(stiff_nodes):  # the largest count within each group, then by count
+        gid = np.asarray(groups)[stiff_nodes]
+        top: dict[int, int] = {}
+        for g_, c_ in zip(gid.tolist(), n_sub[stiff_nodes].tolist(), strict=True):
+            top[g_] = max(top.get(g_, 0), int(c_))
+        counts = np.array([top[g_] for g_ in gid.tolist()], dtype=np.int64)
+        for c_ in sorted(set(counts.tolist())):
+            runs.append((int(c_), stiff_nodes[counts == c_]))
+    for n, sel in runs:
         if not len(sel):
             continue
         m_s = np.ascontiguousarray(m[:, sel].T)
@@ -2163,6 +2182,12 @@ class ProductionSystem(System):
         self._capacity = None
         self._k_food = None
         return {}
+
+    def _transition_groups(self, ctx: SystemContext) -> NDArray[np.intp] | None:
+        """The node groups of :attr:`ProductionParams.transition_groups` (``None`` when off)."""
+        if not self.params.transition_groups:
+            return None
+        return np.asarray(ctx.world.data["transition_groups"], dtype=np.intp)
 
     def _active(self, ctx: SystemContext, pop: NDArray[np.float64]) -> NDArray[np.intp] | None:
         """The active nodes (:attr:`ProductionParams.active_nodes`), or ``None`` for all."""
@@ -3537,10 +3562,14 @@ class ProductionSystem(System):
             s_s0 = np.zeros_like(held)
         s_s0 = np.where(s_s0.sum(axis=0)[None, :] > 0, s_s0, np.where(win[:, None], 0.0, held))
         entry = param(p.entry_rate)
+        groups = self._transition_groups(ctx)
         out_s = []
         for lam_x, s0 in ((lam_w, s_w0), (lam_s, s_s0)):
             now, _ = labour_transition(s0, lam_x, ref_o, alpha, h, rates, 0.0, 0.0)
-            nxt, _ = labour_transition(now, lam_x, ref_o, alpha, h, rates, entry, ctx.dt)
+            g_o = None if groups is None else groups[nodes]
+            nxt, _ = labour_transition(
+                now, lam_x, ref_o, alpha, h, rates, entry, ctx.dt, groups=g_o
+            )
             out_s.append((now, nxt))
         (s_w, n_w), (s_s, n_s) = out_s
         y_w = output(lam_w, ref_o, alpha, s_w * h[None, :])
@@ -3658,10 +3687,12 @@ class ProductionSystem(System):
                     cap=cap,
                 )
             labour = shares * farm[None, :]
+            groups = self._transition_groups(ctx)
             if active is None:
                 next_shares, substeps = labour_transition(
-                    shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt, cap=cap
-                )
+                    shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt, cap=cap,
+                    groups=groups,
+                )  # fmt: skip
             else:
                 next_shares = shares.copy()
                 next_shares[:, active], substeps = labour_transition(
@@ -3674,6 +3705,7 @@ class ProductionSystem(System):
                     param(p.entry_rate),
                     ctx.dt,
                     cap=None if cap is None else _cap_kn(cap, lam.shape)[:, active],
+                    groups=None if groups is None else groups[active],
                 )
         y = output(lam, ref, alpha, labour, cap)  # average-year net output
         if p.labour_shares is None and rates is not None:
@@ -3989,7 +4021,7 @@ class ProductionSystem(System):
         crop share ``1/m`` next year (the other livelihoods give it up in proportion) and the
         entry's land split. Returns next year's shares ``(K, N)`` and the land split ``(N, 2)``;
         the decisions in :attr:`entry_record` (node -> :func:`~eranshahr.systems.entry.judge`)."""
-        from eranshahr.systems.entry import judge, triggered
+        from eranshahr.systems.entry import judge, judge_batch, triggered
         from eranshahr.systems.knowledge import KNOWN_TOOLS
 
         n = len(farm)
@@ -4021,9 +4053,11 @@ class ProductionSystem(System):
         self.entry_record = {}
         judged = np.flatnonzero(cand & trig)
         start = time.perf_counter()
-        for node in judged:
-            res = judge(self, ctx, int(node), float(farm[node]), float(arable[node]),
-                        [int(k) for k in np.flatnonzero(rows[:, node])])  # fmt: skip
+        asks = [(int(node), float(farm[node]), float(arable[node]),
+                 [int(k) for k in np.flatnonzero(rows[:, node])]) for node in judged]  # fmt: skip
+        # docs/p7-alloc.md §4: with ``batch`` the same decisions on one mesh
+        done = judge_batch(self, ctx, asks) if ep.batch else [judge(self, ctx, *a) for a in asks]
+        for node, res in zip(judged, done, strict=True):
             self.entry_record[int(node)] = res
             if res["crop"] is None:
                 continue
