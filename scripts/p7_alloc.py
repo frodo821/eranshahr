@@ -680,6 +680,35 @@ def decisions(res: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# -- docs/p7-alloc.md §5: the full run with the entry (bands as references) -------------------
+
+
+def _entry_bands() -> dict[str, tuple[str, str, float, float]]:
+    import p7_trig
+
+    return {k: ("modal-entry", path, lo, hi) for k, (path, lo, hi) in p7_trig.band_table().items()}
+
+
+PREREG: dict[str, tuple[str, str, float, float]] = _entry_bands()
+"""``docs/p7-alloc.md`` §5: the existing bands ``p7_trig.band_table`` (unchanged) on the
+entry run ``p7alloc-modal-entry``, read as references (no new criteria)."""
+PRECHECK_NONE_OK: tuple[str, ...] = ("/takeoff",)
+"""A Near-East take-off that never happens is a value here (the entry may delay it past 0)."""
+
+
+def run_metrics(run: Path, g: dict[str, Any] | None = None) -> dict[str, Any]:
+    """p7_swida's record of one run (the paths of :data:`PREREG`)."""
+    import p7_swida
+
+    out: dict[str, Any] = p7_swida.run_metrics(run, g)
+    return out
+
+
+def precheck_variant(suffix: str) -> str:
+    del suffix
+    return "acct-h-entry-batch"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
