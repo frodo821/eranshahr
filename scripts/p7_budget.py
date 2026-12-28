@@ -113,9 +113,9 @@ def after_first(run: Path) -> dict[str, Any]:
         v = cs[idx[ok], nodes[ok]]
         out[f"{25 * lag}"] = {
             "n": int(ok.sum()),
-            "q10_50_90": [float(x) for x in np.percentile(v, [10, 50, 90])],
-            "share_ge_0.1": float(np.mean(v >= 0.1)),
-            "share_zero": float(np.mean(v == 0)),
+            "q10_50_90": [float(x) for x in np.percentile(v, [10, 50, 90])] if v.size else None,
+            "share_ge_0.1": float(np.mean(v >= 0.1)) if v.size else None,
+            "share_zero": float(np.mean(v == 0)) if v.size else None,
         }
     return out
 
@@ -665,6 +665,42 @@ def cmd_diag_analyze(args: argparse.Namespace) -> None:
     print(json.dumps({"identity": res.get("identity"), "tests": summ}, indent=1))
 
 
+# -- the 3-way split (docs/p7-budget.md §2.4; fixed before the run) --------------------------
+
+SPLIT_YEARS = ("-6000", "-4000", "-2200", "-200", "0")
+
+
+def cmd_split3(args: argparse.Namespace) -> None:
+    """The budget's effect ``P_B - P_A`` and the entry's ``P_E - P_B`` (population, crop
+    persons, cropland; world and regions) at :data:`SPLIT_YEARS` (``series.json``)."""
+    out = Path(args.out)
+    if out.exists():
+        raise FileExistsError(out)
+    runs = {"A": run_dir(args.a), "B": run_dir(args.b), "E": run_dir(args.e)}
+    ser = {k: json.loads((v / "series.json").read_text()) for k, v in runs.items()}
+    res: dict[str, Any] = {"runs": {k: str(v) for k, v in runs.items()}, "years": {}}
+    for y in SPLIT_YEARS:
+        rows = {k: ser[k].get(y) for k in runs}
+        if any(r is None for r in rows.values()):
+            continue
+        row: dict[str, Any] = {}
+        for q in ("population", "farm_crop_persons", "cropland_km2"):
+            a_, b_, e_ = (float(rows[k][q]) for k in ("A", "B", "E"))
+            row[q] = {"A": a_, "B": b_, "E": e_, "budget": b_ - a_, "entry": e_ - b_}
+        reg: dict[str, Any] = {}
+        for r in rows["A"]["regions"]:
+            a_, b_, e_ = (float(rows[k]["regions"][r]["population"]) for k in ("A", "B", "E"))
+            reg[r] = {"A": a_, "B": b_, "E": e_, "budget": b_ - a_, "entry": e_ - b_}
+        row["regions_population"] = reg
+        res["years"][y] = row
+    out.write_text(json.dumps(res, indent=1) + "\n")
+    for y, row in res["years"].items():
+        p_ = row["population"]
+        m = {k: v / 1e6 for k, v in p_.items()}
+        print(f"{y:>6s} A {m['A']:7.1f} B {m['B']:7.1f} E {m['E']:7.1f}"
+              f"  budget {m['budget']:+7.1f}  entry {m['entry']:+7.1f} M")  # fmt: skip
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -685,7 +721,14 @@ def main() -> None:
     a.add_argument("out")
     a.add_argument("diag")
     a.add_argument("--ref", default="p7alloc-entry-win-batch2")
+    t3 = sub.add_parser("split3")
+    t3.add_argument("out")
+    t3.add_argument("--a", default="p7trig-modal-acct-h")
+    t3.add_argument("--b", default="p7budget-modal-budget")
+    t3.add_argument("--e", default="p7alloc-modal-entry/out/runs/acct-h-entry-batch")
     args = ap.parse_args()
+    if args.cmd == "split3":
+        cmd_split3(args)
     if args.cmd == "diag-analyze":
         cmd_diag_analyze(args)
     if args.cmd == "saved":
