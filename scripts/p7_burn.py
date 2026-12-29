@@ -173,6 +173,13 @@ VARIANTS["acct-h-slope-land"] = {**VARIANTS["acct-h"], "slopes": "land"}
 VARIANTS["acct-h-entry"] = {**VARIANTS["acct-h"], "entry": "knowledge"}
 # docs/p7-alloc.md §4: the same, the year's judgements on one mesh (EntryParams.batch)
 VARIANTS["acct-h-entry-batch"] = {**VARIANTS["acct-h-entry"], "entry_batch": True}
+# docs/p7-budget.md: acct-h with the person-day budget of acct-h-entry and no entry (the
+# budget alone, to separate the budget from the entry)
+VARIANTS["acct-h-budget"] = {**VARIANTS["acct-h"], "budget": True}
+# docs/p7-budget.md §6: acct-h-entry-batch with the budget's clearing on open land at no cost
+# (ClearingParams.open_layer = the swidA open share, owner decision 2026-12-23 v (1 - s_open);
+# docs/p7-ret.md §1.1 "開けた土地では 0"), the swidA layers loaded
+VARIANTS["acct-h-entry-batch-open"] = {**VARIANTS["acct-h-entry-batch"], "budget_open": True}
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -253,38 +260,65 @@ settlements, ``p7_ret.run_sites``; no node has crop days at the window's start).
 
 def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tuple[Any, Any]:
     """``docs/p7-trig.md``: ``cls`` with ``P7Options.slopes`` (``slopes``) and with the
-    person-day budget and the entry (``entry``: its trigger) where ``spec`` asks; otherwise
-    ``cls`` and ``changes`` unchanged."""
+    person-day budget and the entry (``entry``: its trigger) where ``spec`` asks, or the
+    budget alone (``budget``, ``docs/p7-budget.md``), and with the budget's clearing free on
+    open land (``budget_open``: ``ClearingParams.open_layer`` and the swidA layers,
+    ``docs/p7-budget.md`` §6); otherwise ``cls`` and ``changes`` unchanged."""
     slopes, entry = spec.get("slopes"), spec.get("entry")
-    if slopes is None and entry is None:
+    open_land = bool(spec.get("budget_open", False))
+    budget = entry is not None or bool(spec.get("budget", False)) or open_land
+    if slopes is None and not budget:
         return cls, changes
     opts = cls.options
     out = dict(changes)
     if slopes is not None:
         opts = dataclasses.replace(opts, slopes=slopes)
         out["slopes"] = slopes
-    if entry is not None:
+    if budget:
         import p7_ret
         from eranshahr.systems.clearing import BudgetParams
         from eranshahr.systems.entry import EntryParams
 
         ip = opts.cropland.intensity
         batch = bool(spec.get("entry_batch", False))
-        bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL,
-                           entry=EntryParams(trigger=entry, batch=batch))  # fmt: skip
+        ep = None if entry is None else EntryParams(trigger=entry, batch=batch)
+        more: dict[str, Any] = {}
+        if open_land:  # docs/p7-budget.md §6: open land is cleared at no cost
+            from eranshahr.systems.clearing import OPEN_SHARE, ClearingParams
+
+            more["clearing"] = ClearingParams(open_layer=OPEN_SHARE)
+        bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL, entry=ep, **more)
         ip = dataclasses.replace(  # as p7_ret.production_params
             ip, budget=bud, fallow=dataclasses.replace(ip.fallow, transfer=True),
             burn=dataclasses.replace(ip.burn, split_vegetation=True),
         )  # fmt: skip
         opts = dataclasses.replace(opts, cropland=dataclasses.replace(opts.cropland, intensity=ip))
-        out["entry"] = entry
+        if entry is not None:
+            out["entry"] = entry
+        else:  # docs/p7-budget.md: the budget without the entry
+            out["budget"] = True
         if batch:
             out["entry_batch"] = True
+        if open_land:
+            out["budget_open"] = True
 
     class Trig(cls):  # type: ignore[misc]
         options = opts
 
-    return Trig, out
+    if not open_land:
+        return Trig, out
+
+    class TrigOpen(Trig):  # docs/p7-budget.md §6: the open share layer (and the other swidA
+        # layers, read only by options that are off here)
+        def layers(self, base: Any, p: Any) -> Any:
+            import p7_swida
+
+            res = super().layers(base, p)
+            for layer in p7_swida.swida_layers():
+                res = res.with_layer(layer)
+            return res
+
+    return TrigOpen, out
 
 
 def _scenario(variant: str) -> tuple[Any, dict[str, Any]]:
