@@ -287,3 +287,13 @@ R2 の窓 `p7rep-diag-rep`：388 秒、最大 RSS 4.30 GB。R2+R3 の窓 `p7rep-
 - 「R2 で `roots` は合う」：**当たり**。「`ne` は参入が大きく減る（測れない）か、$\rho$ が 2 以内に下がる」：参入は 6 に減ったが
   6 ノードあって測れ、$\rho$ は 2 以内に入らなかった（中央値 4.8）。**半分外れ**。
 - 「R2+R3 の `ne` の T5(a) は 5 以上」：**当たり**（14.1）。
+
+## 8. 同一性と検査（`p7rep-logs/identity.sh`・`identity.log`、コミット d0832fc、`PYTHONHASHSEED=0`）
+
+| 比較 | 結果 |
+|---|---|
+| regional 4（`p7rep-id-regional`）vs `p7m-id-merged` | IDENTICAL |
+| world 種 0（`p7rep-id-world`）vs `p7fix-id2-world` | IDENTICAL |
+| acct-h の窓 −7,200 → −6,900（`p7rep-id-win`）vs `p7ret-base-win` | IDENTICAL（trace・series・mass・final_knowledge のバイトも同一） |
+
+- `make check`：1,771 passed, 42 deselected（`p7rep-logs/makecheck2.log`、コミット d0832fc の木）。
