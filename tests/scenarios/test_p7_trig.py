@@ -218,3 +218,67 @@ def test_sites_default_to_the_data_layers() -> None:
     assert "none" in ret.LAYERS
     site = ret.sites()[0]
     assert ret.site_layer_values(site, "none", 78.5) == {}
+
+
+# -- docs/p7-rep.md: R2, R2 + R3 and the swA variants with the open share layer ------------
+
+
+def test_rep_variants_are_the_open_variant_with_r2_and_r3() -> None:
+    """``acct-h-entry-batch-open-rep`` (R2): the open-land entry run with
+    ``EntryParams.land="node"`` and the open layer required; ``-herd`` (R2 + R3) adds
+    ``BudgetParams.herd_entry``; nothing else changes."""
+    from eranshahr.systems.clearing import OPEN_SHARE, ClearingParams
+
+    op, op_changes = p7_burn.scenario("acct-h-entry-batch-open")
+    r2, r2_changes = p7_burn.scenario("acct-h-entry-batch-open-rep")
+    r3, r3_changes = p7_burn.scenario("acct-h-entry-batch-open-rep-herd")
+    b0 = op.options.cropland.intensity.budget
+    b2 = r2.options.cropland.intensity.budget
+    b3 = r3.options.cropland.intensity.budget
+    assert b0.entry.land == "disc"
+    assert b0.herd_entry is False
+    assert b2.entry == dataclasses.replace(b0.entry, land="node")
+    assert b2.clearing == ClearingParams(open_layer=OPEN_SHARE, open_required=True)
+    assert b2 == dataclasses.replace(b0, entry=b2.entry, clearing=b2.clearing)
+    assert b3 == dataclasses.replace(b2, herd_entry=True)
+    for sc in (r2, r3):
+        assert dataclasses.replace(sc.options.cropland.intensity, budget=b0) == (
+            op.options.cropland.intensity
+        )
+        assert dataclasses.replace(sc.options, cropland=None) == dataclasses.replace(
+            op.options, cropland=None
+        )
+        assert "layers" in vars(sc)  # the swidA layers (TrigOpen)
+    assert r2_changes["entry_land"] == "node"
+    assert r2_changes["open_required"] is True
+    assert r3_changes["herd_entry"] is True
+    assert "herd_entry" not in r2_changes
+    rest = {k: v for k, v in r2_changes.items()
+            if k not in ("entry_land", "open_required", "burn_variant")}  # fmt: skip
+    assert rest == {k: v for k, v in op_changes.items() if k != "burn_variant"}
+
+
+@pytest.mark.parametrize("base", ["swA", "swA-burnt", "swA-snap"])
+def test_swa_open_variants_load_the_open_layer(base: str) -> None:
+    """``<swA variant>-open`` (``docs/p7-rep.md``): the swA variant with the swidA layers
+    loaded (its ``ClearingParams.open_layer`` found none) and the layer required; the
+    options otherwise the same."""
+    import p7_swida
+
+    sc, changes = p7_burn.scenario(f"{base}-open")
+    ref, ref_changes = p7_burn.scenario(base)
+    assert not p7_swida.needs_layers(p7_burn.VARIANTS[base])
+    assert p7_swida.needs_layers(p7_burn.VARIANTS[f"{base}-open"])
+    cl = sc.options.cropland.intensity.clearing
+    cl0 = ref.options.cropland.intensity.clearing
+    assert cl0.open_required is False
+    assert cl == dataclasses.replace(cl0, open_required=True)
+    assert dataclasses.replace(sc.options.cropland.intensity, clearing=cl0) == (
+        ref.options.cropland.intensity
+    )
+    assert dataclasses.replace(sc.options, cropland=None) == dataclasses.replace(
+        ref.options, cropland=None
+    )
+    assert "layers" in vars(sc)
+    assert "layers" not in vars(ref)
+    assert changes["swida"] == {**ref_changes["swida"], "open_layers": True}

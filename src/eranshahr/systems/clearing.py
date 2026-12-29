@@ -170,8 +170,14 @@ class ClearingParams:
     """A layer of the node's open (non-forest) share ``s_o``: the vegetation cleared is the
     forest's, ``v (1 - s_o)`` (open land is cleared at no cost); ``None``: ``v`` as the
     fallow rule's vegetation (the mature forest everywhere)."""
+    open_required: bool = False
+    """``docs/p7-rep.md``: with :attr:`open_layer`, a world without that layer is an error
+    (``False``, default: the layer missing, ``v`` as without :attr:`open_layer`, as before:
+    the swidA ``swA`` variants and the budget variants of ``docs/p7-budget.md`` §4.3 ran so)."""
 
     def __post_init__(self) -> None:
+        if self.open_required and self.open_layer is None:
+            raise ValueError("open_required needs an open_layer")
         if not 0 < self.x_start < self.x_regrown < 1:
             raise ValueError("need 0 < x_start < x_regrown < 1")
         if min(self.mature_hours, self.stone_ratio, self.stone_ratio_regrown) <= 0:
@@ -336,6 +342,11 @@ class BudgetParams:
     """:class:`~eranshahr.systems.entry.EntryParams`: the entry of the crops from zero labour
     (``docs/p7-entry.md``, candidate A, provisional); ``None`` (default): none (a node whose
     crop enterprise has no days stays without crops)."""
+    herd_entry: bool = False
+    """``docs/p7-rep.md`` R3: the herds start like the crops. Where a node's herd livelihoods
+    (:func:`~eranshahr.systems.entry.herd_rows`) have no labour they are left out of the
+    entry term's ``m`` of the labour transition, and with :attr:`entry` they are judged
+    (:mod:`eranshahr.systems.entry`); ``False`` (default): the herds enter by ``ε m_k``."""
 
     def __post_init__(self) -> None:
         for k, v in self.land_share.items():
