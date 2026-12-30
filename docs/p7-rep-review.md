@@ -94,30 +94,37 @@ import p7_ret as ret
 from eranshahr.systems.common import LABOUR_SHARES, LIVELIHOODS
 from eranshahr.systems.clearing import LAND_SPLIT
 
+
 class Site(ret.Settlement):
     def params(self):
         p = super().params()
         return replace(p, cropland=replace(p.cropland, seed_area=area * 1e4))
 
+
 base = ret.ne_settlement(True)
 for r, area in [(1, 1), (4, 1), (10, 1), (4, 4), (10, 10)]:
-    site = Site(("winter_cereals",), farm=100*r, land_km2=250*r,
-                budget=base.budget, climate=base.climate)
+    site = Site(
+        ("winter_cereals",),
+        farm=100 * r,
+        land_km2=250 * r,
+        budget=base.budget,
+        climate=base.climate,
+    )
     outputs = []
-    for share in [0., .01]:
+    for share in [0.0, 0.01]:
         a = np.zeros(len(ret.NAMES))
         k = ret.NAMES.index("stream")
-        a[k], a[ret.NAMES.index("hunter")] = share, 1-share
-        st = site.virgin(a, (.1, .1))
+        a[k], a[ret.NAMES.index("hunter")] = share, 1 - share
+        st = site.virgin(a, (0.1, 0.1))
         ys = []
         for t in range(-7049, -7020):
             st, _ = site.step(st, t)
             live = st[LIVELIHOODS]
             if t == -7049 and share:
-                mp = .4 * live.output[k, 0] / live.labour[k, 0]
+                mp = 0.4 * live.output[k, 0] / live.labour[k, 0]
             ys.append(live.output[:, 0].sum())
             st[LABOUR_SHARES][:] = a
-            st[LAND_SPLIT][:] = [.1, .1]
+            st[LAND_SPLIT][:] = [0.1, 0.1]
         outputs.append(np.array(ys))
-    print(r, area, mp, (outputs[1]-outputs[0]).sum()/(100*r))
+    print(r, area, mp, (outputs[1] - outputs[0]).sum() / (100 * r))
 ```
