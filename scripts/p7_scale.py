@@ -64,6 +64,8 @@ class Config:
     rule: str = "fixed"
     z: float | None = None
     pure: bool | None = None
+    cap: tuple[tuple[str, float], ...] | None = None
+    """``ProductionParams.labour_cap`` (``docs/p7-scale.md`` step 3; ``None``: off)."""
 
 
 CONFIGS: dict[str, Config] = {
@@ -90,7 +92,10 @@ def view(system: Any, cfg: Config) -> Any:
     ip = dataclasses.replace(ip, budget=dataclasses.replace(bud, entry=ep))
     cl = dataclasses.replace(p.cropland, intensity=ip, seed_rule=cfg.rule)
     out = copy.copy(system)
-    out.params = dataclasses.replace(p, cropland=cl)
+    if cfg.cap is None:
+        out.params = dataclasses.replace(p, cropland=cl)
+    else:
+        out.params = dataclasses.replace(p, cropland=cl, labour_cap=dict(cfg.cap))
     return out
 
 
@@ -228,8 +233,9 @@ def judge_configs(
 
     ep = system.params.cropland.intensity.budget.entry
     res: dict[str, list[dict[str, Any]]] = {c: [] for c in configs}
-    for rule in sorted({c.rule for c in configs.values()}):
-        names = [c for c, cfg in configs.items() if cfg.rule == rule]
+    groups = sorted({(c.rule, c.cap) for c in configs.values()}, key=repr)
+    for rule, cap in groups:
+        names = [c for c, cfg in configs.items() if (cfg.rule, cfg.cap) == (rule, cap)]
         items: list[tuple[Any, Any, Any, Sequence[int]]] = []
         where: list[tuple[str, int]] = []
         for name in names:
@@ -277,7 +283,8 @@ def fixed_sets(run: Path) -> dict[str, dict[tuple[float, int], dict[str, Any]]]:
 
 
 def install(rec: dict[str, Any], fixed: Mapping[str, Mapping[tuple[float, int], Any]],
-            limit: int | None) -> Callable[[], None]:  # fmt: skip
+            limit: int | None, configs: Mapping[str, Config] = CONFIGS,
+            s1_checks: bool = True) -> Callable[[], None]:  # fmt: skip
     """Read-only hooks on ``ProductionSystem.run`` (the fixed nodes' livelihoods every year)
     and ``ProductionSystem._entry`` (the configurations at the fixed judgements)."""
     from eranshahr.systems.common import LABOUR_SHARES, LIVELIHOODS
@@ -348,13 +355,15 @@ def install(rec: dict[str, Any], fixed: Mapping[str, Mapping[tuple[float, int], 
                 raise RuntimeError(f"R2 judged a different set at {t}")
         if not asks:
             return res
-        configs = judge_configs(self, ctx, [a for a in asks])
-        s1 = view(self, CONFIGS["S1"])
-        batched = judge_batch(s1, ctx, asks)
+        judged = judge_configs(self, ctx, [a for a in asks], configs)
+        batched: list[Any] = [None] * len(asks)
         one = {}
-        for a, (s, node, _) in zip(asks, tags, strict=True):
-            if (t, node) in sep[s]:
-                one[node] = judge(s1, ctx, *a)
+        if s1_checks:
+            s1 = view(self, CONFIGS["S1"])
+            batched = judge_batch(s1, ctx, asks)
+            for a, (s, node, _) in zip(asks, tags, strict=True):
+                if (t, node) in sep[s]:
+                    one[node] = judge(s1, ctx, *a)
         lf = np.asarray(ctx.values("land_fraction")) if ctx.has_layer("land_fraction") else None
         mass = np.asarray(ctx.mass, dtype=np.float64)
         for j, (a, (s, node, r)) in enumerate(zip(asks, tags, strict=True)):
@@ -364,7 +373,7 @@ def install(rec: dict[str, Any], fixed: Mapping[str, Mapping[tuple[float, int], 
                 "R2_record": _jsonable(r), "saved": _jsonable(fixed[s][t, node]),
                 "S1_batch": _jsonable(batched[j]),
                 "S1_one": None if node not in one else _jsonable(one[node]),
-                "configs": {c: v[j] for c, v in configs.items()},
+                "configs": {c: v[j] for c, v in judged.items()},
             })  # fmt: skip
         return res
 

@@ -272,6 +272,8 @@ __all__ = [
     "food_capacity",
     "groundwater_extraction",
     "labour_transition",
+    "labour_weights",
+    "low_cap",
     "miami_npp",
     "output",
     "people_of_labour",
@@ -536,6 +538,18 @@ class ProductionParams:
     labour to other livelihoods, and ``K_f`` and ``K*`` count the idle people the food
     feeds). Not a mechanism of the model: a counterfactual of the carrying-capacity
     study. The first year's equal-marginal-product allocation ignores it."""
+    labour_cap: Mapping[str, float] | None = None
+    """The low-input cap of ``docs/p7-returns-design.md`` §3.2 (``docs/p7-scale.md`` step 3;
+    ``None``, the default: off, nothing changes): livelihood name → the dimensionless ratio
+    ``b/q`` (``> 0``). A named livelihood produces ``Y = min{Λ r^(1-a), b H}`` with ``b = (b/q)
+    Λ/H°`` at each node (``r = H/H°``): what one person-year of labour can handle. The output,
+    the labour weights ``W = H MP`` of the factor shares and the labour transition (right
+    derivative at the kink), the mean wage ``Σ W / N_f``, the first year's allocation (labour
+    at a common price, :func:`allocate`) and both capacities (``K_f`` and ``K*`` as the upper
+    end of the feasible interval by bisection, :func:`food_capacity`,
+    :func:`subsistence_population`) all read the same function. An empty mapping caps nothing
+    but uses those capacity and allocation methods (the numerical control). Not with
+    :attr:`intensity_cap` or the two-season economy."""
     seasons: Mapping[str, str] | None = None
     """Seasonal labour (``docs/p7-cap.md`` §2k; ``None``, the default: one labour budget a
     year): livelihood name → ``"winter"`` or ``"summer"`` (the rest year-round). At a node
@@ -687,16 +701,33 @@ def _cap_kn(cap: Any, shape: tuple[int, ...]) -> NDArray[np.float64]:
     return out
 
 
+def low_cap(
+    potential: NDArray[np.float64], reference: NDArray[np.float64], ratio: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """``b = (b/q) Λ/H°`` (``(K, N)``) of :attr:`ProductionParams.labour_cap` from the ratios
+    ``(K,)``; ``inf`` where a row has no cap, no land or no reference labour."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    r = np.asarray(ratio, dtype=np.float64)[:, None]
+    ok = (lam > 0) & (ref > 0) & np.isfinite(r)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        b = np.where(ok, r * lam / np.where(ok, ref, 1.0), np.inf)
+    out: NDArray[np.float64] = b
+    return out
+
+
 def output(
     potential: NDArray[np.float64],
     reference: NDArray[np.float64],
     alpha: NDArray[np.float64],
     labour: NDArray[np.float64],
     cap: NDArray[np.float64] | None = None,
+    low: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """``Y = Λ (H / H°)^(1 - a)`` elementwise (``alpha`` broadcast along the first axis
     of ``(K, N)`` arrays); 0 without land or labour. ``cap`` (``(K,)``, diagnostic
-    :attr:`ProductionParams.intensity_cap`): ``H / H°`` counts at most this much."""
+    :attr:`ProductionParams.intensity_cap`): ``H / H°`` counts at most this much. ``low``
+    (``(K, N)``, :func:`low_cap`): ``Y = min{Λ r^(1-a), b H}`` where finite."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     h = np.asarray(labour, dtype=np.float64)
@@ -709,6 +740,9 @@ def output(
         if cap is not None:
             ratio = np.minimum(ratio, _cap_kn(cap, lam.shape))
         y = lam * np.power(ratio, 1.0 - a)
+        if low is not None:
+            b = np.asarray(low, dtype=np.float64)
+            y = np.where(np.isfinite(b), np.minimum(y, b * h), y)
     out: NDArray[np.float64] = np.where(ok, y, 0.0)
     return out
 
@@ -767,13 +801,17 @@ def allocate(
     labour: NDArray[np.float64],
     shares: Any = None,
     iterations: int = 50,
+    low: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Share ``labour`` (``(N,)``) among the livelihoods (``(K, N)`` potentials and
     reference labour, ``(K,)`` elasticities) so that their marginal products are equal
     (module docstring); returns the labour ``(K, N)`` and the common marginal product
     ``w`` (``(N,)``; 0 where there is no labour or no livelihood). With ``shares``
     (``(K,)``) the labour is split in those proportions over the livelihoods a node has
-    and ``w`` is the labour-weighted marginal product."""
+    and ``w`` is the labour-weighted marginal product. ``low`` (``(K, N)``, :func:`low_cap`):
+    the capped rows (:func:`_allocate_low`)."""
+    if low is not None:
+        return _allocate_low(potential, reference, alpha, labour, shares, low)
     lam = np.asarray(potential, dtype=np.float64)
     shape = lam.shape
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -814,6 +852,117 @@ def allocate(
     return pairs.unflatten(h * scale[pairs.node], shape), np.where(run, np.exp(mid), 0.0)
 
 
+def _demand_low(
+    pairs: _Pairs, b: NDArray[np.float64], log_w: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The labour each pair takes at the node prices ``exp(log_w)`` with the cap ``b`` per pair
+    (``docs/p7-returns-design.md`` §3.4: 0 above ``b``, ``H*`` on ``[(1-a) b, b]``, the model's
+    ``H° ((1-a) q / w)^(1/a)`` below ``(1-a) b``)."""
+    lw = log_w[pairs.node]
+    h_in, _ = pairs.at(log_w)
+    capped = np.isfinite(b)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        log_b = np.log(np.where(capped, b, 1.0))
+        # H* = H° (q / b)^(1/a), q = Λ / H°
+        h_star = np.exp(
+            np.minimum(pairs.log_ref + (pairs.log_lam - pairs.log_ref - log_b) / pairs.alpha, 700.0)
+        )
+    on_kink = capped & (lw >= np.log1p(-pairs.alpha) + log_b) & (lw <= log_b)
+    above = capped & (lw > log_b)
+    out: NDArray[np.float64] = np.where(above, 0.0, np.where(on_kink, h_star, h_in))
+    return out
+
+
+def _allocate_low(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    labour: NDArray[np.float64],
+    shares: Any,
+    low: NDArray[np.float64],
+    iterations: int = 80,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """:func:`allocate` with the low-input cap (``docs/p7-returns-design.md`` §3.4): the labour
+    at a common price ``w`` per node maximising ``Σ Y_k(H_k) - w H_k`` with ``Σ H_k`` the
+    node's labour, by bisection on ``log w``; where the total falls in a jump (``w = b``) the
+    labour is interpolated between the two ends of the last bracket, so the rows at their
+    kink share what is left in proportion to their ``H*``. ``w``: that price (with
+    ``shares``: the labour-weighted marginal product ``Σ W / H``)."""
+    lam = np.asarray(potential, dtype=np.float64)
+    shape = lam.shape
+    a_k = np.asarray(alpha, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    h_tot = np.asarray(labour, dtype=np.float64)
+    b_kn = np.asarray(low, dtype=np.float64)
+    pairs = _Pairs.of(potential, reference, alpha)
+    has = pairs.per_node(np.ones(len(pairs.k))) > 0
+    run = (h_tot > 0) & has
+    if not run.any():
+        return np.zeros(shape), np.zeros(shape[1])
+    if shares is not None:
+        s = np.asarray(shares, dtype=np.float64)[pairs.k]
+        tot = pairs.per_node(s)
+        h_p = np.where(tot[pairs.node] > 0, s / np.maximum(tot[pairs.node], 1e-300), 0.0)
+        out = pairs.unflatten(h_p * h_tot[pairs.node], shape)
+        wt = labour_weights(lam, ref, a_k, out, b_kn)
+        w = np.where(h_tot > 0, wt.sum(axis=0) / np.where(h_tot > 0, h_tot, 1.0), 0.0)
+        return out, w
+    b = b_kn[pairs.k, pairs.node]
+    log_h = np.log(np.where(run, h_tot, 1.0))[pairs.node]
+    kk = float(shape[0])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log_b = np.where(np.isfinite(b), np.log(np.where(np.isfinite(b), b, 1.0)), np.nan)
+    hi_c = pairs.log_c + pairs.alpha * (pairs.log_ref - log_h + np.log(kk))
+    hi_c = np.where(np.isfinite(b), np.maximum(hi_c, log_b + 1e-9), hi_c)
+    lo_c = pairs.log_c + pairs.alpha * (pairs.log_ref - log_h)
+    lo_c = np.where(np.isfinite(b), np.minimum(lo_c, np.log1p(-pairs.alpha) + log_b - 1e-9), lo_c)
+    hi = np.full(pairs.n, -np.inf)
+    lo = np.full(pairs.n, np.inf)
+    np.maximum.at(hi, pairs.node, hi_c)
+    np.minimum.at(lo, pairs.node, lo_c)
+    hi = np.where(run, hi, 0.0)
+    lo = np.where(run, lo, 0.0)
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        more = pairs.per_node(_demand_low(pairs, b, mid)) > h_tot  # the price must rise
+        lo = np.where(more, mid, lo)
+        hi = np.where(more, hi, mid)
+    d_lo = _demand_low(pairs, b, lo)  # demand >= total
+    d_hi = _demand_low(pairs, b, hi)  # demand <= total
+    t_lo, t_hi = pairs.per_node(d_lo), pairs.per_node(d_hi)
+    span = t_lo - t_hi
+    f = np.where(span > 0, (h_tot - t_hi) / np.where(span > 0, span, 1.0), 0.0)
+    h = d_hi + f[pairs.node] * (d_lo - d_hi)
+    tot = pairs.per_node(h)
+    scale = np.where(run & (tot > 0), h_tot / np.where(tot > 0, tot, 1.0), 0.0)
+    w = np.where(run, np.exp(0.5 * (lo + hi)), 0.0)
+    return pairs.unflatten(h * scale[pairs.node], shape), w
+
+
+def labour_weights(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    labour: NDArray[np.float64],
+    low: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """``W = H MP`` (``(K, N)``, ``docs/p7-returns-design.md`` §3.3): ``(1 - a) Y`` on the
+    model's side, ``Y = b H`` where the low-input cap binds (the right derivative at the
+    kink: ``b H < Λ r^(1-a)`` strictly); 0 without output."""
+    a = np.asarray(alpha, dtype=np.float64)[:, None]
+    y_free = output(potential, reference, alpha, labour)
+    w_free = (1.0 - a) * y_free
+    if low is None:
+        out: NDArray[np.float64] = w_free
+        return out
+    b = np.asarray(low, dtype=np.float64)
+    h = np.asarray(labour, dtype=np.float64)
+    fin = np.isfinite(b)
+    lin = np.where(fin, np.where(fin, b, 0.0) * h, np.inf)
+    res: NDArray[np.float64] = np.where(lin < y_free, lin, w_free)
+    return res
+
+
 def factor_shares(
     potential: NDArray[np.float64],
     reference: NDArray[np.float64],
@@ -821,12 +970,14 @@ def factor_shares(
     shares: NDArray[np.float64],
     labour: NDArray[np.float64],
     cap: NDArray[np.float64] | None = None,
+    low: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """Labour's factor shares ``σ_k = (1 - a_k) Y_k / Σ_j (1 - a_j) Y_j = s_k MP_k / w̄``
     (``(K, N)``) at the labour shares ``shares`` (``(K, N)``) of the farm labour
     ``labour`` (``(N,)``); 0 at a node without output. ``σ = s`` where the marginal
     products are equal. ``cap`` (``(K,)``, diagnostic): a livelihood worked beyond ``H /
-    H° = cap`` has marginal product 0 (``σ = 0``)."""
+    H° = cap`` has marginal product 0 (``σ = 0``). ``low`` (``(K, N)``, :func:`low_cap`): a
+    row where the cap binds weighs ``W = Y = b H`` (:func:`labour_weights`)."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a = np.asarray(alpha, dtype=np.float64)[:, None]
@@ -844,6 +995,14 @@ def factor_shares(
             + (1.0 - a) * np.log(np.where(ok, s * h / np.where(ok, ref, 1.0), 1.0)),
             -np.inf,
         )
+        if low is not None:  # the rows where b H < Λ r^(1-a): log W = log(b H)
+            b = np.asarray(low, dtype=np.float64)
+            fin = ok & np.isfinite(b)
+            log_lin = np.log(np.where(fin, b * s * h, 1.0))
+            log_y = np.log(np.where(ok, lam, 1.0)) + (1.0 - a) * np.log(
+                np.where(ok, s * h / np.where(ok, ref, 1.0), 1.0)
+            )
+            log_g = np.where(fin & (log_lin < log_y), log_lin, log_g)
     top = log_g.max(axis=0)
     g = np.where(ok, np.exp(log_g - np.where(np.isfinite(top), top, 0.0)[None, :]), 0.0)
     tot = g.sum(axis=0)
@@ -881,6 +1040,7 @@ def labour_transition(
     groups: NDArray[np.intp] | None = None,
     entry_weights: NDArray[np.float64] | None = None,
     revert_entry: bool = False,
+    low: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], int]:
     """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
     higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
@@ -910,7 +1070,9 @@ def labour_transition(
     term's ``m`` (``docs/p7-rep.md`` R3: the herds without labour left out), normalised over
     the livelihoods a node has; a node whose weights are all 0 takes ``m``. ``revert_entry``
     (``docs/p7-returns-design.md`` §5.2, default ``False``): a node whose shares were all on
-    livelihoods it does not have starts from those entry weights instead of ``m``."""
+    livelihoods it does not have starts from those entry weights instead of ``m``. ``low``
+    (``(K, N)``, :func:`low_cap`): the factor shares with the low-input cap's labour weights,
+    recomputed every substage (:func:`labour_weights`)."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -935,7 +1097,7 @@ def labour_transition(
     if rate <= 0 or dt <= 0:
         return s, 0
     cap_kn = None if cap is None else _cap_kn(cap, lam.shape)
-    sig = factor_shares(lam, ref, a_k, s, h, cap_kn)
+    sig = factor_shares(lam, ref, a_k, s, h, cap_kn, low)
     # stiffness: a livelihood grows faster the farther below its equilibrium share it
     # is; the substep also keeps h (r_max + ε) <= 1 (positivity)
     stiff = r.max(initial=0.0) * np.maximum(1.0, sig / (s + TRANSITION_SHARE_TOL)).max(
@@ -980,6 +1142,19 @@ def labour_transition(
                 0.0,
             )
         rates_n = np.broadcast_to(r_row, ok.shape)
+        lin_c = y_c = None
+        if low is not None:  # log(b h) and log(Λ (h/H°)^(1-a)): the cap binds where b h x < Y
+            b_s = np.ascontiguousarray(np.asarray(low, dtype=np.float64)[:, sel].T)
+            fin = ok & np.isfinite(b_s)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                lin_c = np.where(fin, np.log(np.where(fin, b_s * h[sel][:, None], 1.0)), np.inf)
+                y_c = np.where(
+                    ok,
+                    np.log(np.where(ok, lam[:, sel].T, 1.0))
+                    + b_row
+                    * np.log(np.where(ok, h[sel][:, None] / np.where(ok, ref[:, sel].T, 1.0), 1.0)),
+                    0.0,
+                )
         limit = None
         if cap_kn is not None:  # the share beyond which a livelihood's MP is 0 (diagnostic)
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -997,6 +1172,10 @@ def labour_transition(
             if limit is not None:  # noqa: B023
                 pos = pos & (x <= limit)  # noqa: B023
             lg = np.where(pos, c + b_row * np.log(np.where(pos, x, 1.0)), -np.inf)  # noqa: B023
+            if lin_c is not None and y_c is not None:  # noqa: B023
+                lx = np.log(np.where(pos, x, 1.0))
+                ll = lin_c + lx  # noqa: B023
+                lg = np.where(pos & (ll < y_c + b_row * lx), ll, lg)  # noqa: B023
             top = lg.max(axis=1, keepdims=True)
             g = np.where(pos, np.exp(lg - np.where(np.isfinite(top), top, 0.0)), 0.0)
             tot_g = g.sum(axis=1, keepdims=True)
@@ -1046,6 +1225,7 @@ def food_capacity(
     min_population: float = 1.0,
     steps: int = 3,
     cap: NDArray[np.float64] | None = None,
+    low: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """``K_f``: the persons the node's food would feed at the need in an average year
     with the labour ``shares`` (``(K, N)``) held: the root of ``F̄(P) = need P`` (``F̄ =
@@ -1057,7 +1237,14 @@ def food_capacity(
     steps approach the root from below. ``u = P / K_f > 1`` where food per person falls
     short of the need. A node without land feeds ``I / need``. ``cap`` (``(K,)``,
     diagnostic :attr:`ProductionParams.intensity_cap`): ``H_k / H°_k`` counts at most
-    this much (the output and its derivative stop growing there)."""
+    this much (the output and its derivative stop growing there). ``low`` (``(K, N)``,
+    :func:`low_cap`): the low-input cap; ``K_f`` is then the upper end of the feasible set
+    by bisection (:func:`_capacity_low`; a linear segment makes the Newton steps unreliable)."""
+    if low is not None:
+        return _capacity_low(
+            potential, reference, alpha, shares, need, imports, rent_share=rent_share,
+            nonfarm=nonfarm, town=town, town_farmers=town_farmers, low=low,
+        )  # fmt: skip
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a = np.asarray(alpha, dtype=np.float64)[:, None]
@@ -1117,6 +1304,67 @@ def food_capacity(
     return out
 
 
+CAPACITY_GRID: Final = 64
+"""Points of the log grid of :func:`_capacity_low` (persons ``10^-3`` to ``10^12``)."""
+CAPACITY_BISECTIONS: Final = 60
+"""Bisection steps of :func:`_capacity_low` and of :func:`subsistence_population` with the
+low-input cap."""
+CAPACITY_TOL: Final = 1e-12
+"""Relative tolerance of ``food >= need P`` with the low-input cap (a linear segment's food
+equals the need up to rounding)."""
+
+
+def _capacity_low(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    shares: NDArray[np.float64],
+    need: float,
+    imports: Any = 0.0,
+    *,
+    rent_share: Any = 0.0,
+    nonfarm: float = 0.0,
+    town: Any = 0.0,
+    town_farmers: float = 1.0,
+    low: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """``K_f = sup{P > 0: F(P) >= need P}`` with the shares held (``docs/p7-returns-design.md``
+    §3.4): the largest feasible point of a log grid of ``P`` (:data:`CAPACITY_GRID`;
+    monotonicity is not assumed), then the bisection in ``log P`` to the next grid point; 0
+    where no grid point is feasible; the grid's top where it is feasible."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    s = np.asarray(shares, dtype=np.float64)
+    n = lam.shape[1]
+    imp = np.broadcast_to(np.asarray(imports, dtype=np.float64), (n,))
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
+    tau = np.broadcast_to(np.asarray(rent_share, dtype=np.float64), (n,))
+
+    def feasible(log_p: NDArray[np.float64]) -> NDArray[np.bool_]:
+        pop = np.exp(log_p)
+        dwell = np.minimum(pop, u)
+        h = town_farmers * dwell + (1.0 - nonfarm) * (pop - dwell)
+        y = output(lam, ref, alpha, s * h[None, :], low=low).sum(axis=0)
+        f = (1.0 - tau) * y + np.minimum(tau * y, need * (pop - h)) + imp
+        out: NDArray[np.bool_] = f >= need * pop * (1.0 - CAPACITY_TOL)
+        return out
+
+    grid = np.linspace(np.log(1e-3), np.log(1e12), CAPACITY_GRID)
+    ok = np.stack([feasible(np.full(n, g)) for g in grid])  # (G, N)
+    any_ok = ok.any(axis=0)
+    last = np.where(any_ok, len(grid) - 1 - np.argmax(ok[::-1], axis=0), 0)
+    top = last == len(grid) - 1
+    lo = grid[last]
+    hi = grid[np.minimum(last + 1, len(grid) - 1)]
+    for _ in range(CAPACITY_BISECTIONS):
+        mid = 0.5 * (lo + hi)
+        good = feasible(mid)
+        lo = np.where(good, mid, lo)
+        hi = np.where(good, hi, mid)
+    out: NDArray[np.float64] = np.where(any_ok, np.where(top, np.exp(grid[-1]), np.exp(lo)), 0.0)
+    return out
+
+
 def people_of_labour(
     labour: NDArray[np.float64], nonfarm: float, town: Any = 0.0, town_farmers: float = 1.0
 ) -> NDArray[np.float64]:
@@ -1147,6 +1395,7 @@ def subsistence_population(
     shares: Any = None,
     iterations: int = 60,
     cap: NDArray[np.float64] | None = None,
+    low: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """``K*``: the population whose food per person is ``need`` in an average year
     (module docstring): farm labour ``H`` allocated by equal marginal products (or the
@@ -1159,7 +1408,16 @@ def subsistence_population(
     ``log H`` for fixed shares). ``cap`` (``(K,)``, diagnostic
     :attr:`ProductionParams.intensity_cap`): ``H_k / H°_k`` counts at most this much;
     where food is left over with every livelihood at its cap, the idle people it feeds
-    count too (``K* = (Y + I) / need``; exact without towns)."""
+    count too (``K* = (Y + I) / need``; exact without towns). ``low`` (``(K, N)``,
+    :func:`low_cap`): the low-input cap; the bisection is then on ``log H`` with the labour
+    allocated at a common price (:func:`allocate`), to the upper end of the feasible set
+    (``docs/p7-returns-design.md`` §3.4: a linear segment can feed exactly the need over an
+    interval)."""
+    if low is not None:
+        return _subsistence_low(
+            potential, reference, alpha, need, imports, rent_share=rent_share,
+            nonfarm=nonfarm, town=town, town_farmers=town_farmers, shares=shares, low=low,
+        )  # fmt: skip
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -1220,6 +1478,51 @@ def subsistence_population(
         _, y_top = at(top)
         g_top, _ = gap(top)
         pop = np.where(g_top >= 0, np.maximum(pop, (y_top + imp) / max(need, 1e-300)), pop)
+    out: NDArray[np.float64] = np.where(has, pop, imp / max(need, 1e-300))
+    return out
+
+
+def _subsistence_low(
+    potential: NDArray[np.float64],
+    reference: NDArray[np.float64],
+    alpha: Any,
+    need: float,
+    imports: Any = 0.0,
+    *,
+    rent_share: Any = 0.0,
+    nonfarm: float = 0.0,
+    town: Any = 0.0,
+    town_farmers: float = 1.0,
+    shares: Any = None,
+    low: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """:func:`subsistence_population` with the low-input cap: the largest ``P`` (bisection on
+    ``log H``, the farm labour) whose food covers the need, the labour allocated at a common
+    price (or by the fixed ``shares``) with :func:`allocate`."""
+    lam = np.asarray(potential, dtype=np.float64)
+    ref = np.asarray(reference, dtype=np.float64)
+    a_k = np.asarray(alpha, dtype=np.float64)
+    n = lam.shape[1]
+    imp = np.broadcast_to(np.asarray(imports, dtype=np.float64), (n,))
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
+    tau = np.broadcast_to(np.asarray(rent_share, dtype=np.float64), (n,))
+    has = ((lam > 0) & (ref > 0)).any(axis=0)
+
+    def gap(t: NDArray[np.float64]) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+        h = np.exp(t)
+        lab, _ = allocate(lam, ref, a_k, h, shares, low=low)
+        y = output(lam, ref, a_k, lab, low=low).sum(axis=0)
+        pop = people_of_labour(h, nonfarm, u, town_farmers)
+        fed = (1.0 - tau) * y + np.minimum(tau * y, need * (pop - h)) + imp
+        return fed >= need * pop * (1.0 - CAPACITY_TOL), pop
+
+    lo, hi = np.full(n, -30.0), np.full(n, 40.0)
+    for _ in range(CAPACITY_BISECTIONS):
+        mid = 0.5 * (lo + hi)
+        ok, _ = gap(mid)
+        lo = np.where(ok, mid, lo)
+        hi = np.where(ok, hi, mid)
+    _, pop = gap(lo)
     out: NDArray[np.float64] = np.where(has, pop, imp / max(need, 1e-300))
     return out
 
@@ -1685,6 +1988,26 @@ class ProductionSystem(System):
             raise ValueError(f"intensity_cap must be positive, got {v}")
         out: NDArray[np.float64] = np.array(
             [v if lv.labour_days is not None else np.inf for lv in self.table], dtype=np.float64
+        )
+        return out
+
+    @property
+    def labour_cap(self) -> NDArray[np.float64] | None:
+        """``(K,)``: :attr:`ProductionParams.labour_cap` (``b/q``) by livelihood, ``inf`` for
+        the livelihoods it does not name; ``None`` when off."""
+        x = self.params.labour_cap
+        if x is None:
+            return None
+        names = self.names
+        bad = set(x) - set(names)
+        if bad:
+            raise ValueError(f"labour_cap names unknown livelihoods: {sorted(bad)}")
+        if any(not float(v) > 0 for v in x.values()):
+            raise ValueError(f"labour_cap ratios must be positive, got {dict(x)}")
+        if self.params.intensity_cap is not None:
+            raise ValueError("labour_cap and intensity_cap do not combine")
+        out: NDArray[np.float64] = np.array(
+            [float(x[nm]) if nm in x else np.inf for nm in names], dtype=np.float64
         )
         return out
 
@@ -2245,7 +2568,9 @@ class ProductionSystem(System):
                 )
             return s.T
         h = np.maximum(farm, 1.0)
-        labour, _ = allocate(lam, ref, alpha, h)
+        ratio = self.labour_cap
+        low = None if ratio is None else low_cap(lam, ref, ratio)
+        labour, _ = allocate(lam, ref, alpha, h, low=low)
         out: NDArray[np.float64] = labour / h[None, :]
         return out
 
@@ -3578,6 +3903,8 @@ class ProductionSystem(System):
             raise ValueError(f"seasons must be 'winter' or 'summer', got {sorted(bad)}")
         if p.labour_shares is not None or rates is None or self.intensity_cap is not None:
             raise ValueError("seasons need the labour transition (and no intensity_cap)")
+        if p.labour_cap is not None:
+            raise ValueError("seasons and labour_cap do not combine")
         names = self.names
         win = np.array([seasons.get(nm) == "winter" for nm in names])
         sum_ = np.array([seasons.get(nm) == "summer" for nm in names])
@@ -3700,9 +4027,11 @@ class ProductionSystem(System):
         rates = self.rates
         substeps = 0
         active = self._active(ctx, pop)
+        ratio = self.labour_cap  # docs/p7-scale.md step 3 (None by default)
+        low = None if ratio is None else low_cap(lam, ref, ratio)
         if p.labour_shares is not None or rates is None:
             # fixed shares, or equal marginal products every year (before P4.5)
-            labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares)
+            labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares, low=low)
             shares = np.where(farm > 0, labour / np.maximum(farm, 1e-300), 0.0)
             next_shares = shares
         else:
@@ -3721,6 +4050,7 @@ class ProductionSystem(System):
                     0.0,
                     0.0,
                     cap=cap,
+                    low=low,
                 )
             labour = shares * farm[None, :]
             groups = self._transition_groups(ctx)
@@ -3737,7 +4067,7 @@ class ProductionSystem(System):
             if active is None:
                 next_shares, substeps = labour_transition(
                     shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt, cap=cap,
-                    groups=groups, entry_weights=e_w, revert_entry=revert,
+                    groups=groups, entry_weights=e_w, revert_entry=revert, low=low,
                 )  # fmt: skip
             else:
                 next_shares = shares.copy()
@@ -3754,9 +4084,14 @@ class ProductionSystem(System):
                     groups=None if groups is None else groups[active],
                     entry_weights=None if e_w is None else e_w[:, active],
                     revert_entry=revert,
+                    low=None if low is None else low[:, active],
                 )
-        y = output(lam, ref, alpha, labour, cap)  # average-year net output
-        if p.labour_shares is None and rates is not None:
+        y = output(lam, ref, alpha, labour, cap, low)  # average-year net output
+        if low is not None and p.labour_shares is None and rates is not None:
+            # docs/p7-returns-design.md §3.3: w̄ = Σ W / N_f with the cap's labour weights
+            w_k = labour_weights(lam, ref, alpha, labour, low)
+            wage = np.where(farm > 0, w_k.sum(axis=0) / np.maximum(farm, 1e-300), 0.0)
+        elif p.labour_shares is None and rates is not None:
             # the labour-weighted marginal product: Σ_k (1 - a_k) Y_k / H
             y_mp = y
             if cap is not None:  # no marginal product beyond the cap (diagnostic)
@@ -3864,6 +4199,7 @@ class ProductionSystem(System):
                 town=room,
                 town_farmers=s_pu,
                 cap=cap,
+                low=low,
             )
         else:
             assert self._k_food is not None
@@ -3886,6 +4222,7 @@ class ProductionSystem(System):
                 town=cols(room),
                 town_farmers=s_pu,
                 cap=None if cap is None else _cap_kn(cap, lam.shape)[:, active],
+                low=None if low is None else low[:, active],
             )
         if p.active_nodes:
             self._k_food = np.asarray(k_food, dtype=np.float64).copy()
@@ -3903,6 +4240,7 @@ class ProductionSystem(System):
                 town_farmers=s_pu,
                 shares=p.labour_shares,
                 cap=cap,
+                low=low,
             )
         if season is not None:  # the two-season capacities (docs/p7-cap.md §2k)
             o = season.nodes

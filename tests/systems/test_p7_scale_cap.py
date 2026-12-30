@@ -1,0 +1,209 @@
+"""docs/p7-scale.md step 3: the low-input cap wired into production (ProductionParams.labour_cap,
+docs/p7-returns-design.md §3.2-§3.4), checked against the pure functions of
+eranshahr.systems.returns and the design's worked example (a = 1/2, H° = 100, q = 2, b = 4)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from eranshahr.systems import returns as rt
+from eranshahr.systems.production import (
+    allocate,
+    factor_shares,
+    food_capacity,
+    labour_transition,
+    labour_weights,
+    low_cap,
+    output,
+    subsistence_population,
+)
+
+A = 0.5
+REF = 100.0
+Q = 2.0
+B = 4.0
+LAM = Q * REF
+
+
+def one(*cols: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(1, N)`` potentials and reference labour and ``(1,)`` alpha of the example row."""
+    n = len(cols) or 1
+    return np.full((1, n), LAM), np.full((1, n), REF), np.array([A])
+
+
+def test_low_cap_is_b_from_the_ratio() -> None:
+    lam, ref, _ = one(0.0, 0.0)
+    b = low_cap(lam, ref, np.array([B / Q]))
+    assert np.allclose(b, B)
+    assert np.isinf(low_cap(lam, ref, np.array([np.inf]))).all()
+    assert np.isinf(low_cap(np.zeros((1, 1)), np.ones((1, 1)), np.array([2.0]))).all()
+
+
+def test_output_and_weights_match_the_pure_functions() -> None:
+    h = np.array([[0.0, 4.0, 25.0, 100.0, 300.0]])
+    lam, ref, a = one(*h[0])
+    b = np.full_like(h, B)
+    y = output(lam, ref, a, h, low=b)
+    assert y[0].tolist() == pytest.approx([0.0, 16.0, 100.0, 200.0, 200.0 * np.sqrt(3.0)])
+    assert np.allclose(y, rt.capped_output(lam, ref, A, h, B))
+    w = labour_weights(lam, ref, a, h, b)
+    assert np.allclose(w, rt.labour_weight(lam, ref, A, h, B))
+    assert w[0, 1] == pytest.approx(16.0)
+    assert w[0, 3] == pytest.approx(100.0)
+
+
+def test_no_finite_cap_is_bit_identical() -> None:
+    rng = np.random.default_rng(0)
+    lam = rng.uniform(0.0, 5e5, (5, 40))
+    lam[1, :5] = 0.0
+    ref = rng.uniform(0.0, 300.0, (5, 40))
+    a = np.full(5, 0.85)
+    s = rng.dirichlet(np.ones(5), 40).T
+    h = rng.uniform(1.0, 2000.0, 40)
+    inf = np.full_like(lam, np.inf)
+    lab = s * h[None, :]
+    assert np.array_equal(output(lam, ref, a, lab), output(lam, ref, a, lab, low=inf))
+    assert np.array_equal(
+        factor_shares(lam, ref, a, s, h), factor_shares(lam, ref, a, s, h, low=inf)
+    )
+    rates = np.full(5, 0.2)
+    x0, n0 = labour_transition(s, lam, ref, a, h, rates, 0.001, 1.0)
+    x1, n1 = labour_transition(s, lam, ref, a, h, rates, 0.001, 1.0, low=inf)
+    assert n0 == n1
+    assert np.array_equal(x0, x1)
+
+
+def test_factor_shares_use_the_labour_weights() -> None:
+    # two rows: the example row (capped, H = 4: W = Y = 16) and an uncapped one
+    lam = np.array([[LAM], [LAM]])
+    ref = np.array([[REF], [REF]])
+    a = np.array([A, A])
+    s = np.array([[4.0 / 104.0], [100.0 / 104.0]])
+    h = np.array([104.0])
+    low = np.array([[B], [np.inf]])
+    sig = factor_shares(lam, ref, a, s, h, low=low)
+    w = np.array([16.0, 0.5 * 200.0])
+    assert sig[:, 0] == pytest.approx(w / w.sum())
+
+
+@pytest.mark.parametrize(("total", "expect"), [(10.0, (5.0, 5.0)), (30.0, (15.0, 15.0))])
+def test_allocate_shares_the_jump_by_the_kink(total: float, expect: tuple[float, float]) -> None:
+    lam = np.array([[LAM], [LAM]])
+    ref = np.array([[REF], [REF]])
+    a = np.array([A, A])
+    low = np.full((2, 1), B)
+    lab, w = allocate(lam, ref, a, np.array([total]), low=low)
+    assert lab[:, 0] == pytest.approx(expect, rel=1e-9)
+    assert w[0] == pytest.approx(B, rel=1e-6)
+
+
+@pytest.mark.parametrize("total", [3.0, 60.0, 250.0, 1000.0])
+def test_allocate_matches_the_price_allocation(total: float) -> None:
+    lam = np.array([[LAM], [3.0 * LAM], [50.0]])
+    ref = np.array([[REF], [REF], [10.0]])
+    a = np.array([A, 0.85, 0.85])
+    b = np.array([B, 1.5 * 3.0 * LAM / REF, np.inf])
+    lab, w = allocate(lam, ref, a, np.array([total]), low=b[:, None])
+    want, w_want = rt.allocate_at_price(lam[:, 0], ref[:, 0], a, b, total)
+    assert lab[:, 0] == pytest.approx(want, rel=1e-7, abs=1e-9)
+    assert lab.sum() == pytest.approx(total, rel=1e-12)
+    assert w[0] == pytest.approx(w_want, rel=1e-6)
+
+
+@pytest.mark.parametrize(("need", "k"), [(5.0, 0.0), (4.0, 25.0), (2.0, 100.0)])
+def test_capacities_are_the_upper_end(need: float, k: float) -> None:
+    lam, ref, a = one(0.0)
+    low = np.full((1, 1), B)
+    k_f = food_capacity(lam, ref, a, np.ones((1, 1)), np.array([10.0]), need, low=low)
+    k_s = subsistence_population(lam, ref, a, need, low=low)
+    assert k_f[0] == pytest.approx(k, rel=1e-8, abs=1e-8)
+    assert k_s[0] == pytest.approx(k, rel=1e-8, abs=1e-8)
+
+
+def test_capacity_low_agrees_with_newton_where_nothing_binds() -> None:
+    rng = np.random.default_rng(1)
+    lam = rng.uniform(1e4, 5e5, (3, 20))
+    ref = rng.uniform(10.0, 300.0, (3, 20))
+    a = np.full(3, 0.85)
+    s = rng.dirichlet(np.ones(3), 20).T
+    inf = np.full_like(lam, np.inf)
+    pop = rng.uniform(10.0, 1000.0, 20)
+    k_new = food_capacity(lam, ref, a, s, pop, 250.0, low=inf)
+    k_old = food_capacity(lam, ref, a, s, pop, 250.0, steps=40)
+    assert k_new == pytest.approx(k_old, rel=1e-8)
+    ks_new = subsistence_population(lam, ref, a, 250.0, low=inf)
+    ks_old = subsistence_population(lam, ref, a, 250.0)
+    assert ks_new == pytest.approx(ks_old, rel=1e-6)
+
+
+def test_transition_near_the_kink_is_stable_under_half_steps() -> None:
+    # a herd row just below its kink and a hunting row: one year against two half years
+    lam = np.array([[LAM], [5.0 * LAM]])
+    ref = np.array([[REF], [10.0 * REF]])
+    a = np.array([A, 0.85])
+    low = np.array([[B], [np.inf]])
+    h = np.array([1000.0])
+    hs = rt.kink(LAM, REF, A, B)
+    s = np.array([[0.9 * hs / 1000.0], [1.0 - 0.9 * hs / 1000.0]])
+    rates = np.array([0.2, 0.2])
+    one_year, _ = labour_transition(s, lam, ref, a, h, rates, 0.0, 1.0, low=low)
+    half, _ = labour_transition(s, lam, ref, a, h, rates, 0.0, 0.5, low=low)
+    two_halves, _ = labour_transition(half, lam, ref, a, h, rates, 0.0, 0.5, low=low)
+    assert one_year.sum() == pytest.approx(1.0)
+    assert np.abs(one_year - two_halves).max() < 1e-3
+
+
+# -- the production system with the cap (a p7_ret settlement) -------------------------------
+
+ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
+if str(ROOT / "scripts") not in __import__("sys").path:
+    __import__("sys").path.insert(0, str(ROOT / "scripts"))
+
+
+def _herd_site(cap: dict[str, float] | None) -> tuple[object, dict[str, object]]:
+    import dataclasses
+
+    import p7_ret as ret
+
+    base = ret.ne_settlement(True)
+
+    class Capped(ret.Settlement):
+        def params(self) -> object:
+            return dataclasses.replace(super().params(), labour_cap=cap)
+
+    site = Capped(("winter_cereals", "livestock"), farm=400.0, land_km2=1000.0,
+                  budget=base.budget, climate=base.climate, t0=-7049.0)  # fmt: skip
+    a = np.zeros(len(ret.NAMES))
+    a[ret.NAMES.index("hunter")] = 0.999
+    a[ret.NAMES.index("pastoral")] = 0.001
+    return site, site.virgin(a, (0.1, 0.1))
+
+
+def test_system_reads_one_function_for_output_and_wage() -> None:
+    from eranshahr.systems.common import LIVELIHOODS
+
+    site, st = _herd_site({"pastoral": 10.0, "transhumant": 10.0, "hunter": 10.0})
+    new, _ = site.step(st, -7049.0)  # type: ignore[attr-defined]
+    lv = new[LIVELIHOODS]
+    ratio = np.array([10.0 if nm in ("pastoral", "transhumant", "hunter") else np.inf
+                      for nm in lv.names])  # fmt: skip
+    low = low_cap(lv.potential, lv.reference, ratio)
+    y = output(lv.potential, lv.reference, lv.alpha, lv.labour, low=low)
+    assert np.allclose(lv.output, y, rtol=1e-12)
+    farm = lv.labour.sum(axis=0)
+    w = labour_weights(lv.potential, lv.reference, lv.alpha, lv.labour, low).sum(axis=0) / farm
+    assert np.allclose(lv.wage, w, rtol=1e-12)
+    k = lv.names.index("pastoral")
+    assert (y[k] < output(lv.potential, lv.reference, lv.alpha, lv.labour)[k]).all()
+
+
+def test_empty_cap_moves_the_shares_as_without() -> None:
+    from eranshahr.systems.common import LABOUR_SHARES, LIVELIHOODS
+
+    site0, st = _herd_site(None)
+    site1, _ = _herd_site({})
+    new0, _ = site0.step(st, -7049.0)  # type: ignore[attr-defined]
+    new1, _ = site1.step(st, -7049.0)  # type: ignore[attr-defined]
+    assert np.array_equal(new0[LABOUR_SHARES], new1[LABOUR_SHARES])
+    assert np.array_equal(new0[LIVELIHOODS].output, new1[LIVELIHOODS].output)
