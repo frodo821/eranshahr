@@ -879,6 +879,7 @@ def labour_transition(
     min_labour: float = 1.0,
     cap: NDArray[np.float64] | None = None,
     groups: NDArray[np.intp] | None = None,
+    entry_weights: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], int]:
     """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
     higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
@@ -903,7 +904,10 @@ def labour_transition(
     integer ids, ``None`` by default: all nodes one group, as before): the nodes needing
     more than one substep take the largest count within their own group (nodes of
     independent problems batched on one mesh, :func:`~eranshahr.systems.entry.judge_batch`;
-    each node's integration is row-wise, so a group gets the substeps it would get alone)."""
+    each node's integration is row-wise, so a group gets the substeps it would get alone).
+    ``entry_weights`` (``(K, N)``, ``None`` by default: ``H°``): the weights of the entry
+    term's ``m`` (``docs/p7-rep.md`` R3: the herds without labour left out), normalised over
+    the livelihoods a node has; a node whose weights are all 0 takes ``m``."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -915,6 +919,11 @@ def labour_transition(
     w_ref = np.where(avail, ref, 0.0)
     tot_ref = w_ref.sum(axis=0)
     m = np.where(tot_ref > 0, w_ref / np.where(tot_ref > 0, tot_ref, 1.0), 0.0)
+    m_entry = m
+    if entry_weights is not None:  # docs/p7-rep.md R3
+        w_e = np.where(avail, np.clip(np.asarray(entry_weights, dtype=np.float64), 0.0, None), 0.0)
+        tot_e = w_e.sum(axis=0)
+        m_entry = np.where(tot_e > 0, w_e / np.where(tot_e > 0, tot_e, 1.0), m)
     s = np.where(avail, np.clip(np.asarray(shares, dtype=np.float64), 0.0, None), 0.0)
     tot = s.sum(axis=0)
     s = np.where(tot > 0, s / np.where(tot > 0, tot, 1.0), m)
@@ -955,7 +964,7 @@ def labour_transition(
     for n, sel in runs:
         if not len(sel):
             continue
-        m_s = np.ascontiguousarray(m[:, sel].T)
+        m_s = np.ascontiguousarray(m_entry[:, sel].T)
         ok = np.ascontiguousarray(avail[:, sel].T)
         # log((1 - a) Y_k) = c_k + (1 - a_k) log s_k (factor_shares with the constant
         # part taken out of the substeps)
@@ -1569,6 +1578,8 @@ class ProductionSystem(System):
         self._budget: Any = None
         self._entry_prev: Any = None
         self.entry_record: dict[int, Any] = {}
+        self.entry_herd_record: dict[int, Any] = {}  # docs/p7-rep.md R3: the herd decisions
+        self._herd_lam: Any = None
         self.entry_log: list[dict[str, Any]] = []
         self._split: Any = None
         self._h_clear: Any = None
@@ -2967,6 +2978,8 @@ class ProductionSystem(System):
                 turn = np.where((tf_ > 0) & pays[:, None], 1.0 / (tp_ + tf_), 0.0)
                 iron = self._iron if self._iron is not None else np.zeros(n, dtype=bool)
                 forest = np.ones(n)
+                if cl.open_required and not ctx.has_layer(cl.open_layer):
+                    raise ValueError(f"the open share layer {cl.open_layer!r} is missing")
                 if cl.open_layer is not None and ctx.has_layer(cl.open_layer):
                     s_o = np.asarray(ctx.values(cl.open_layer), dtype=np.float64)
                     forest = 1.0 - np.clip(np.nan_to_num(s_o), 0.0, 1.0)
@@ -3346,6 +3359,8 @@ class ProductionSystem(System):
         if cp is not None:
             iron = self._iron if self._iron is not None else np.zeros(n, dtype=bool)
             forest = np.ones(n)
+            if cp.open_required and not ctx.has_layer(cp.open_layer):
+                raise ValueError(f"the open share layer {cp.open_layer!r} is missing")
             if cp.open_layer is not None and ctx.has_layer(cp.open_layer):
                 s_o = np.asarray(ctx.values(cp.open_layer), dtype=np.float64)
                 forest = 1.0 - np.clip(np.nan_to_num(s_o), 0.0, 1.0)
@@ -3688,10 +3703,18 @@ class ProductionSystem(System):
                 )
             labour = shares * farm[None, :]
             groups = self._transition_groups(ctx)
+            e_w = None
+            if intensity is not None and getattr(self._budget, "herd_entry", False):
+                # docs/p7-rep.md R3: no start of the herds from labour-free land
+                from eranshahr.systems.entry import herd_rows
+
+                herds = herd_rows(self.table)
+                idle = np.clip(shares[herds], 0.0, None).sum(axis=0) <= 0
+                e_w = np.where(herds[:, None] & idle[None, :], 0.0, ref)
             if active is None:
                 next_shares, substeps = labour_transition(
                     shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt, cap=cap,
-                    groups=groups,
+                    groups=groups, entry_weights=e_w,
                 )  # fmt: skip
             else:
                 next_shares = shares.copy()
@@ -3706,6 +3729,7 @@ class ProductionSystem(System):
                     ctx.dt,
                     cap=None if cap is None else _cap_kn(cap, lam.shape)[:, active],
                     groups=None if groups is None else groups[active],
+                    entry_weights=None if e_w is None else e_w[:, active],
                 )
         y = output(lam, ref, alpha, labour, cap)  # average-year net output
         if p.labour_shares is None and rates is not None:
@@ -3737,6 +3761,9 @@ class ProductionSystem(System):
         entry_split = None
         bud_entry = getattr(self._budget, "entry", None) if intensity is not None else None
         if bud_entry is not None and LABOUR_SHARES in ctx.state and arable is not None:
+            # docs/p7-rep.md R3: the herds' potential this year (outside the cropland; the
+            # crops' full_gross has none for them under land_once)
+            self._herd_lam = lam if getattr(self._budget, "herd_entry", False) else None
             next_shares, entry_split = self._entry(ctx, shares, next_shares, full_gross, farm,
                                                    arable)  # fmt: skip
         eps = self._harvest_factor(ctx)
@@ -4020,8 +4047,12 @@ class ProductionSystem(System):
         land recompute; counts and time in :attr:`entry_log`) and those with entry get the
         crop share ``1/m`` next year (the other livelihoods give it up in proportion) and the
         entry's land split. Returns next year's shares ``(K, N)`` and the land split ``(N, 2)``;
-        the decisions in :attr:`entry_record` (node -> :func:`~eranshahr.systems.entry.judge`)."""
-        from eranshahr.systems.entry import judge, judge_batch, triggered
+        the decisions in :attr:`entry_record` (node -> :func:`~eranshahr.systems.entry.judge`).
+        With ``BudgetParams.herd_entry`` (``docs/p7-rep.md`` R3) the nodes whose herds have no
+        labour are judged too (the herds apart from the crops; decisions in
+        :attr:`entry_herd_record`) and those with entry get the herd share ``1/m`` (from the
+        livelihoods outside the herds, in proportion)."""
+        from eranshahr.systems.entry import herd_rows, judge, judge_batch, moved_herd, triggered
         from eranshahr.systems.knowledge import KNOWN_TOOLS
 
         n = len(farm)
@@ -4055,8 +4086,28 @@ class ProductionSystem(System):
         start = time.perf_counter()
         asks = [(int(node), float(farm[node]), float(arable[node]),
                  [int(k) for k in np.flatnonzero(rows[:, node])]) for node in judged]  # fmt: skip
+        herd_on = bool(getattr(self._budget, "herd_entry", False))
+        judged_h = np.zeros(0, dtype=np.intp)
+        if herd_on:  # docs/p7-rep.md R3: the herds judged like the crops (their own decision)
+            herds = herd_rows(self.table)
+            knows_h = np.zeros((len(self.table), n), dtype=bool)
+            for k in np.flatnonzero(herds):
+                key = self.table[k].crop
+                if known is None:
+                    knows_h[k] = True
+                elif key in known.keys:
+                    knows_h[k] = np.asarray(known.known[:, known.index(key)], dtype=bool)
+            rows_h = knows_h & (np.asarray(self._herd_lam) > 0)
+            idle_h = np.clip(shares[herds], 0.0, None).sum(axis=0) <= 0
+            cand_h = idle_h & rows_h.any(axis=0) & (farm > 0) & (arable > 0)
+            judged_h = np.flatnonzero(cand_h & trig)
+            asks = asks + [(int(node), float(farm[node]), float(arable[node]),
+                            [int(k) for k in np.flatnonzero(rows_h[:, node])])
+                           for node in judged_h]  # fmt: skip
         # docs/p7-alloc.md §4: with ``batch`` the same decisions on one mesh
         done = judge_batch(self, ctx, asks) if ep.batch else [judge(self, ctx, *a) for a in asks]
+        done_h = done[len(judged) :]
+        done = done[: len(judged)]
         for node, res in zip(judged, done, strict=True):
             self.entry_record[int(node)] = res
             if res["crop"] is None:
@@ -4069,11 +4120,26 @@ class ProductionSystem(System):
             col[res["crop"]] = delta
             out[:, node] = col
             split[node] = res["q"][:2]
-        self.entry_log.append({  # docs/p7-trig.md: counts and wall time (not state)
+        self.entry_herd_record = {}
+        for node, res in zip(judged_h, done_h, strict=True):  # docs/p7-rep.md R3
+            self.entry_herd_record[int(node)] = res
+            if res["crop"] is None:
+                continue
+            if float(np.where(herds, 0.0, np.clip(out[:, node], 0.0, None)).sum()) < delta:
+                continue
+            out[:, node] = moved_herd(out[:, node], herds, int(res["crop"]), delta)
+        log = {  # docs/p7-trig.md: counts and wall time (not state)
             "t": float(ctx.t), "candidates": int(cand.sum()), "judged": len(judged),
             "entered": sum(r["crop"] is not None for r in self.entry_record.values()),
             "land_recomputed": land_now, "seconds": time.perf_counter() - start,
-        })  # fmt: skip
+        }  # fmt: skip
+        if herd_on:
+            log["herd_candidates"] = int(cand_h.sum())
+            log["herd_judged"] = len(judged_h)
+            log["herd_entered"] = sum(
+                r["crop"] is not None for r in self.entry_herd_record.values()
+            )
+        self.entry_log.append(log)
         return out, split
 
     def _ledger(

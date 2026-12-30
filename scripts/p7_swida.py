@@ -61,6 +61,7 @@ def intensity_options(spec: dict[str, Any]) -> dict[str, Any]:
         out["clearing"] = ClearingParams(
             all_crops=bool(spec.get("all_crops", True)),
             open_layer=OPEN_SHARE,  # owner decision 2026-12-23: v (1 - s_open)
+            open_required=bool(spec.get("open_layers", False)),  # docs/p7-rep.md
         )
     if spec.get("easy") is not None:
         out["easy"] = EasyLandParams(mode=str(spec["easy"]))
@@ -93,7 +94,12 @@ def tool_options(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def needs_layers(spec: dict[str, Any]) -> bool:
-    return bool(spec.get("non_farm")) or spec.get("easy") is not None
+    """The variant loads the swidA layers. ``open_layers`` (``docs/p7-rep.md``): the clearing
+    variants without ``non_farm`` or ``easy`` (``swA``, ``swA-burnt``, ``swA-snap``) did not,
+    so their ``ClearingParams.open_layer`` found no layer (``docs/p7-budget.md`` §4.3)."""
+    return (
+        bool(spec.get("non_farm")) or spec.get("easy") is not None or bool(spec.get("open_layers"))
+    )
 
 
 class NodeArrayLayer:
@@ -155,7 +161,7 @@ def with_swida(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tuple
     """The scenario ``cls`` with the non-farm land (``CroplandParams.non_farm``) and the
     swidA layers where the variant needs them."""
     keys = ("split", "clearing", "veg_split", "transfer", "easy", "hunt", "non_farm", "use",
-            "ganges_bp", "all_crops")  # fmt: skip
+            "ganges_bp", "all_crops", "open_layers")  # fmt: skip
     mine = {k: spec[k] for k in keys if k in spec}
     if not mine:
         return cls, changes

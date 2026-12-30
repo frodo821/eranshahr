@@ -180,6 +180,17 @@ VARIANTS["acct-h-budget"] = {**VARIANTS["acct-h"], "budget": True}
 # (ClearingParams.open_layer = the swidA open share, owner decision 2026-12-23 v (1 - s_open);
 # docs/p7-ret.md §1.1 "開けた土地では 0"), the swidA layers loaded
 VARIANTS["acct-h-entry-batch-open"] = {**VARIANTS["acct-h-entry-batch"], "budget_open": True}
+# docs/p7-rep.md: the open-land entry run (R1, the open land priced at no cost, the layer
+# required) with the representative settlement on the node's land per settlement (R2), and
+# with the herds' entry like the crops' too (R2 + R3)
+VARIANTS["acct-h-entry-batch-open-rep"] = {**VARIANTS["acct-h-entry-batch-open"],
+                                           "open_required": True, "entry_land": "node"}  # fmt: skip
+VARIANTS["acct-h-entry-batch-open-rep-herd"] = {**VARIANTS["acct-h-entry-batch-open-rep"],
+                                                "herd_entry": True}  # fmt: skip
+# docs/p7-rep.md: swA, swA-burnt and swA-snap with the open share layer loaded (it was not:
+# p7_swida.needs_layers, docs/p7-budget.md §4.3), so the clearing is v (1 - s_open) as decided
+VARIANTS.update({f"{v}-open": {**VARIANTS[v], "open_layers": True}
+                 for v in ("swA", "swA-burnt", "swA-snap")})  # fmt: skip
 """docs/p7-burn.md §2, docs/p7-theta.md §2, docs/p7-choice.md §2, docs/p7-yield.md §3 and
 docs/p7-width.md §3, docs/p7-know.md §5. ``know``: the knowledge layer's options
 (:func:`knowledge_options`). ``k2``: ``k²`` (``A₀*² / (m/J)``, p7_cap.A2_PER_DENSITY) times this
@@ -263,7 +274,11 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
     person-day budget and the entry (``entry``: its trigger) where ``spec`` asks, or the
     budget alone (``budget``, ``docs/p7-budget.md``), and with the budget's clearing free on
     open land (``budget_open``: ``ClearingParams.open_layer`` and the swidA layers,
-    ``docs/p7-budget.md`` §6); otherwise ``cls`` and ``changes`` unchanged."""
+    ``docs/p7-budget.md`` §6; with ``open_required`` the layer must be there), the
+    representative settlement on the node's land per settlement (``entry_land``:
+    ``EntryParams.land``, ``docs/p7-rep.md`` R2) and the herds' entry like the crops'
+    (``herd_entry``: ``BudgetParams.herd_entry``, R3); otherwise ``cls`` and ``changes``
+    unchanged."""
     slopes, entry = spec.get("slopes"), spec.get("entry")
     open_land = bool(spec.get("budget_open", False))
     budget = entry is not None or bool(spec.get("budget", False)) or open_land
@@ -281,12 +296,18 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
 
         ip = opts.cropland.intensity
         batch = bool(spec.get("entry_batch", False))
-        ep = None if entry is None else EntryParams(trigger=entry, batch=batch)
+        e_more: dict[str, Any] = {}
+        if spec.get("entry_land") is not None:  # docs/p7-rep.md R2
+            e_more["land"] = str(spec["entry_land"])
+        ep = None if entry is None else EntryParams(trigger=entry, batch=batch, **e_more)
         more: dict[str, Any] = {}
         if open_land:  # docs/p7-budget.md §6: open land is cleared at no cost
             from eranshahr.systems.clearing import OPEN_SHARE, ClearingParams
 
-            more["clearing"] = ClearingParams(open_layer=OPEN_SHARE)
+            req = bool(spec.get("open_required", False))
+            more["clearing"] = ClearingParams(open_layer=OPEN_SHARE, open_required=req)
+        if spec.get("herd_entry"):  # docs/p7-rep.md R3
+            more["herd_entry"] = True
         bud = BudgetParams(land_share=p7_ret.LAND_SHARE, initial=ENTRY_INITIAL, entry=ep, **more)
         ip = dataclasses.replace(  # as p7_ret.production_params
             ip, budget=bud, fallow=dataclasses.replace(ip.fallow, transfer=True),
@@ -301,6 +322,9 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
             out["entry_batch"] = True
         if open_land:
             out["budget_open"] = True
+        for key in ("open_required", "entry_land", "herd_entry"):  # docs/p7-rep.md
+            if spec.get(key):
+                out[key] = spec[key]
 
     class Trig(cls):  # type: ignore[misc]
         options = opts

@@ -31,6 +31,21 @@ candidate in a year the land potentials were recomputed (``docs/p7-entry.md`` §
 is every year, ``docs/p7-layer.md`` §8). No new values: ``m``,
 ``d``, ``D``, ``s_land`` are the model's; ``T``, ``β`` and the rule are the owner's choices
 (``docs/p7-ret.md`` §5, ``docs/p7-entry.md`` §4).
+
+Two options of ``docs/p7-rep.md`` (off by default; then nothing changes):
+
+- R2, ``EntryParams.land="node"``: the representative settlement's land is the node's land
+  per settlement ``L/max(N_f/m, 1)`` (not capped at the disc ``π d²``; the infield disc of
+  the crops is the model's either way). Where it exceeds the representative node's lumped
+  mass the settlement mesh's masses are scaled up (its geometry, so every distance, is
+  unchanged), as :class:`Batch` sets its blocks' masses.
+- R3, ``BudgetParams.herd_entry``: the herds (livelihoods with a knowledge key and no
+  labour days: ``pastoral``, ``transhumant``) start like the crops. Where a node's herd
+  enterprise has no labour they are left out of the entry term's ``m`` of the labour
+  transition (no start from labour-free land), and with the entry they are judged by the
+  same comparison of paths (their own candidates, decided apart from the crops: the move
+  ``Δ`` goes into the herd livelihood, taken from the livelihoods outside the herds in
+  proportion to their shares; no land split).
 """
 
 from __future__ import annotations
@@ -49,6 +64,9 @@ from eranshahr.layers.base import Layer, Sample
 RATIOS: Final = ("third", "s_land")
 RULES: Final = ("A", "B")
 TRIGGERS: Final = ("knowledge", "land")
+LANDS: Final = ("disc", "node")
+HERD: Final = "herd"
+"""The ratio name (and the move's tag) of a herd livelihood's entry (``docs/p7-rep.md`` R3)."""
 REP_SIZE: Final = 100_000.0
 """The representative world's cell (m): the mesh of ``scripts/p7_ret.py``'s settlement."""
 
@@ -78,6 +96,10 @@ class EntryParams:
     """With :attr:`batch`: the most paths (blocks) on one mesh; the judged nodes are taken in
     order in chunks of whole nodes up to this many paths (memory; the blocks are independent,
     so the chunks change nothing)."""
+    land: str = "disc"
+    """The representative settlement's land: ``"disc"`` (default, ``docs/p7-entry.md`` §6.2)
+    ``min(π d², L/max(N_f/m, 1))``; ``"node"`` (``docs/p7-rep.md`` R2) the node's land per
+    settlement ``L/max(N_f/m, 1)`` (module docstring)."""
 
     def __post_init__(self) -> None:
         if self.horizon < 1:
@@ -92,6 +114,8 @@ class EntryParams:
             raise ValueError(f"trigger must be one of {TRIGGERS}, got {self.trigger!r}")
         if self.batch_blocks < 1:
             raise ValueError("batch_blocks must be >= 1")
+        if self.land not in LANDS:
+            raise ValueError(f"land must be one of {LANDS}, got {self.land!r}")
 
 
 def triggered(
@@ -180,6 +204,38 @@ def moved_allocation(
     return out, np.array([clear / new_crop, maint / new_crop])
 
 
+def herd_rows(table: Sequence[Any]) -> NDArray[np.bool_]:
+    """The herd livelihoods of ``table`` (``docs/p7-rep.md`` R3): a knowledge key and no
+    labour days (``pastoral``, ``transhumant``)."""
+    return np.array([lv.labour_days is None and lv.crop is not None for lv in table])
+
+
+def moved_herd(
+    shares: NDArray[np.float64], herds: NDArray[np.bool_], herd: int, delta_share: float
+) -> NDArray[np.float64]:
+    """The labour shares ``(K,)`` with ``delta_share`` moved into herd livelihood ``herd``
+    from the livelihoods outside the herds (in proportion to their shares)."""
+    s = np.clip(np.asarray(shares, dtype=np.float64), 0.0, None)
+    other = np.where(herds, 0.0, s)
+    o_tot = float(other.sum())
+    if o_tot < delta_share - 1e-12:
+        raise ValueError(f"the other livelihoods have {o_tot} of the year, need {delta_share}")
+    out = np.where(herds, s, other * (1.0 - delta_share / o_tot) if o_tot > 0 else other)
+    out[herd] += delta_share
+    return out
+
+
+def apply_move(
+    shares: NDArray[np.float64], split: NDArray[np.float64], move: Any
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """A path's move: a crop's (``(crop_row, crop, q, δ)``, :func:`moved_allocation`) or a
+    herd's (``(HERD, herds, row, δ)``, :func:`moved_herd`; the land split unchanged)."""
+    if isinstance(move[0], str):
+        _, herds, row, delta = move
+        return moved_herd(shares, herds, row, delta), np.array(split, dtype=np.float64)
+    return moved_allocation(shares, split, *move)
+
+
 def fixed_system(name: str, values: Mapping[str, Any]) -> Any:
     """A system holding fixed states (the knowledge and tools of the settlement)."""
     from eranshahr.engine import System
@@ -206,6 +262,8 @@ class Representative:
     fixed: Mapping[str, Mapping[str, Any]]
     params: Any
     n: int
+    land_km2: float = float("nan")
+    """The settlement's land (km², node 0 of the settlement mesh)."""
 
     def systems(self) -> list[Any]:
         from eranshahr.systems import ProductionSystem
@@ -248,7 +306,7 @@ class Representative:
                     if plan is None or k == 0
                     else plan[k]
                 )
-                s, sp = moved_allocation(base[0], base[1], *move)
+                s, sp = apply_move(base[0], base[1], move)
                 cur[LABOUR_SHARES] = np.tile(s, (self.n, 1))
                 cur[LAND_SPLIT] = np.tile(sp, (self.n, 1))
             allocs.append((np.asarray(cur[LABOUR_SHARES])[0].copy(),
@@ -281,7 +339,11 @@ def representative(
     lf_n = float(ctx.values("land_fraction")[node]) if ctx.has_layer("land_fraction") else 1.0
     node_km2 = lf_n * mass_n / 1e6
     settlements = max(farm_node / m, 1.0)
-    land_km2 = min(np.pi * d_km**2, node_km2 / settlements)
+    land_mode = bud.entry.land if bud.entry is not None else "disc"
+    if land_mode == "node":  # docs/p7-rep.md R2: the node's land per settlement
+        land_km2 = node_km2 / settlements
+    else:
+        land_km2 = min(np.pi * d_km**2, node_km2 / settlements)
     mesh = rectangle_mesh((0.0, 0.0, 2 * REP_SIZE, REP_SIZE), 2, 1)
     probe = World(mesh, LayerSet.of(ConstantLayer("land_fraction", 1.0)), {}, ())
     mass0 = float(np.asarray(probe.mass)[0])
@@ -294,8 +356,13 @@ def representative(
         if name.endswith("_area"):  # m² per node: the settlement's part
             v *= scale
         layers.append(ConstantLayer(name, v))
-    layers.append(ConstantLayer("land_fraction", min(land_km2 * 1e6 / mass0, 1.0)))
+    frac = land_km2 * 1e6 / mass0
+    layers.append(ConstantLayer("land_fraction", min(frac, 1.0)))
     world = World(mesh, LayerSet.of(*layers), {}, ())
+    if land_mode == "node" and frac > 1.0:  # R2: more land than node 0's mass, scale the masses
+        mass = np.asarray(world.mass, dtype=np.float64) * frac
+        mass.setflags(write=False)
+        world.__dict__["mass"] = mass  # the cached property (World is a frozen dataclass)
     n = mesh.n_nodes
     fixed: dict[str, dict[str, Any]] = {}
     if KNOWN_CROPS in ctx.state:
@@ -335,7 +402,7 @@ def representative(
         split = np.asarray(bud.initial, dtype=np.float64)
     state[LAND_SPLIT] = np.tile(split, (n, 1))
     del arable_node
-    return Representative(world, fixed, inner, n), state
+    return Representative(world, fixed, inner, n, land_km2), state
 
 
 def judge(
@@ -359,21 +426,30 @@ def judge(
     return _decision(system, crops, y_out, ys)
 
 
+def _ratios(system: Any, row: int) -> tuple[str, ...]:
+    """The proportions tried for ``row``: the entry's ratios for a crop, :data:`HERD` for a
+    herd livelihood (``docs/p7-rep.md`` R3)."""
+    if system.table[row].labour_days is None:
+        return (HERD,)
+    out: tuple[str, ...] = system.params.cropland.intensity.budget.entry.ratios
+    return out
+
+
 def _moves(system: Any, crops: Sequence[int]) -> list[tuple[int, str, Any]]:
     """The joint entries tried, in :func:`judge`'s order: ``(row, ratio, move)``."""
     bud = system.params.cropland.intensity.budget
     m = float(system.params.cropland.intensity.infield.settlement)
     crop_row = np.array([lv.labour_days is not None for lv in system.table])
     names = [lv.name for lv in system.table]
-    return [
-        (
-            k,
-            ratio,
-            (crop_row, k, proportions(ratio, float(bud.land_share.get(names[k], 0.0))), 1.0 / m),
-        )
-        for k in crops
-        for ratio in bud.entry.ratios
-    ]
+    out: list[tuple[int, str, Any]] = []
+    for k in crops:
+        if not crop_row[k]:  # a herd livelihood (docs/p7-rep.md R3)
+            out.append((k, HERD, (HERD, herd_rows(system.table), k, 1.0 / m)))
+            continue
+        for ratio in bud.entry.ratios:
+            q = proportions(ratio, float(bud.land_share.get(names[k], 0.0)))
+            out.append((k, ratio, (crop_row, k, q, 1.0 / m)))
+    return out
 
 
 def _decision(
@@ -392,10 +468,10 @@ def _decision(
     delta = 1.0 / m
     names = [lv.name for lv in system.table]
     res: dict[str, Any] = {"crop": None, "q": None, "G": {}, "verdict": {}, "ratio": {}}
-    best: tuple[float, int, tuple[float, float, float]] | None = None
+    best: tuple[float, int, tuple[float, float, float] | None] | None = None
     for k in crops:
         per: dict[str, dict[float, float]] = {}
-        for ratio in ep.ratios:
+        for ratio in _ratios(system, k):
             y_in = ys[k, ratio]
             per[ratio] = {
                 b: (q_value(y_in, ep.horizon, b) - q_value(y_out, ep.horizon, b))
@@ -408,7 +484,8 @@ def _decision(
         v = verdict(per[ratio], ep.rule)
         res["verdict"][k] = v
         if v == "entry" and (best is None or per[ratio][1.0] > best[0]):
-            best = (per[ratio][1.0], k, proportions(ratio, bud.land_share.get(names[k], 0.0)))
+            q = None if ratio == HERD else proportions(ratio, bud.land_share.get(names[k], 0.0))
+            best = (per[ratio][1.0], k, q)
     if best is not None:
         res["crop"], res["q"] = best[1], best[2]
     return res
@@ -461,7 +538,6 @@ class Batch:
         n0 = mesh0.n_nodes
         if n0 != 6:
             raise ValueError("the representative mesh must be the 2 x 1 rectangle")
-        mass0 = np.asarray(rep0.world.mass, dtype=np.float64)
         names = list(rep0.world.layers)
         for r in reps:
             if list(r.world.layers) != names or r.n != n0:
@@ -506,8 +582,8 @@ class Batch:
         groups = np.where(inside, block, n_blocks + np.arange(n)).astype(np.intp)
         world = World(mesh, LayerSet.of(*layers), {}, (), data={"transition_groups": groups})
         mass = np.array(world.mass, dtype=np.float64)
-        for idx in self.nodes:
-            mass[idx] = mass0
+        for b, idx in enumerate(self.nodes):  # each block its settlement's (R2: scaled) masses
+            mass[idx] = np.asarray(reps[owner[b]].world.mass, dtype=np.float64)
         mass.setflags(write=False)
         world.__dict__["mass"] = mass  # the cached property (World is a frozen dataclass)
         self.world = world
@@ -568,12 +644,11 @@ def judge_batch(
     year-``k`` allocation is the move on its node's staying-out path's allocation at the
     start of year ``k`` (year 0: its own, the same state)."""
     ep: EntryParams = system.params.cropland.intensity.budget.entry
-    n_ratios = len(ep.ratios)
     out: list[dict[str, Any]] = []
     chunk: list[tuple[int, float, float, Sequence[int]]] = []
     size = 0
     for a in nodes:
-        need = 1 + n_ratios * len(a[3])
+        need = 1 + len(_moves(system, a[3]))
         if chunk and size + need > ep.batch_blocks:
             out += _judge_chunk(system, ctx, chunk)
             chunk, size = [], 0
@@ -623,7 +698,7 @@ def _judge_chunk(
             if move is None:
                 continue
             at = batch.nodes[b if yr == 0 else base_block[j]][0]
-            s, sp = moved_allocation(shares[at], split[at], *move)
+            s, sp = apply_move(shares[at], split[at], move)
             idx = batch.nodes[b]
             shares[idx] = s
             split[idx] = sp

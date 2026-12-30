@@ -260,6 +260,7 @@ class DiagRecorder:
         self.all = np.unique(np.concatenate(list(nodes.values())))
         self.frames: list[dict[str, Any]] = []
         self.decisions: list[dict[str, Any]] = []
+        self.herd_decisions: list[dict[str, Any]] = []  # docs/p7-rep.md R3
         self.cf: list[dict[str, Any]] = []
         self.cf_done: dict[str, int] = {k: 0 for k in nodes}
         self.alpha: np.ndarray | None = None
@@ -308,11 +309,10 @@ def counterfactual(system: Any, ctx: Any, node: int, farm: float, arable: float,
     yy = np.asarray(live.output, dtype=np.float64)[:, 0]
     a_k = np.asarray(live.alpha, dtype=np.float64)
     mp = np.where(lab > 0, (1.0 - a_k) * yy / np.where(lab > 0, lab, 1.0), np.nan)
-    ip = system.params.cropland.intensity
-    d_km = float(ip.infield.territory_km)
     lf = float(ctx.values("land_fraction")[node]) if ctx.has_layer("land_fraction") else 1.0
     node_km2 = lf * float(np.asarray(ctx.mass)[node]) / 1e6
-    settle_km2 = min(np.pi * d_km**2, node_km2 / max(farm / m, 1.0))
+    # docs/p7-rep.md: the settlement's own land (R2: the node's per settlement)
+    settle_km2 = rep.land_km2
     names = [lv.name for lv in system.table]
 
     def g(y: list[float]) -> float:
@@ -408,6 +408,15 @@ def install_diag_hooks(rec: DiagRecorder) -> Callable[[], None]:
                                         float(arable[node]), r)  # fmt: skip
                     rec.cf.append({"set": k, **cf})
                     break
+        for node, r in sorted(getattr(self, "entry_herd_record", {}).items()):  # R3
+            which = [k for k, v in sets.items() if node in v]
+            if which:
+                rec.herd_decisions.append({
+                    "t": t, "node": int(node), "sets": which,
+                    "row": None if r["crop"] is None else int(r["crop"]),
+                    "G": {str(k): {str(b): float(g) for b, g in per["herd"].items()}
+                          for k, per in r["G"].items()},
+                })  # fmt: skip
         return res
 
     patches = [(ProductionSystem, "run", run), (ProductionSystem, "_entry", entry)]
@@ -449,6 +458,7 @@ def cmd_diag_window(args: argparse.Namespace) -> None:
         "names": rec.names, "sets": {k: len(v) for k, v in nodes.items()},
         "nodes_from": args.nodes_from, "frames": len(rec.frames),
         "decisions": rec.decisions, "counterfactual": rec.cf,
+        "herd_decisions": rec.herd_decisions,
     }, indent=1) + "\n")  # fmt: skip
 
 
