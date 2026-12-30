@@ -316,3 +316,9 @@ $r^*=(q/b)^{1/a}$、$a=0.85$ で $b/q=1,10,100,1000$ はそれぞれ $r^*=1,\ 0.
 注意：S2 は R2 の近東の成立 6 を全て残す。成立を減らす方（S1）を選ばない理由が「R2 に近いから」にならないよう、上の
 1 だけを根拠とする。S1 を選ぶなら、ノードごとの 1 ha が網の解像度に依存することを別に直す必要がある。どちらを選んでも
 段 3 の登録（§7）はその規則を書き入れて同じ手順で進められる。
+
+## 9. 既定の道の同一性（commit d20ade2、`PYTHONHASHSEED=0`）
+
+地域 4 本（`p7scale-id-regional` と `p7m-id-merged`）、世界 seed 0（`p7scale-id-world` と `p7fix-id2-world`）、acct-h の窓
+−7,200 → −6,900（`p7scale-id-win` と `p7ret-base-win`）の三つとも IDENTICAL（窓は `trace.npz`・`series.json`・`mass.npy`・
+`final_knowledge.npz` がバイト一致）。記録：`p7scale-logs/identity.log`。`make check`：1,803 passed、42 deselected。
