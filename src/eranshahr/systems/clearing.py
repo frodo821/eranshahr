@@ -347,8 +347,19 @@ class BudgetParams:
     (:func:`~eranshahr.systems.entry.herd_rows`) have no labour they are left out of the
     entry term's ``m`` of the labour transition, and with :attr:`entry` they are judged
     (:mod:`eranshahr.systems.entry`); ``False`` (default): the herds enter by ``ε m_k``."""
+    herd_revert: bool = False
+    """``docs/p7-returns-design.md`` §5.2 (with :attr:`herd_entry`): a node whose shares were
+    all on livelihoods it no longer has restarts from the entry weights (the herds without
+    labour left out) instead of ``m`` (``H°``), so no herd starts there unjudged; ``False``
+    (default): ``m``, the herds can start there (the recorded exception, ``docs/p7-scale.md``)."""
+    herd_without_arable: bool = False
+    """``docs/p7-returns-design.md`` §5.2 (with :attr:`herd_entry` and :attr:`entry`): the herd
+    candidates need farm persons and pasture but no arable land; ``False`` (default): arable
+    land too (a node with pasture and no arable land is not judged for the herds)."""
 
     def __post_init__(self) -> None:
+        if (self.herd_revert or self.herd_without_arable) and not self.herd_entry:
+            raise ValueError("herd_revert and herd_without_arable need herd_entry")
         for k, v in self.land_share.items():
             if not 0 <= v < 1:
                 raise ValueError(f"land_share[{k!r}] must be in [0, 1), got {v}")

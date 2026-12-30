@@ -880,6 +880,7 @@ def labour_transition(
     cap: NDArray[np.float64] | None = None,
     groups: NDArray[np.intp] | None = None,
     entry_weights: NDArray[np.float64] | None = None,
+    revert_entry: bool = False,
 ) -> tuple[NDArray[np.float64], int]:
     """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
     higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
@@ -907,7 +908,9 @@ def labour_transition(
     each node's integration is row-wise, so a group gets the substeps it would get alone).
     ``entry_weights`` (``(K, N)``, ``None`` by default: ``H°``): the weights of the entry
     term's ``m`` (``docs/p7-rep.md`` R3: the herds without labour left out), normalised over
-    the livelihoods a node has; a node whose weights are all 0 takes ``m``."""
+    the livelihoods a node has; a node whose weights are all 0 takes ``m``. ``revert_entry``
+    (``docs/p7-returns-design.md`` §5.2, default ``False``): a node whose shares were all on
+    livelihoods it does not have starts from those entry weights instead of ``m``."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -926,7 +929,7 @@ def labour_transition(
         m_entry = np.where(tot_e > 0, w_e / np.where(tot_e > 0, tot_e, 1.0), m)
     s = np.where(avail, np.clip(np.asarray(shares, dtype=np.float64), 0.0, None), 0.0)
     tot = s.sum(axis=0)
-    s = np.where(tot > 0, s / np.where(tot > 0, tot, 1.0), m)
+    s = np.where(tot > 0, s / np.where(tot > 0, tot, 1.0), m_entry if revert_entry else m)
     h = np.maximum(np.asarray(labour, dtype=np.float64), min_labour)
     rate = (float(r.max()) if k_n else 0.0) + entry
     if rate <= 0 or dt <= 0:
@@ -2353,9 +2356,27 @@ class ProductionSystem(System):
                 raise ValueError("crop_knowledge needs the crop knowledge system (known_crops)")
             known = ctx.state[KNOWN_CROPS]
         seeded = seed_mask(known, crop_keys(self.table), n)
-        seed = np.where(seeded & (mass > 0), np.minimum(param(cp.seed_area) / safe, arable), 0.0)
+        seed = np.where(
+            seeded & (mass > 0), np.minimum(self._seed_area(ctx, farm) / safe, arable), 0.0
+        )
         used: NDArray[np.float64] = np.maximum(worked, seed)
         return used, worked, arable
+
+    def _seed_area(self, ctx: SystemContext, farm: NDArray[np.float64]) -> Any:
+        """The seed field target ``B`` (m², a scalar or ``(N,)``) of
+        :attr:`~eranshahr.systems.cropland.CroplandParams.seed_rule`: ``seed_area`` (the
+        default ``"fixed"``: the scalar, as before), times ``N_f / m`` with ``"settlements"``
+        (``farm`` the farm persons at the start of the year), times the world's
+        ``data["seed_scale"]`` where it has one (``docs/p7-returns-design.md`` §2.1-§2.2)."""
+        cp = self.params.cropland
+        out: Any = param(cp.seed_area)
+        if getattr(cp, "seed_rule", "fixed") == "settlements":
+            m = float(cp.intensity.infield.settlement)
+            out = out * np.clip(np.asarray(farm, dtype=np.float64), 0.0, None) / m
+        scale = ctx.world.data.get("seed_scale")
+        if scale is not None:
+            out = out * np.asarray(scale, dtype=np.float64)
+        return out
 
     def _swida_land(self) -> bool:
         """``docs/p7-swidA.md``: whether the other livelihoods' land changes (non-farm land
@@ -2717,7 +2738,7 @@ class ProductionSystem(System):
             seeded = seeded & self._people
         seed = np.where(
             seeded,
-            np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
+            np.minimum(self._seed_area(ctx, farm) / safe / np.where(arable > 0, arable, 1.0), 1.0),
             0.0,
         )
         planted = np.maximum(planted, seed[None, :])
@@ -2824,7 +2845,7 @@ class ProductionSystem(System):
             seeded = seeded & self._people
         seed = np.where(
             seeded,
-            np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
+            np.minimum(self._seed_area(ctx, farm) / safe / np.where(arable > 0, arable, 1.0), 1.0),
             0.0,
         )
         n_ok = np.maximum((pot > 0).sum(axis=0), 1)
@@ -3011,7 +3032,7 @@ class ProductionSystem(System):
             seeded = seeded & self._people
         seed = np.where(
             seeded,
-            np.minimum(param(cp.seed_area) / safe / np.where(arable > 0, arable, 1.0), 1.0),
+            np.minimum(self._seed_area(ctx, farm) / safe / np.where(arable > 0, arable, 1.0), 1.0),
             0.0,
         )
         ok_pair = food > 0
@@ -3704,6 +3725,7 @@ class ProductionSystem(System):
             labour = shares * farm[None, :]
             groups = self._transition_groups(ctx)
             e_w = None
+            revert = False
             if intensity is not None and getattr(self._budget, "herd_entry", False):
                 # docs/p7-rep.md R3: no start of the herds from labour-free land
                 from eranshahr.systems.entry import herd_rows
@@ -3711,10 +3733,11 @@ class ProductionSystem(System):
                 herds = herd_rows(self.table)
                 idle = np.clip(shares[herds], 0.0, None).sum(axis=0) <= 0
                 e_w = np.where(herds[:, None] & idle[None, :], 0.0, ref)
+                revert = bool(getattr(self._budget, "herd_revert", False))  # design §5.2
             if active is None:
                 next_shares, substeps = labour_transition(
                     shares, lam, ref, alpha, farm, rates, param(p.entry_rate), ctx.dt, cap=cap,
-                    groups=groups, entry_weights=e_w,
+                    groups=groups, entry_weights=e_w, revert_entry=revert,
                 )  # fmt: skip
             else:
                 next_shares = shares.copy()
@@ -3730,6 +3753,7 @@ class ProductionSystem(System):
                     cap=None if cap is None else _cap_kn(cap, lam.shape)[:, active],
                     groups=None if groups is None else groups[active],
                     entry_weights=None if e_w is None else e_w[:, active],
+                    revert_entry=revert,
                 )
         y = output(lam, ref, alpha, labour, cap)  # average-year net output
         if p.labour_shares is None and rates is not None:
@@ -4052,7 +4076,14 @@ class ProductionSystem(System):
         labour are judged too (the herds apart from the crops; decisions in
         :attr:`entry_herd_record`) and those with entry get the herd share ``1/m`` (from the
         livelihoods outside the herds, in proportion)."""
-        from eranshahr.systems.entry import herd_rows, judge, judge_batch, moved_herd, triggered
+        from eranshahr.systems.entry import (
+            herd_candidates,
+            herd_rows,
+            judge,
+            judge_batch,
+            moved_herd,
+            triggered,
+        )
         from eranshahr.systems.knowledge import KNOWN_TOOLS
 
         n = len(farm)
@@ -4099,7 +4130,8 @@ class ProductionSystem(System):
                     knows_h[k] = np.asarray(known.known[:, known.index(key)], dtype=bool)
             rows_h = knows_h & (np.asarray(self._herd_lam) > 0)
             idle_h = np.clip(shares[herds], 0.0, None).sum(axis=0) <= 0
-            cand_h = idle_h & rows_h.any(axis=0) & (farm > 0) & (arable > 0)
+            need_arable = not getattr(self._budget, "herd_without_arable", False)  # §5.2
+            cand_h = herd_candidates(idle_h, rows_h, farm, arable, need_arable)
             judged_h = np.flatnonzero(cand_h & trig)
             asks = asks + [(int(node), float(farm[node]), float(arable[node]),
                             [int(k) for k in np.flatnonzero(rows_h[:, node])])

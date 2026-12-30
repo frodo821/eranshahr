@@ -81,6 +81,8 @@ class StockParams:
     """``κ`` (``κ δ_c = 1 / τ_s``, docs/p7-cap.md §2d)."""
 
 
+SEED_RULES: Final = ("fixed", "settlements")
+"""The rules of :attr:`CroplandParams.seed_rule`."""
 INTENSITY: Final = "cultivation_intensity"
 """State: the cultivation intensity ``A`` per node, ``(N,)`` (:class:`IntensityParams`;
 dimensionless, how continuously the arable land is worked)."""
@@ -414,6 +416,13 @@ class CroplandParams:
     seed_area: Param = 1e4
     """``a_seed`` (m²): the cropland the potential reads where a crop is known but nobody
     farms yet (one household's first field, 1 ha; 【仮置】)."""
+    seed_rule: str = "fixed"
+    """The node's seed field target ``B_N`` (``docs/p7-returns-design.md`` §2.2):
+    ``"fixed"`` (default) :attr:`seed_area` per node; ``"settlements"`` :attr:`seed_area`
+    times ``N_f / m`` (the farm persons at the start of the year over the settlement size
+    ``m`` of the intensity's infield; fractional settlements as the expected area, not
+    rounded up). A world's ``data["seed_scale"]`` (``(N,)``, the representative settlement
+    of :mod:`eranshahr.systems.entry` with ``EntryParams.scale``) multiplies it."""
     clearing_years: Param = 0.0
     """``τ_c`` (years): the lag of the cropland growing toward the labour's area (0: at
     once; the take-up of a crop is already ``transition_years``)."""
@@ -449,6 +458,10 @@ class CroplandParams:
     def __post_init__(self) -> None:
         if self.water not in ("cropland", "arable"):
             raise ValueError(f"water must be 'cropland' or 'arable', got {self.water!r}")
+        if self.seed_rule not in SEED_RULES:
+            raise ValueError(f"seed_rule must be one of {SEED_RULES}, got {self.seed_rule!r}")
+        if self.seed_rule != "fixed" and (self.intensity is None or self.intensity.infield is None):
+            raise ValueError("seed_rule='settlements' needs the intensity's infield (m)")
 
 
 def area_per_person(labour_days: NDArray[np.float64], work_days: float) -> NDArray[np.float64]:
