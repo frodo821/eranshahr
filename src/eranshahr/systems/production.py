@@ -592,31 +592,38 @@ def seasonal_subsistence(
     town: Any = 0.0,
     town_farmers: float = 1.0,
     iterations: int = 60,
+    low_ratio: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """``K*`` with two seasons (:attr:`ProductionParams.seasons`): the farm labour ``H``
     works both the ``winter`` and the ``summer`` potentials (``(K, N)`` each), each by
     equal marginal products; the root of the food gap of :func:`subsistence_population`
-    by bisection on ``log H`` (the food is concave in ``H``)."""
+    by bisection on ``log H`` (the food is concave in ``H``). ``low_ratio`` (``(K,)``,
+    :attr:`ProductionSystem.labour_cap`): each season's low-input cap from its own potential
+    (:func:`low_cap`), the upper end of the feasible set."""
     n = winter.shape[1]
     imp = np.broadcast_to(np.asarray(imports, dtype=np.float64), (n,))
     u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
     a_k = np.asarray(alpha, dtype=np.float64)
+    lows: tuple[NDArray[np.float64] | None, NDArray[np.float64] | None] = (None, None)
+    if low_ratio is not None:
+        lows = (low_cap(winter, reference, low_ratio), low_cap(summer, reference, low_ratio))
 
     def gap(t: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         h = np.exp(t)
         y = np.zeros(n)
-        for lam in (winter, summer):
-            lab, _ = allocate(lam, reference, a_k, h)
-            y = y + output(lam, reference, a_k, lab).sum(axis=0)
+        for lam, low in zip((winter, summer), lows, strict=True):
+            lab, _ = allocate(lam, reference, a_k, h, low=low)
+            y = y + output(lam, reference, a_k, lab, low=low).sum(axis=0)
         pop = people_of_labour(h, nonfarm, u, town_farmers)
         fed = (1.0 - rent_share) * y + np.minimum(rent_share * y, need * (pop - h)) + imp
         return fed - need * pop, pop
 
+    tol = 0.0 if low_ratio is None else CAPACITY_TOL
     lo, hi = np.full(n, -30.0), np.full(n, 40.0)
     for _ in range(iterations):
         mid = 0.5 * (lo + hi)
-        g, _ = gap(mid)
-        ok = g >= 0
+        g, pop_m = gap(mid)
+        ok = g >= 0 if low_ratio is None else g >= -tol * need * pop_m
         lo = np.where(ok, mid, lo)
         hi = np.where(ok, hi, mid)
     _, pop = gap(lo)
@@ -3903,8 +3910,6 @@ class ProductionSystem(System):
             raise ValueError(f"seasons must be 'winter' or 'summer', got {sorted(bad)}")
         if p.labour_shares is not None or rates is None or self.intensity_cap is not None:
             raise ValueError("seasons need the labour transition (and no intensity_cap)")
-        if p.labour_cap is not None:
-            raise ValueError("seasons and labour_cap do not combine")
         names = self.names
         win = np.array([seasons.get(nm) == "winter" for nm in names])
         sum_ = np.array([seasons.get(nm) == "summer" for nm in names])
@@ -3926,25 +3931,34 @@ class ProductionSystem(System):
         s_s0 = np.where(s_s0.sum(axis=0)[None, :] > 0, s_s0, np.where(win[:, None], 0.0, held))
         entry = param(p.entry_rate)
         groups = self._transition_groups(ctx)
+        ratio = self.labour_cap  # docs/p7-scale.md step 3: each season's cap from its potential
+        low_w = None if ratio is None else low_cap(lam_w, ref_o, ratio)
+        low_s = None if ratio is None else low_cap(lam_s, ref_o, ratio)
         out_s = []
-        for lam_x, s0 in ((lam_w, s_w0), (lam_s, s_s0)):
-            now, _ = labour_transition(s0, lam_x, ref_o, alpha, h, rates, 0.0, 0.0)
+        for lam_x, s0, low_x in ((lam_w, s_w0, low_w), (lam_s, s_s0, low_s)):
+            now, _ = labour_transition(s0, lam_x, ref_o, alpha, h, rates, 0.0, 0.0, low=low_x)
             g_o = None if groups is None else groups[nodes]
             nxt, _ = labour_transition(
-                now, lam_x, ref_o, alpha, h, rates, entry, ctx.dt, groups=g_o
+                now, lam_x, ref_o, alpha, h, rates, entry, ctx.dt, groups=g_o, low=low_x
             )
             out_s.append((now, nxt))
         (s_w, n_w), (s_s, n_s) = out_s
-        y_w = output(lam_w, ref_o, alpha, s_w * h[None, :])
-        y_s = output(lam_s, ref_o, alpha, s_s * h[None, :])
+        y_w = output(lam_w, ref_o, alpha, s_w * h[None, :], low=low_w)
+        y_s = output(lam_s, ref_o, alpha, s_s * h[None, :], low=low_s)
         y = y_w + y_s
         labour = (
             np.where(win[:, None], s_w, np.where(sum_[:, None], s_s, 0.5 * (s_w + s_s)))
             * h[None, :]
         )
-        wage = np.where(
-            h > 0, ((1.0 - alpha)[:, None] * y).sum(axis=0) / np.maximum(h, 1e-300), 0.0
-        )
+        if ratio is None:
+            wage = np.where(
+                h > 0, ((1.0 - alpha)[:, None] * y).sum(axis=0) / np.maximum(h, 1e-300), 0.0
+            )
+        else:  # Σ W / N_f over both seasons
+            w_k = labour_weights(lam_w, ref_o, alpha, s_w * h[None, :], low_w) + labour_weights(
+                lam_s, ref_o, alpha, s_s * h[None, :], low_s
+            )
+            wage = np.where(h > 0, w_k.sum(axis=0) / np.maximum(h, 1e-300), 0.0)
         merged = np.where(sum_[:, None], s_s, s_w)
         merged_next = np.where(sum_[:, None], n_s, n_w)
         return _Seasonal(nodes, lam_w, lam_s, s_w, s_s, n_s, merged, merged_next, labour, y, wage)
@@ -4027,8 +4041,8 @@ class ProductionSystem(System):
         rates = self.rates
         substeps = 0
         active = self._active(ctx, pop)
-        ratio = self.labour_cap  # docs/p7-scale.md step 3 (None by default)
-        low = None if ratio is None else low_cap(lam, ref, ratio)
+        cap_ratio = self.labour_cap  # docs/p7-scale.md step 3 (None by default)
+        low = None if cap_ratio is None else low_cap(lam, ref, cap_ratio)
         if p.labour_shares is not None or rates is None:
             # fixed shares, or equal marginal products every year (before P4.5)
             labour, wage = allocate(lam, ref, alpha, farm, p.labour_shares, low=low)
@@ -4245,6 +4259,10 @@ class ProductionSystem(System):
         if season is not None:  # the two-season capacities (docs/p7-cap.md §2k)
             o = season.nodes
             two = np.concatenate([season.winter_potential, season.summer_potential])
+            two_ref = np.concatenate([ref[:, o], ref[:, o]])
+            low_two = (
+                None if cap_ratio is None else low_cap(two, two_ref, np.r_[cap_ratio, cap_ratio])
+            )
             k_food = np.asarray(k_food, dtype=np.float64).copy()
             k_food[o] = food_capacity(
                 two,
@@ -4258,6 +4276,7 @@ class ProductionSystem(System):
                 nonfarm=sigma,
                 town=room[o],
                 town_farmers=s_pu,
+                low=low_two,
             )
             if p.active_nodes:
                 self._k_food = k_food.copy()
@@ -4275,6 +4294,7 @@ class ProductionSystem(System):
                     nonfarm=sigma,
                     town=room[o],
                     town_farmers=s_pu,
+                    low_ratio=cap_ratio,
                 )
         k_star = self._capacity
         assert k_star is not None

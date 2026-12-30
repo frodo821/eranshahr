@@ -179,6 +179,8 @@ def install_recorder(rec: dict[str, Any], nodes: np.ndarray) -> Callable[[], Non
         fr["carrying_capacity"] = None if k_s is None else k_s[nd].tolist()
         fr["world_population"] = float(pop.sum())
         fr["world_food_capacity"] = float(k_f.sum())
+        fr["world_food_capacity_max"] = float(k_f.max())  # K3: the grid's top is 1e12
+        fr["world_carrying_capacity_max"] = None if k_s is None else float(k_s.max())
         fr["world_carrying_capacity"] = None if k_s is None else float(k_s.sum())
         if rec["frames"] and abs(rec["frames"][-1]["t"] - fr["t"]) < 1e-9:
             rec["frames"].pop()
@@ -361,6 +363,8 @@ def analyze_window(run: Path) -> dict[str, Any]:
             "world_population": f["world_population"],
             "world_food_capacity": f["world_food_capacity"],
             "world_carrying_capacity": f["world_carrying_capacity"],
+            "world_food_capacity_max": f.get("world_food_capacity_max"),
+            "world_carrying_capacity_max": f.get("world_carrying_capacity_max"),
         }  # fmt: skip
         for nm in WATCH:
             k = names.index(nm)
@@ -398,7 +402,7 @@ def analyze_window(run: Path) -> dict[str, Any]:
     out["world_crop_labour_end"] = ser[-1]["world_crop_labour"]
     del ne
     z = np.load(run / "trace.npz")
-    out["world_population_end"] = float(np.asarray(z["population"])[-1])
+    out["world_population_end"] = float(np.asarray(z["population"])[-1].sum())
     return out
 
 

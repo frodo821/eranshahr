@@ -207,3 +207,23 @@ def test_empty_cap_moves_the_shares_as_without() -> None:
     new1, _ = site1.step(st, -7049.0)  # type: ignore[attr-defined]
     assert np.array_equal(new0[LABOUR_SHARES], new1[LABOUR_SHARES])
     assert np.array_equal(new0[LIVELIHOODS].output, new1[LIVELIHOODS].output)
+
+
+def test_seasonal_capacity_reads_the_cap() -> None:
+    from eranshahr.systems.production import seasonal_subsistence
+
+    rng = np.random.default_rng(2)
+    win = rng.uniform(1e4, 5e5, (3, 10))
+    summ = rng.uniform(1e4, 5e5, (3, 10))
+    ref = rng.uniform(10.0, 300.0, (3, 10))
+    a = np.full(3, 0.85)
+    free = seasonal_subsistence(win, summ, ref, a, 250.0)
+    none = seasonal_subsistence(win, summ, ref, a, 250.0, low_ratio=np.full(3, np.inf))
+    assert none == pytest.approx(free, rel=1e-6)
+    # one row, need 5 x (2 q): without the cap labour below H° feeds it; with b = q it cannot
+    lam, r1 = np.full((1, 1), 1e4), np.full((1, 1), 100.0)
+    a1 = np.array([0.85])
+    free1 = seasonal_subsistence(lam, lam, r1, a1, 1000.0)
+    capped1 = seasonal_subsistence(lam, lam, r1, a1, 1000.0, low_ratio=np.array([1.0]))
+    assert free1[0] > 1.0
+    assert capped1[0] < 1e-6 * free1[0]
