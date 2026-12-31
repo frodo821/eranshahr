@@ -640,6 +640,14 @@ def curve_stats(
             for g, rows in GROUPS.items():
                 split[g] = float(sum(dy[ar.names.index(r)] for r in rows))
             rec["year0_split_1pct"] = split
+            # year 0: the marginal (±1e-4 around 1 %) split the same way
+            lo0 = ar.get(c, "curve", i, f"{fam}@0.0099", mode, "liv")[0]
+            hi0 = ar.get(c, "curve", i, f"{fam}@0.0101", mode, "liv")[0]
+            dm = (hi0[3] - lo0[3]) / 2e-4
+            msplit = {"crop_rows": float(dm[crop_rows].sum())}
+            for g, rows in GROUPS.items():
+                msplit[g] = float(sum(dm[ar.names.index(r)] for r in rows))
+            rec["year0_marginal_split_1pct"] = msplit
             # the consistency of the kept livelihoods: output() of them equals their output
             lam, ref = liv1[0][:, None], liv1[1][:, None]
             low = None if ratio is None else low_cap(lam, ref, ratio)
@@ -689,7 +697,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
         for key in cs[0]:
             per: dict[str, Any] = {}
             for hz in cs[0][key]:
-                if hz in ("year0_split_1pct", "liv_consistency"):
+                if hz in ("year0_split_1pct", "year0_marginal_split_1pct", "liv_consistency"):
                     continue
                 v = [x[key][hz] for x in cs]
                 per[hz] = {
@@ -710,6 +718,10 @@ def cmd_analyze(args: argparse.Namespace) -> None:
             per["year0_split_1pct_median"] = {
                 k: _med([x[key]["year0_split_1pct"][k] for x in cs])
                 for k in cs[0][key]["year0_split_1pct"]
+            }
+            per["year0_marginal_split_1pct_median"] = {
+                k: _med([x[key]["year0_marginal_split_1pct"][k] for x in cs])
+                for k in cs[0][key]["year0_marginal_split_1pct"]
             }
             per["liv_consistency_max"] = max(x[key]["liv_consistency"] for x in cs)
             curve[key] = per
