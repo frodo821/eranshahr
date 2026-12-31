@@ -269,3 +269,10 @@ p7-scale §14 の $J/A=-93$ % は once の数で、held では −1.4 %。
    1 年）を主にし、once は移行の診断として別に読む。
 3. 牧畜の上限の感度（herd10）は、$B$ の負を折れ点の跳びではなく直線の側の一定の $MP$ として読む。上限の値を選ぶ
    ときは、29 年の中で $r$ が $r^*$ に届くかどうかを一緒に見る。
+
+## 16. 既定の道の同一性（commit 6e71989、`src` は最後の commit と同じ、`PYTHONHASHSEED=0`）
+
+地域 4 本（`p7flow-id-regional` と `p7m-id-merged`）、世界 seed 0（`p7flow-id-world` と `p7fix-id2-world`）、acct-h の窓
+−7,200 → −6,900（`p7flow-id-win` と `p7ret-base-win`）の三つとも IDENTICAL（窓は `trace.npz`・`series.json`・`mass.npy`・
+`final_knowledge.npz` がバイト一致）。記録：`p7flow-logs/identity.log`。`make check`：1,834 passed、42 deselected、
+2 xfailed（§7 の 2 件）。
