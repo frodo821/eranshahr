@@ -4,6 +4,8 @@ eranshahr.systems.returns and the design's worked example (a = 1/2, H° = 100, q
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -227,3 +229,94 @@ def test_seasonal_capacity_reads_the_cap() -> None:
     capped1 = seasonal_subsistence(lam, lam, r1, a1, 1000.0, low_ratio=np.array([1.0]))
     assert free1[0] > 1.0
     assert capped1[0] < 1e-6 * free1[0]
+
+
+# -- docs/p7-scale-review.md §1: towns split the population interval ------------------------
+
+REV_REF = np.array([[168.0]])
+REV_A = np.array([0.85])
+REV_KW: dict[str, Any] = dict(nonfarm=0.1, town=100.0, town_farmers=0.2, rent_share=0.25)
+
+
+def _brute(
+    lam: np.ndarray, ref: np.ndarray, alpha: np.ndarray, need: float, *,
+    shares: Any = None, imports: float = 0.0, **kw: Any,
+) -> float:  # fmt: skip
+    """The largest feasible ``P`` on a dense grid (the review's food balance, one node)."""
+    from eranshahr.systems.production import farm_labour
+
+    pops = np.linspace(1e-3, 2_000.0, 400_001)
+    h = farm_labour(pops, kw["nonfarm"], kw["town"], kw["town_farmers"])
+    lam_n = np.repeat(lam, len(pops), axis=1)
+    ref_n = np.repeat(ref, len(pops), axis=1)
+    low = np.repeat(kw["low"], len(pops), axis=1)
+    if shares is None:
+        lab, _ = allocate(lam_n, ref_n, alpha, h, low=low)
+    else:
+        lab = np.asarray(shares, dtype=float)[:, None] * h[None, :]
+    y = output(lam_n, ref_n, alpha, lab, low=low).sum(axis=0)
+    tau = kw["rent_share"]
+    fed = (1 - tau) * y + np.minimum(tau * y, need * (pops - h)) + imports
+    ok = fed >= need * pops * (1 - 1e-12)
+    return float(pops[ok].max()) if ok.any() else 0.0
+
+
+def test_review_counterexample_finds_the_mid_domain_interval() -> None:
+    """The review's case: feasible only on about 254.55..269.98 persons."""
+    kw: dict[str, Any] = dict(REV_KW, low=np.array([[400.0]]))
+    k_f = food_capacity(400 * REV_REF, REV_REF, REV_A, np.ones_like(REV_REF), np.array([260.0]),
+                        250.0, **kw)  # fmt: skip
+    k_s = subsistence_population(400 * REV_REF, REV_REF, REV_A, 250.0, **kw)
+    assert k_f[0] == pytest.approx(269.98111542, rel=1e-9)
+    assert k_s[0] == pytest.approx(269.98111542, rel=1e-9)
+    assert k_f[0] == pytest.approx(_brute(400 * REV_REF, REV_REF, REV_A, 250.0, **kw), abs=0.01)
+
+
+def test_capacity_without_town_is_unchanged_by_the_split() -> None:
+    kw: dict[str, Any] = dict(REV_KW, town=0.0, low=np.array([[400.0]]))
+    k_f = food_capacity(400 * REV_REF, REV_REF, REV_A, np.ones_like(REV_REF), np.array([1.0]),
+                        250.0, **kw)  # fmt: skip
+    k_s = subsistence_population(400 * REV_REF, REV_REF, REV_A, 250.0, **kw)
+    ref = _brute(400 * REV_REF, REV_REF, REV_A, 250.0, **kw)
+    assert ref > 0
+    assert k_f[0] == pytest.approx(ref, abs=0.01)
+    assert k_s[0] == pytest.approx(k_f[0], rel=1e-9)
+
+
+def test_capacity_infeasible_everywhere_is_zero() -> None:
+    kw: dict[str, Any] = dict(REV_KW, low=np.array([[400.0]]))
+    k_f = food_capacity(400 * REV_REF, REV_REF, REV_A, np.ones_like(REV_REF), np.array([1.0]),
+                        1_000.0, **kw)  # fmt: skip
+    k_s = subsistence_population(400 * REV_REF, REV_REF, REV_A, 1_000.0, **kw)
+    assert k_f[0] == 0.0
+    assert k_s[0] == 0.0
+
+
+def test_capacity_two_livelihoods_with_town_matches_the_dense_grid() -> None:
+    """Two rows at a common price (one capped, one not) with a town: the upper end equals the
+    dense grid's largest feasible population, for the allocation and for fixed shares."""
+    lam = np.array([[40_000.0], [30_000.0]])
+    ref = np.array([[120.0], [90.0]])
+    alpha = np.array([0.85, 0.5])
+    kw: dict[str, Any] = dict(REV_KW, low=np.array([[300.0], [np.inf]]))
+    for need in (150.0, 250.0, 330.0):
+        k_s = subsistence_population(lam, ref, alpha, need, **kw)
+        assert k_s[0] == pytest.approx(_brute(lam, ref, alpha, need, **kw), abs=0.02)
+        sh = np.array([0.6, 0.4])
+        k_f = food_capacity(lam, ref, alpha, sh[:, None], np.array([1.0]), need, **kw)
+        assert k_f[0] == pytest.approx(_brute(lam, ref, alpha, need, shares=sh, **kw), abs=0.02)
+
+
+def test_seasonal_capacity_with_town_finds_the_interval() -> None:
+    """The two-season K* with the cap: half the potential in each season, the same labour
+    in both, equals the one-season review case."""
+    from eranshahr.systems.production import seasonal_subsistence
+
+    half = 200 * REV_REF
+    k = seasonal_subsistence(half, half, REV_REF, REV_A, 250.0, low_ratio=np.array([1.0]),
+                             **REV_KW)  # fmt: skip
+    one_season = subsistence_population(400 * REV_REF, REV_REF, REV_A, 250.0,
+                                        low=low_cap(400 * REV_REF, REV_REF, np.array([1.0])),
+                                        **REV_KW)  # fmt: skip
+    assert one_season[0] > 0
+    assert k[0] == pytest.approx(one_season[0], rel=1e-9)

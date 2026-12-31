@@ -197,7 +197,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final
@@ -618,12 +618,24 @@ def seasonal_subsistence(
         fed = (1.0 - rent_share) * y + np.minimum(rent_share * y, need * (pop - h)) + imp
         return fed - need * pop, pop
 
-    tol = 0.0 if low_ratio is None else CAPACITY_TOL
+    if low_ratio is not None:  # the upper end of the feasible set (docs/p7-scale-review.md §1)
+
+        def surplus(pop: NDArray[np.float64]) -> NDArray[np.float64]:
+            h = farm_labour(pop, nonfarm, u, town_farmers)
+            y = np.zeros(n)
+            for lam, low in zip((winter, summer), lows, strict=True):
+                lab, _ = allocate(lam, reference, a_k, h, low=low)
+                y = y + output(lam, reference, a_k, lab, low=low).sum(axis=0)
+            fed = (1.0 - rent_share) * y + np.minimum(rent_share * y, need * (pop - h)) + imp
+            out: NDArray[np.float64] = fed - need * pop * (1.0 - CAPACITY_TOL)
+            return out
+
+        return _sup_feasible(surplus, np.array(u, dtype=np.float64), SUBSISTENCE_LOG_P)
     lo, hi = np.full(n, -30.0), np.full(n, 40.0)
     for _ in range(iterations):
         mid = 0.5 * (lo + hi)
-        g, pop_m = gap(mid)
-        ok = g >= 0 if low_ratio is None else g >= -tol * need * pop_m
+        g, _ = gap(mid)
+        ok = g >= 0
         lo = np.where(ok, mid, lo)
         hi = np.where(ok, hi, mid)
     _, pop = gap(lo)
@@ -1311,14 +1323,78 @@ def food_capacity(
     return out
 
 
-CAPACITY_GRID: Final = 64
-"""Points of the log grid of :func:`_capacity_low` (persons ``10^-3`` to ``10^12``)."""
+CAPACITY_SEARCH: Final = 90
+"""Golden-section steps of :func:`_sup_feasible` (the largest surplus of a piece)."""
 CAPACITY_BISECTIONS: Final = 60
-"""Bisection steps of :func:`_capacity_low` and of :func:`subsistence_population` with the
-low-input cap."""
+"""Bisection steps of :func:`_sup_feasible` (the right end of a piece's feasible interval)."""
 CAPACITY_TOL: Final = 1e-12
 """Relative tolerance of ``food >= need P`` with the low-input cap (a linear segment's food
 equals the need up to rounding)."""
+CAPACITY_LOG_P: Final = (float(np.log(1e-3)), float(np.log(1e12)))
+"""``log P`` range of :func:`_capacity_low` (persons)."""
+SUBSISTENCE_LOG_P: Final = (-30.0, 40.0)
+"""``log P`` range of :func:`_subsistence_low` and of :func:`seasonal_subsistence` with the
+low-input cap."""
+
+
+def _sup_feasible(
+    surplus: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    town: NDArray[np.float64],
+    log_range: tuple[float, float],
+) -> NDArray[np.float64]:
+    """``sup{P: surplus(P) >= 0}`` per node (``docs/p7-scale-review.md`` §1) for a ``surplus``
+    that is concave in ``P`` on each side of the town's room ``town`` (``(N,)``; the farm
+    labour is linear in ``P`` on each side, the food concave in the labour): on each piece of
+    ``exp(log_range)`` split at ``town``, the largest surplus by golden section on ``log P``
+    (concave in ``P``, so unimodal in ``log P``), then, where it is ``>= 0``, the right end of
+    the feasible interval by bisection from there (on a flat zero segment the upper end). The
+    upper piece wins where it is feasible; 0 where neither is; the range's top where it is
+    feasible."""
+    u = np.asarray(town, dtype=np.float64)
+    n = u.shape[0]
+    x0, x1 = log_range
+    with np.errstate(divide="ignore"):
+        log_u = np.log(np.maximum(u, 0.0))
+    split = np.clip(log_u, x0, x1)
+    out = np.zeros(n)
+    found = np.zeros(n, dtype=bool)
+    g_ratio = 0.5 * (np.sqrt(5.0) - 1.0)
+    for lo_e, hi_e in ((split, np.full(n, x1)), (np.full(n, x0), split)):  # upper piece first
+        live = (hi_e > lo_e) & ~found
+        if not live.any():
+            continue
+        a, b = lo_e.copy(), hi_e.copy()
+        c = b - g_ratio * (b - a)
+        d = a + g_ratio * (b - a)
+        gc, gd = surplus(np.exp(c)), surplus(np.exp(d))
+        for _ in range(CAPACITY_SEARCH):
+            left = gc >= gd  # the maximum is in [a, d]
+            b = np.where(left, d, b)
+            a = np.where(left, a, c)
+            d_new = np.where(left, c, a + g_ratio * (b - a))
+            c_new = np.where(left, b - g_ratio * (b - a), d)
+            g_new = surplus(np.exp(np.where(left, c_new, d_new)))
+            gc, gd = np.where(left, g_new, gd), np.where(left, gc, g_new)
+            c, d = c_new, d_new
+        cand = np.stack([lo_e, c, d, hi_e])
+        vals = np.stack([surplus(np.exp(lo_e)), gc, gd, surplus(np.exp(hi_e))])
+        best = np.argmax(vals, axis=0)
+        x_best = np.take_along_axis(cand, best[None, :], axis=0)[0]
+        g_best = np.take_along_axis(vals, best[None, :], axis=0)[0]
+        ok = live & (g_best >= 0)
+        if not ok.any():
+            continue
+        end_ok = surplus(np.exp(hi_e)) >= 0
+        lo, hi = x_best.copy(), hi_e.copy()
+        for _ in range(CAPACITY_BISECTIONS):
+            mid = 0.5 * (lo + hi)
+            good = surplus(np.exp(mid)) >= 0
+            lo = np.where(good, mid, lo)
+            hi = np.where(good, hi, mid)
+        right = np.where(end_ok, hi_e, lo)
+        out = np.where(ok, np.exp(right), out)
+        found = found | ok
+    return out
 
 
 def _capacity_low(
@@ -1336,9 +1412,8 @@ def _capacity_low(
     low: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """``K_f = sup{P > 0: F(P) >= need P}`` with the shares held (``docs/p7-returns-design.md``
-    §3.4): the largest feasible point of a log grid of ``P`` (:data:`CAPACITY_GRID`;
-    monotonicity is not assumed), then the bisection in ``log P`` to the next grid point; 0
-    where no grid point is feasible; the grid's top where it is feasible."""
+    §3.4) by :func:`_sup_feasible` over ``P`` in ``10^-3 .. 10^12`` (:data:`CAPACITY_LOG_P`); 0
+    where nothing is feasible; the top where it is feasible."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     s = np.asarray(shares, dtype=np.float64)
@@ -1347,29 +1422,15 @@ def _capacity_low(
     u = np.broadcast_to(np.asarray(town, dtype=np.float64), (n,))
     tau = np.broadcast_to(np.asarray(rent_share, dtype=np.float64), (n,))
 
-    def feasible(log_p: NDArray[np.float64]) -> NDArray[np.bool_]:
-        pop = np.exp(log_p)
+    def surplus(pop: NDArray[np.float64]) -> NDArray[np.float64]:
         dwell = np.minimum(pop, u)
         h = town_farmers * dwell + (1.0 - nonfarm) * (pop - dwell)
         y = output(lam, ref, alpha, s * h[None, :], low=low).sum(axis=0)
         f = (1.0 - tau) * y + np.minimum(tau * y, need * (pop - h)) + imp
-        out: NDArray[np.bool_] = f >= need * pop * (1.0 - CAPACITY_TOL)
+        out: NDArray[np.float64] = f - need * pop * (1.0 - CAPACITY_TOL)
         return out
 
-    grid = np.linspace(np.log(1e-3), np.log(1e12), CAPACITY_GRID)
-    ok = np.stack([feasible(np.full(n, g)) for g in grid])  # (G, N)
-    any_ok = ok.any(axis=0)
-    last = np.where(any_ok, len(grid) - 1 - np.argmax(ok[::-1], axis=0), 0)
-    top = last == len(grid) - 1
-    lo = grid[last]
-    hi = grid[np.minimum(last + 1, len(grid) - 1)]
-    for _ in range(CAPACITY_BISECTIONS):
-        mid = 0.5 * (lo + hi)
-        good = feasible(mid)
-        lo = np.where(good, mid, lo)
-        hi = np.where(good, hi, mid)
-    out: NDArray[np.float64] = np.where(any_ok, np.where(top, np.exp(grid[-1]), np.exp(lo)), 0.0)
-    return out
+    return _sup_feasible(surplus, np.array(u, dtype=np.float64), CAPACITY_LOG_P)
 
 
 def people_of_labour(
@@ -1503,9 +1564,10 @@ def _subsistence_low(
     shares: Any = None,
     low: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """:func:`subsistence_population` with the low-input cap: the largest ``P`` (bisection on
-    ``log H``, the farm labour) whose food covers the need, the labour allocated at a common
-    price (or by the fixed ``shares``) with :func:`allocate`."""
+    """:func:`subsistence_population` with the low-input cap: the largest ``P`` whose food
+    covers the need (:func:`_sup_feasible` over ``P``, :data:`SUBSISTENCE_LOG_P`), the farm
+    labour ``H(P)`` allocated at a common price (or by the fixed ``shares``) with
+    :func:`allocate`; 0 where nothing is feasible."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -1515,22 +1577,28 @@ def _subsistence_low(
     tau = np.broadcast_to(np.asarray(rent_share, dtype=np.float64), (n,))
     has = ((lam > 0) & (ref > 0)).any(axis=0)
 
-    def gap(t: NDArray[np.float64]) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
-        h = np.exp(t)
+    def surplus(pop: NDArray[np.float64]) -> NDArray[np.float64]:
+        h = farm_labour(pop, nonfarm, u, town_farmers)
         lab, _ = allocate(lam, ref, a_k, h, shares, low=low)
         y = output(lam, ref, a_k, lab, low=low).sum(axis=0)
-        pop = people_of_labour(h, nonfarm, u, town_farmers)
         fed = (1.0 - tau) * y + np.minimum(tau * y, need * (pop - h)) + imp
-        return fed >= need * pop * (1.0 - CAPACITY_TOL), pop
+        out: NDArray[np.float64] = fed - need * pop * (1.0 - CAPACITY_TOL)
+        return out
 
-    lo, hi = np.full(n, -30.0), np.full(n, 40.0)
-    for _ in range(CAPACITY_BISECTIONS):
-        mid = 0.5 * (lo + hi)
-        ok, _ = gap(mid)
-        lo = np.where(ok, mid, lo)
-        hi = np.where(ok, hi, mid)
-    _, pop = gap(lo)
-    out: NDArray[np.float64] = np.where(has, pop, imp / max(need, 1e-300))
+    pop = _sup_feasible(surplus, np.array(u, dtype=np.float64), SUBSISTENCE_LOG_P)
+    res: NDArray[np.float64] = np.where(has, pop, imp / max(need, 1e-300))
+    return res
+
+
+def farm_labour(
+    population: NDArray[np.float64], nonfarm: float, town: Any = 0.0, town_farmers: float = 1.0
+) -> NDArray[np.float64]:
+    """The farm labour ``H = σ_pu min(P, Ū) + (1 - σ_nf)(P - min(P, Ū))`` of the population
+    ``P`` (the inverse of :func:`people_of_labour`)."""
+    pop = np.asarray(population, dtype=np.float64)
+    u = np.broadcast_to(np.asarray(town, dtype=np.float64), pop.shape)
+    dwell = np.minimum(pop, u)
+    out: NDArray[np.float64] = town_farmers * dwell + (1.0 - nonfarm) * (pop - dwell)
     return out
 
 

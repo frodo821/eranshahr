@@ -307,7 +307,7 @@ def cmd_diag(args: argparse.Namespace) -> None:
 BETAS = (1.0, 0.97, 0.95)
 
 
-def q_of(y: Sequence[float], beta: float) -> float:
+def q_of(y: Any, beta: float) -> float:
     a = np.asarray(y, dtype=np.float64)
     return float((a * beta ** np.arange(len(a))).sum())
 
@@ -497,10 +497,101 @@ def cmd_analyze(args: argparse.Namespace) -> None:
                 "herd_rows": {nm: sum(g["herd_row"] == nm for _, g in with_h)
                               for nm in ("pastoral", "transhumant")},
             }  # fmt: skip
+            p["AB"] = ab_table(xs, c, names, keys)
             part[set_name] = p
         res[c] = part
     res["knowledge_arrival"] = knowledge_arrival(p7_trig.run_dir(FIXED_FROM))
     out.write_text(json.dumps(res, indent=1, default=float) + "\n")
+
+
+PERSIST_AT = (0, 1, 5, 10, 28)
+"""``docs/p7-scale-review.md`` §2.1: the updates at which the winter-crop share is read."""
+
+
+def ab_table(xs: Sequence[Mapping[str, Any]], cfg: str, names: Sequence[str],
+             keys: Sequence[Any]) -> dict[str, Any]:  # fmt: skip
+    """``docs/p7-scale-review.md`` §2: per allocation mode (``held``: moved every year;
+    ``once``: the first year only) and β, ``A = Q(C) - Q(0)``, ``B = Q(CL) - Q(L)`` and ``J/A``
+    (per site, then the median) at the sites with a herd row (the accepted one, else the larger
+    ``Q_L``), also for the first year alone and for the settled-pastoral sites; the winter-crop
+    total (every row with the key ``winter_cereals``) of the once paths C, C' and CL after
+    :data:`PERSIST_AT` updates, the sites reaching ``SHARE_MIN`` in 29 years, the ratio CL/C'
+    after 10 updates and the sites below ``1/m`` after 10 updates (the selected row and the
+    total)."""
+    winter = [i for i, k in enumerate(keys) if k == "winter_cereals"]
+    rows: list[tuple[Mapping[str, Any], int]] = []
+    for x in xs:
+        if not x["herds"]:
+            continue
+        pp = x["configs"][cfg]["paths"]
+        if x["herd_accepted"] is not None:
+            h = int(x["herd_accepted"])
+        else:
+            h = int(max(x["herds"], key=lambda r: q_of(pp[f"L@{r}"]["held"]["y"], 1.0)))
+        rows.append((x, h))
+
+    def path(x: Mapping[str, Any], name: str, mode: str) -> Mapping[str, Any]:
+        pp = x["configs"][cfg]["paths"]
+        got: Mapping[str, Any] = pp[name]["held" if name == "0" else mode]
+        return got
+
+    out: dict[str, Any] = {"n": len(rows)}
+    for mode in ("held", "once"):
+        for b in BETAS:
+            a_v, b_v, a1, b1, j_p = [], [], [], [], []
+            for x, h in rows:
+                y = {
+                    k: np.asarray(path(x, nm, mode)["y"], dtype=np.float64)
+                    for k, nm in (("0", "0"), ("C", "C"), ("L", f"L@{h}"), ("CL", f"CL@{h}"))
+                }
+                aa = q_of(y["C"], b) - q_of(y["0"], b)
+                bb = q_of(y["CL"], b) - q_of(y["L"], b)
+                a_v.append(aa)
+                b_v.append(bb)
+                a1.append(float(y["C"][0] - y["0"][0]))
+                b1.append(float(y["CL"][0] - y["L"][0]))
+                if names[h] == "pastoral" and aa != 0:
+                    j_p.append((bb - aa) / aa)
+            a_arr, b_arr = np.asarray(a_v), np.asarray(b_v)
+            ratio = np.where(a_arr != 0, (b_arr - a_arr) / np.where(a_arr != 0, a_arr, 1.0), np.nan)
+            out[f"{mode}_{b}"] = {
+                "A_median": _med(list(a_arr)), "B_median": _med(list(b_arr)),
+                "J_over_A_median": _med(list(ratio)), "B_positive": int((b_arr > 0).sum()),
+                "A_positive": int((a_arr > 0).sum()),
+                "J_over_A_median_pastoral": _med(j_p), "n_pastoral": len(j_p),
+                "first_year_A_median": _med(a1), "first_year_B_median": _med(b1),
+                "first_year_A_positive": int(sum(v > 0 for v in a1)),
+                "first_year_B_positive": int(sum(v > 0 for v in b1)),
+            }  # fmt: skip
+    m = 100.0
+    per: dict[str, Any] = {}
+    w10: dict[str, np.ndarray] = {}
+    for nm in ("C", "C'", "CL"):
+        ws = []
+        for x, h in rows:
+            name = f"CL@{h}" if nm == "CL" else nm
+            sh = np.asarray(path(x, name, "once")["shares"], dtype=np.float64)
+            ws.append(sh[:, winter].sum(axis=1))
+        w = np.asarray(ws)
+        w10[nm] = w[:, 10]
+        per[nm] = {
+            "winter_total_median_pct": {str(i): 100.0 * float(np.median(w[:, i]))
+                                        for i in PERSIST_AT},
+            "reach_share_min": int((w.max(axis=1) >= SHARE_MIN).sum()),
+            "below_1m_at_10": int((w[:, 10] < 1.0 / m).sum()),
+            "fell_by_10": int((w[:, 10] < w[:, 0]).sum()),
+        }  # fmt: skip
+    sel = []
+    for x, _ in rows:
+        r = int(x["crop"][0])
+        sh = np.asarray(path(x, "C", "once")["shares"], dtype=np.float64)
+        sel.append(sh[10, r])
+    per["C"]["selected_row_below_1m_at_10"] = int((np.asarray(sel) < 1.0 / m).sum())
+    ratio10 = w10["CL"] / np.where(w10["C'"] > 0, w10["C'"], np.nan)
+    per["CL_over_C'_at_10_median"] = float(np.nanmedian(ratio10))
+    per["CL_below_C'_at_10"] = int((w10["CL"] < w10["C'"]).sum())
+    out["persistence"] = per
+    return out
 
 
 def knowledge_arrival(run: Path) -> dict[str, Any]:
