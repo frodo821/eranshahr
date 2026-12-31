@@ -197,7 +197,7 @@ def run_paths(
     start-of-year shares, the next shares the year left, the flows (``record(name)``) and the
     node-0 livelihoods (every year where ``keep(name)``, else year 0)."""
     from eranshahr.engine.system import param
-    from eranshahr.systems.clearing import LAND_SPLIT
+    from eranshahr.systems.clearing import BUDGET_LEDGER, LAND_SPLIT
     from eranshahr.systems.common import LABOUR_SHARES, LIVELIHOODS
     from eranshahr.systems.entry import Batch, apply_move
 
@@ -225,8 +225,8 @@ def run_paths(
         rec = Recorder(batch.n, [batch.nodes[b][0] for b in rec_paths], k)
         rec_slot = {b: s for s, b in enumerate(rec_paths)}
         cur = dict(batch.state)
-        res: list[dict[str, Any]] = [{"y": [], "shares": [], "next": [], "liv": [], "flows": []}
-                                     for _ in paths]  # fmt: skip
+        res: list[dict[str, Any]] = [{"y": [], "shares": [], "next": [], "liv": [], "flows": [],
+                                      "ledger": []} for _ in paths]  # fmt: skip
         t = float(ctx.t)
         for yr in range(horizon):
             shares = np.array(cur[LABOUR_SHARES], dtype=np.float64)
@@ -251,6 +251,7 @@ def run_paths(
             got = rec.take() if rec_paths else None
             liv = cur[LIVELIHOODS]
             nxt = np.asarray(cur[LABOUR_SHARES], dtype=np.float64)
+            led = np.asarray(cur[BUDGET_LEDGER], dtype=np.float64) if BUDGET_LEDGER in cur else None
             for b, (_, name, _, _) in enumerate(paths):
                 n0 = batch.nodes[b][0]
                 res[b]["y"].append(y[b])
@@ -260,6 +261,8 @@ def run_paths(
                                                    np.asarray(liv.reference)[:, n0],
                                                    np.asarray(liv.labour)[:, n0],
                                                    np.asarray(liv.output)[:, n0]]))  # fmt: skip
+                    if led is not None:
+                        res[b]["ledger"].append(led[n0].copy())
                 if got is not None and b in rec_slot:
                     s_ = rec_slot[b]
                     res[b]["flows"].append({kk: vv[s_] for kk, vv in got.items()})
@@ -387,6 +390,8 @@ def _pack(done: Mapping[str, Any]) -> dict[str, np.ndarray]:
                         out[f"{key}/shares"] = np.asarray(r["shares"], dtype=np.float64)
                         out[f"{key}/next"] = np.asarray(r["next"], dtype=np.float64)
                         out[f"{key}/liv"] = np.asarray(r["liv"], dtype=np.float64)
+                        if r["ledger"]:
+                            out[f"{key}/ledger"] = np.asarray(r["ledger"], dtype=np.float64)
                         if r["flows"]:
                             for fk in r["flows"][0]:
                                 out[f"{key}/flow_{fk}"] = np.stack([f[fk] for f in r["flows"]])
@@ -709,6 +714,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
             per["liv_consistency_max"] = max(x[key]["liv_consistency"] for x in cs)
             curve[key] = per
         part["curve"] = curve
+        part["ledger"] = ledger_stats(ar, c)
         # §3 and §4
         flows: dict[str, Any] = {}
         for kind in ("standard", "half"):
@@ -787,6 +793,31 @@ def cmd_analyze(args: argparse.Namespace) -> None:
             part["kink"] = kink_stats(ar, c, ratio)
         res[c] = part
     out.write_text(json.dumps(res, indent=1, default=float) + "\n")
+
+
+def ledger_stats(ar: Arrays, c: str) -> dict[str, Any]:
+    """§2: the person-days of the crop's moves (``BUDGET_LEDGER`` of node 0, medians over the
+    sites): year 0 per δ (C, held), and by year for C(1 %) held and once."""
+    from eranshahr.systems.clearing import LEDGER_COLUMNS
+
+    cols = ("clear_chosen", "clear_spent", "clear_idle", "maint", "cult", "cult_idle", "other",
+            "seed_paid_ha", "seed_free_ha")  # fmt: skip
+    ix = [LEDGER_COLUMNS.index(x) for x in cols]
+    out: dict[str, Any] = {"columns": list(cols), "year0_by_delta": {}}
+    base = np.stack([ar.get(c, "standard", i, "0", "held", "ledger")[0] for i in
+                     range(len(ar.sites))])  # fmt: skip
+    out["year0_by_delta"]["0"] = [float(v) for v in np.median(base[:, ix], axis=0)]
+    for d in DELTAS:
+        a = np.stack([ar.get(c, "curve", i, f"C@{d:g}", "held", "ledger")[0]
+                      for i in range(len(ar.sites))])  # fmt: skip
+        out["year0_by_delta"][f"{d:g}"] = [float(v) for v in np.median(a[:, ix], axis=0)]
+    for mode in ("held", "once"):
+        a = np.stack([ar.get(c, "curve", i, "C@0.01", mode, "ledger")
+                      for i in range(len(ar.sites))])  # fmt: skip
+        out[f"C@0.01/{mode}/by_year"] = {
+            str(t): [float(v) for v in np.median(a[:, t, ix], axis=0)] for t in (0, 1, 2, 5, 9, 28)
+        }
+    return out
 
 
 def kink_stats(ar: Arrays, c: str, ratio: Mapping[str, float]) -> dict[str, Any]:
