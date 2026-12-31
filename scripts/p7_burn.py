@@ -187,6 +187,27 @@ VARIANTS["acct-h-entry-batch-open-rep"] = {**VARIANTS["acct-h-entry-batch-open"]
                                            "open_required": True, "entry_land": "node"}  # fmt: skip
 VARIANTS["acct-h-entry-batch-open-rep-herd"] = {**VARIANTS["acct-h-entry-batch-open-rep"],
                                                 "herd_entry": True}  # fmt: skip
+# docs/p7-scale.md: R2 with the representative scaled to the node (EntryParams.scale) and the
+# seed field per settlement (CroplandParams.seed_rule = "settlements", the area rule fixed by
+# the owner after step 2: S2), and S2 with the low-input cap (ProductionParams.labour_cap, step
+# 3: b/q of the herds, the hunters or both; "c0" the empty cap, the numerical control)
+VARIANTS["acct-h-entry-batch-open-rep-s2"] = {
+    **VARIANTS["acct-h-entry-batch-open-rep"], "entry_scale": True, "seed_rule": "settlements"
+}  # fmt: skip
+CAP_ROWS: dict[str, tuple[str, ...]] = {
+    "herd": ("pastoral", "transhumant"), "hunt": ("hunter",),
+    "both": ("pastoral", "transhumant", "hunter"),
+}  # fmt: skip
+"""docs/p7-scale.md §7: the capped livelihoods of each case."""
+CAP_RATIOS: tuple[float, ...] = (1.0, 10.0, 100.0, 1000.0)
+"""docs/p7-scale.md §7.2: the scanned ``b/q`` (【仮置】, sensitivity only)."""
+VARIANTS["acct-h-entry-batch-open-rep-s2-c0"] = {**VARIANTS["acct-h-entry-batch-open-rep-s2"],
+                                                 "labour_cap": {}}  # fmt: skip
+VARIANTS.update({
+    f"acct-h-entry-batch-open-rep-s2-{case}{int(r)}": {
+        **VARIANTS["acct-h-entry-batch-open-rep-s2"], "labour_cap": dict.fromkeys(rows, r)}
+    for case, rows in CAP_ROWS.items() for r in CAP_RATIOS
+})  # fmt: skip
 # docs/p7-rep.md: swA, swA-burnt and swA-snap with the open share layer loaded (it was not:
 # p7_swida.needs_layers, docs/p7-budget.md §4.3), so the clearing is v (1 - s_open) as decided
 VARIANTS.update({f"{v}-open": {**VARIANTS[v], "open_layers": True}
@@ -299,6 +320,8 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
         e_more: dict[str, Any] = {}
         if spec.get("entry_land") is not None:  # docs/p7-rep.md R2
             e_more["land"] = str(spec["entry_land"])
+        if spec.get("entry_scale"):  # docs/p7-scale.md §2.1
+            e_more["scale"] = True
         ep = None if entry is None else EntryParams(trigger=entry, batch=batch, **e_more)
         more: dict[str, Any] = {}
         if open_land:  # docs/p7-budget.md §6: open land is cleared at no cost
@@ -313,7 +336,12 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
             ip, budget=bud, fallow=dataclasses.replace(ip.fallow, transfer=True),
             burn=dataclasses.replace(ip.burn, split_vegetation=True),
         )  # fmt: skip
-        opts = dataclasses.replace(opts, cropland=dataclasses.replace(opts.cropland, intensity=ip))
+        cl_more: dict[str, Any] = {}
+        if spec.get("seed_rule") is not None:  # docs/p7-scale.md §2.2
+            cl_more["seed_rule"] = str(spec["seed_rule"])
+        opts = dataclasses.replace(
+            opts, cropland=dataclasses.replace(opts.cropland, intensity=ip, **cl_more)
+        )
         if entry is not None:
             out["entry"] = entry
         else:  # docs/p7-budget.md: the budget without the entry
@@ -325,9 +353,21 @@ def trig_options(cls: Any, changes: dict[str, Any], spec: dict[str, Any]) -> tup
         for key in ("open_required", "entry_land", "herd_entry"):  # docs/p7-rep.md
             if spec.get(key):
                 out[key] = spec[key]
+        for key in ("entry_scale", "seed_rule"):  # docs/p7-scale.md
+            if spec.get(key):
+                out[key] = spec[key]
+    cap = spec.get("labour_cap")
+    if cap is not None:  # docs/p7-scale.md step 3
+        out["labour_cap"] = dict(cap)
 
     class Trig(cls):  # type: ignore[misc]
         options = opts
+
+        def system_params(self, p: Any) -> dict[str, Any]:
+            sp: dict[str, Any] = super().system_params(p)
+            if cap is not None:
+                sp["production"] = dataclasses.replace(sp["production"], labour_cap=dict(cap))
+            return sp
 
     if not open_land:
         return Trig, out
