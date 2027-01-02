@@ -334,3 +334,10 @@ $G_T(s)=Q_T(s)-Q_T(0)$（C は 0 から、CL は L から。CL の初年の冬�
   `1000., 1400., 1500., 2000.`→`1000.0, 1400.0, 1500.0, 2000.0`；`450000*u, 600*u, np.array([.2])`→
   `450000 * u, 600 * u, np.array([0.2])`；`nonfarm=.1, town=1200., town_farmers=.2, rent_share=.2`→
   `nonfarm=0.1, town=1200.0, town_farmers=0.2, rent_share=0.2`；`250.`→`250.0`（2 か所）。
+
+## 19. レビュー後の同一性（commit d0b3f3d、`PYTHONHASHSEED=0`）
+
+地域 4 本（`p7flow-id2-regional` と `p7m-id-merged`）、世界 seed 0（`p7flow-id2-world` と `p7fix-id2-world`）、acct-h の窓
+−7,200 → −6,900（`p7flow-id2-win` と `p7ret-base-win`）の三つとも IDENTICAL（窓は `trace.npz`・`series.json`・`mass.npy`・
+`final_knowledge.npz` がバイト一致）。記録：`p7flow-logs/identity2.log`。`make check`：1,842 passed、42 deselected、
+2 xfailed。
