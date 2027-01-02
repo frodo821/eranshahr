@@ -129,7 +129,7 @@ LEDGER_COLUMNS: Final = (
     "days_year_rows",  # ... of the year-round rows (counted once)
     "over",  # realised days beyond D N_f (> 0 only where two seasons each get a year)
     "seed_free_ha",  # new seed-field land opened without clearing days (0: paid)
-    "seed_paid_ha",  # new seed-field land funded from H_clear
+    "seed_paid_ha",  # new seed-field land realised under the budget (zero unit cost included)
     "fire_seed",  # Γ of seed-field land opened without days (0 with the budget)
     "fire_paid",  # Γ of the land cleared with days (share of Ω per year)
     "infield_stock",  # Σ A ds of the settlements' discs over Ω (the intensity's land)

@@ -1060,6 +1060,8 @@ def labour_transition(
     entry_weights: NDArray[np.float64] | None = None,
     revert_entry: bool = False,
     low: NDArray[np.float64] | None = None,
+    recorder: Any = None,
+    substep_factor: int | np.integer[Any] = 1,
 ) -> tuple[NDArray[np.float64], int]:
     """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
     higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
@@ -1091,7 +1093,14 @@ def labour_transition(
     (``docs/p7-returns-design.md`` §5.2, default ``False``): a node whose shares were all on
     livelihoods it does not have starts from those entry weights instead of ``m``. ``low``
     (``(K, N)``, :func:`low_cap`): the factor shares with the low-input cap's labour weights,
-    recomputed every substage (:func:`labour_weights`)."""
+    recomputed every substage (:func:`labour_weights`). ``recorder`` (diagnostic,
+    ``docs/p7-flow.md`` §3, ``None`` by default): an object with a boolean ``mask`` ``(N,)`` and
+    the methods ``begin(shares, s)`` (the shares given and those the integration starts from,
+    ``(K, N)``), ``substep(nodes, h, stages, x_new, x_clipped)`` (per substep of the masked
+    nodes: the three stages' pairwise flows ``F[j, k]`` (``j -> k``, per year), entry inflows
+    ``ε m`` and outflows ``ε s``) and ``end(out, out_normalised)``; it changes nothing.
+    ``substep_factor`` (diagnostic, default 1): the substep counts multiplied by this; a
+    positive integer (anything else raises ``ValueError``)."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -1099,6 +1108,12 @@ def labour_transition(
     k_n = lam.shape[0]
     if r.shape != (k_n,) or np.any(r < 0) or entry < 0:
         raise ValueError(f"need {k_n} non-negative rates and entry, got {r}, {entry}")
+    if (
+        isinstance(substep_factor, bool)
+        or not isinstance(substep_factor, (int, np.integer))
+        or substep_factor < 1
+    ):
+        raise ValueError(f"substep_factor must be a positive integer, got {substep_factor!r}")
     avail = (lam > 0) & (ref > 0)
     w_ref = np.where(avail, ref, 0.0)
     tot_ref = w_ref.sum(axis=0)
@@ -1113,7 +1128,11 @@ def labour_transition(
     s = np.where(tot > 0, s / np.where(tot > 0, tot, 1.0), m_entry if revert_entry else m)
     h = np.maximum(np.asarray(labour, dtype=np.float64), min_labour)
     rate = (float(r.max()) if k_n else 0.0) + entry
+    if recorder is not None:
+        recorder.begin(np.asarray(shares, dtype=np.float64), s)
     if rate <= 0 or dt <= 0:
+        if recorder is not None:
+            recorder.end(s, s)
         return s, 0
     cap_kn = None if cap is None else _cap_kn(cap, lam.shape)
     sig = factor_shares(lam, ref, a_k, s, h, cap_kn, low)
@@ -1125,6 +1144,8 @@ def labour_transition(
     need = np.maximum(dt * stiff / TRANSITION_CFL, dt * rate)
     n_sub = 2 ** np.ceil(np.log2(np.maximum(need, 1.0) - 1e-9)).clip(0, None).astype(np.int64)
     n_sub = np.minimum(n_sub, TRANSITION_MAX_SUBSTEPS)
+    if substep_factor != 1:  # diagnostic (docs/p7-flow.md §4)
+        n_sub = n_sub * substep_factor
     r_row = r[None, :]
     b_row = (1.0 - a_k)[None, :]
     out = s.copy()
@@ -1161,6 +1182,8 @@ def labour_transition(
                 0.0,
             )
         rates_n = np.broadcast_to(r_row, ok.shape)
+        want = None if recorder is None else np.asarray(recorder.mask, dtype=bool)[sel]
+        stages: list[tuple[NDArray[np.float64], ...]] = []
         lin_c = y_c = None
         if low is not None:  # log(b h) and log(Λ (h/H°)^(1-a)): the cap binds where b h x < Y
             b_s = np.ascontiguousarray(np.asarray(low, dtype=np.float64)[:, sel].T)
@@ -1213,18 +1236,37 @@ def labour_transition(
             d = np.empty_like(ds)
             np.put_along_axis(d, order, ds, axis=1)
             out_d: NDArray[np.float64] = d + entry * (m_s - x)  # noqa: B023
+            if want is not None and want.any():  # noqa: B023 (diagnostic: pairwise flows)
+                xw, sw, rw = x[want], sg[want], rates_n[want]  # noqa: B023
+                o_w = order[want]  # noqa: B023
+                rank = np.empty_like(o_w)
+                np.put_along_axis(rank, o_w, np.tile(np.arange(x.shape[1]), (len(xw), 1)), axis=1)
+                flow = np.where(
+                    rank[:, :, None] < rank[:, None, :],
+                    rw[:, None, :]
+                    * (sw[:, None, :] * xw[:, :, None] - sw[:, :, None] * xw[:, None, :]),
+                    0.0,
+                )
+                stages.append((flow, entry * m_s[want], entry * xw))  # noqa: B023
             return out_d
 
         x = np.ascontiguousarray(s[:, sel].T)
         hs = dt / n
         for _ in range(n):
+            stages.clear()
             x1 = x + hs * rhs(x)
             x2 = 0.75 * x + 0.25 * (x1 + hs * rhs(x1))
             x = x / 3.0 + 2.0 / 3.0 * (x2 + hs * rhs(x2))
+            x_new = x
             x = np.where(ok, np.maximum(x, 0.0), 0.0)  # round-off only
+            if want is not None and want.any():
+                recorder.substep(sel[want], hs, list(stages), x_new[want], x[want])
         out[:, sel] = x.T
     tot = out.sum(axis=0)
+    raw = out
     out = np.where(tot > 0, out / np.where(tot > 0, tot, 1.0), 0.0)
+    if recorder is not None:
+        recorder.end(raw, out)
     return out, int(n_sub.max(initial=0))
 
 
