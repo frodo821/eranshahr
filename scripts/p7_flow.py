@@ -625,7 +625,7 @@ def curve_stats(
                         fix += (b**t) * (y_hi - y_lo) / 2e-4
                     rec[f"{hz}_{b}"] = {
                         "dQ": {f"{d:g}": v for d, v in dq.items()},
-                        "average_from_0": dq[1e-2] / 1e-2,
+                        "slope_G_over_s": dq[1e-2] / 1e-2,
                         "marginal_1pct": feas,
                         "left_1pct": (qq(y_of(1e-2)) - qq(lo)) / 1e-4,
                         "right_1pct": (qq(hi) - qq(y_of(1e-2))) / 1e-4,
@@ -705,15 +705,15 @@ def cmd_analyze(args: argparse.Namespace) -> None:
                     "dQ_over_dQ1pct_median": {d: _med([w["dQ"][d] / w["dQ"]["0.01"] for w in v])
                                               for d in v[0]["dQ"]},
                     **{m: _med([w[m] for w in v]) for m in
-                       ("average_from_0", "marginal_1pct", "left_1pct", "right_1pct",
+                       ("slope_G_over_s", "marginal_1pct", "left_1pct", "right_1pct",
                         "marginal_1pct_wide", "fixed_area_marginal_1pct")},
-                    "marginal_over_average_median": _med([w["marginal_1pct"] / w["average_from_0"]
+                    "marginal_over_slope_median": _med([w["marginal_1pct"] / w["slope_G_over_s"]
                                                           for w in v]),
                     "fixed_over_feasible_median": _med([w["fixed_area_marginal_1pct"]
                                                         / w["marginal_1pct"] for w in v]),
                     "marginal_positive": int(sum(w["marginal_1pct"] > 0 for w in v)),
-                    "average_positive": int(sum(w["average_from_0"] > 0 for w in v)),
-                    "concave_sites": int(sum(w["marginal_1pct"] < w["average_from_0"] for w in v)),
+                    "slope_positive": int(sum(w["slope_G_over_s"] > 0 for w in v)),
+                    "concave_sites": int(sum(w["marginal_1pct"] < w["slope_G_over_s"] for w in v)),
                 }  # fmt: skip
             per["year0_split_1pct_median"] = {
                 k: _med([x[key]["year0_split_1pct"][k] for x in cs])
@@ -727,6 +727,9 @@ def cmd_analyze(args: argparse.Namespace) -> None:
             curve[key] = per
         part["curve"] = curve
         part["ledger"] = ledger_stats(ar, c)
+        part["gains"] = gain_stats(ar, c)
+        part["cl_minus_l"] = cl_minus_l(ar, c)
+        part["outflow"] = outflow_stats(ar, c)
         # §3 and §4
         flows: dict[str, Any] = {}
         for kind in ("standard", "half"):
@@ -832,9 +835,104 @@ def ledger_stats(ar: Arrays, c: str) -> dict[str, Any]:
     return out
 
 
+def gain_stats(ar: Arrays, c: str) -> dict[str, Any]:
+    """p7-flow-review §2: the net gain ``G_T(s) = Q_T(s) - Q_T(0)`` itself (C from 0, CL from L;
+    β = 1), kept apart from the per-share slope ``G_T(s) / s``: per ``s`` the median and the
+    positive count; ``G_1(1 %) / max_s G_1(s)``; where the maximum lies; the winter total
+    (rain, canal, stream) at the start of the year after 10 and 28 updates."""
+    w = [ar.names.index(x) for x in ("rain", "canal", "stream")]
+    out: dict[str, Any] = {}
+    for fam in ("C", "CL"):
+        for mode in ("held", "once"):
+            g: dict[int, list[np.ndarray]] = {1: [], 29: []}
+            win: list[np.ndarray] = []
+            for i, site in enumerate(ar.sites):
+                base = "0" if fam == "C" else f"L@{int(site['herd'])}"
+                y0 = ar.get(c, "standard", i, base, mode, "y")
+                ys = [ar.get(c, "curve", i, f"{fam}@{d:g}", mode, "y") for d in DELTAS]
+                for t in g:
+                    g[t].append(np.array([(y[:t] - y0[:t]).sum() for y in ys]))
+                win.append(np.array([ar.get(c, "curve", i, f"{fam}@{d:g}", mode, "shares")[:, w]
+                                     .sum(axis=1) for d in DELTAS]))  # fmt: skip
+            rec: dict[str, Any] = {"deltas": [f"{d:g}" for d in DELTAS]}
+            j1 = DELTAS.index(1e-2)
+            for t, v in g.items():
+                a = np.stack(v)  # (S, D)
+                rec[f"G{t}_median"] = [float(x) for x in np.median(a, axis=0)]
+                rec[f"G{t}_positive"] = [int(x) for x in (a > 0).sum(axis=0)]
+                rec[f"G{t}_over_s_median"] = [float(x) for x in
+                                              np.median(a / np.array(DELTAS), axis=0)]  # fmt: skip
+                best = a.max(axis=1)
+                ratio_best = a[:, j1] / np.where(best > 0, best, np.nan)
+                rec[f"G{t}_1pct_over_max_median"] = _med(list(ratio_best))
+                arg = np.array(DELTAS)[a.argmax(axis=1)]
+                rec[f"G{t}_argmax_counts"] = {f"{d:g}": int((arg == d).sum()) for d in DELTAS
+                                              if (arg == d).any()}  # fmt: skip
+            ws = np.stack(win)  # (S, D, T): the 29 start-of-year records, the last after 28
+            rec["winter_after_updates_median"] = {
+                f"{d:g}": {str(u): float(np.median(ws[:, k, u])) for u in (0, 1, 10, 28)}
+                for k, d in enumerate(DELTAS)
+            }
+            out[f"{fam}/{mode}"] = rec
+    return out
+
+
+def cl_minus_l(ar: Arrays, c: str) -> dict[str, Any]:
+    """p7-flow-review §2.3: the 29-year CL - L per site split by livelihood (the winter rows,
+    both herd rows, hunting, the rest, all), medians of each column (they do not add up);
+    the B > 0 nodes."""
+    w = [ar.names.index(x) for x in ("rain", "canal", "stream")]
+    hd = [ar.names.index(x) for x in HERDS]
+    hu = [ar.names.index("hunter")]
+    out: dict[str, Any] = {}
+    for mode in ("held", "once"):
+        cols: dict[str, list[float]] = {"winter": [], "herds": [], "hunter": [], "rest": [],
+                                        "all": []}  # fmt: skip
+        pos: list[int] = []
+        for i, site in enumerate(ar.sites):
+            h = int(site["herd"])
+            d = (ar.get(c, "standard", i, f"CL@{h}", mode, "liv")[:, 3]
+                 - ar.get(c, "standard", i, f"L@{h}", mode, "liv")[:, 3]).sum(axis=0)  # fmt: skip
+            cols["winter"].append(float(d[w].sum()))
+            cols["herds"].append(float(d[hd].sum()))
+            cols["hunter"].append(float(d[hu].sum()))
+            cols["rest"].append(float(d.sum() - d[w + hd + hu].sum()))
+            b = float((ar.get(c, "standard", i, f"CL@{h}", mode, "y")
+                       - ar.get(c, "standard", i, f"L@{h}", mode, "y")).sum())  # fmt: skip
+            cols["all"].append(b)
+            if b > 0:
+                pos.append(int(site["node"]))
+        out[mode] = {**{k: _med(v) for k, v in cols.items()}, "B_positive_nodes": pos}
+    return out
+
+
+def outflow_stats(ar: Arrays, c: str) -> dict[str, Any]:
+    """p7-flow-review §2.2: the 29-year flow out of the winter rows to the other rows, the share
+    going to the selected herd row and to both herd rows (the knowledge key ``livestock``),
+    per site, medians."""
+    w = [ar.names.index(x) for x in ("rain", "canal", "stream")]
+    hd = [ar.names.index(x) for x in HERDS]
+    out: dict[str, Any] = {}
+    for nm in ("C", "CL"):
+        for mode in ("held", "once"):
+            sel, both = [], []
+            for i, site in enumerate(ar.sites):
+                h = int(site["herd"])
+                name = nm if nm == "C" else f"CL@{h}"
+                f = ar.get(c, "standard", i, name, mode, "flow_flow")[:, w, :].sum(axis=(0, 1))
+                f[w] = 0.0
+                tot = f.sum()
+                sel.append(float(f[h] / tot) if tot > 0 else None)
+                both.append(float(f[hd].sum() / tot) if tot > 0 else None)
+            out[f"{nm}/{mode}"] = {"to_selected_herd_row_median": _med(sel),
+                                   "to_both_herd_rows_median": _med(both)}  # fmt: skip
+    return out
+
+
 def kink_stats(ar: Arrays, c: str, ratio: Mapping[str, float]) -> dict[str, Any]:
-    """§4: per year of L and CL (held, once) the herd's r, r*, the years at the start below
-    r*, both one-sided MPs at the start (b and (1 - a) q r^-a)."""
+    """§4: per year of L and CL (held, once) the selected herd row's r (the year's labour, i.e.
+    at the start of the year), r*, the years below r* (the cap's linear side), both one-sided
+    MPs at the kink (b and (1 - a) b) and the free side at r ((1 - a) q r^-a)."""
     out: dict[str, Any] = {}
     for nm in ("L", "CL"):
         for mode in ("held", "once"):
@@ -860,7 +958,14 @@ def kink_stats(ar: Arrays, c: str, ratio: Mapping[str, float]) -> dict[str, Any]
                 "below_sites_per_year": [int(v) for v in below_a.sum(axis=0)],
                 "first_year_above_median": _med([float(np.argmax(~x)) if (~x).any() else None
                                                  for x in below_a]),
+                "never_at_or_above_sites": int(below_a.all(axis=1).sum()),
+                "ever_at_or_above_nodes": [int(ar.sites[j]["node"]) for j in
+                                           np.flatnonzero(~below_a.all(axis=1))],
+                "linear_site_years": [int(below_a.sum()), int(below_a.size)],
                 "mp_linear_b_median": float(np.median(np.asarray(mp_l)[:, 0])),
+                "mp_free_side_at_kink_median": float(np.median(
+                    (1.0 - ar.alpha[[int(x["herd"]) for x in ar.sites]])
+                    * np.asarray(mp_l)[:, 0])),
                 "mp_free_median_by_year": [float(v) for v in np.nanmedian(np.asarray(mp_r),
                                                                           axis=0)],
             }  # fmt: skip

@@ -87,6 +87,24 @@ def test_substep_factor_one_is_identical_and_two_is_close() -> None:
     assert err[0] > err[1] > err[2]  # the substeps converge
 
 
+@pytest.mark.parametrize("bad", [0, -1, 1.5, 2.0, True, "2", None])
+def test_substep_factor_rejects_anything_but_a_positive_integer(bad: Any) -> None:
+    shares, lam, ref, alpha, farm, rates = _case(1)
+    with pytest.raises(ValueError, match="substep_factor"):
+        labour_transition(shares, lam, ref, alpha, farm, rates, 0.02, 1.0, substep_factor=bad)
+    with pytest.raises(ValueError, match="substep_factor"):  # also where nothing would move
+        labour_transition(shares, lam, ref, alpha, farm, rates * 0, 0.0, 1.0, substep_factor=bad)
+
+
+def test_substep_factor_accepts_numpy_integers() -> None:
+    shares, lam, ref, alpha, farm, rates = _case(1)
+    a = labour_transition(shares, lam, ref, alpha, farm, rates, 0.02, 1.0, substep_factor=2)
+    b = labour_transition(shares, lam, ref, alpha, farm, rates, 0.02, 1.0,
+                          substep_factor=np.int64(2))  # fmt: skip
+    assert np.array_equal(a[0], b[0])
+    assert a[1] == b[1]
+
+
 # -- §7: the default path's capacity with towns (not changed in this stage) -----------------
 
 K_TOWN = 30.0

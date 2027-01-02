@@ -1061,7 +1061,7 @@ def labour_transition(
     revert_entry: bool = False,
     low: NDArray[np.float64] | None = None,
     recorder: Any = None,
-    substep_factor: int = 1,
+    substep_factor: int | np.integer[Any] = 1,
 ) -> tuple[NDArray[np.float64], int]:
     """Advance the labour shares (``(K, N)``) by ``dt`` years toward the livelihoods with
     higher marginal products (module docstring): ``ds_k/dt = Σ_j ρ_jk (σ_k s_j - σ_j
@@ -1099,7 +1099,8 @@ def labour_transition(
     ``(K, N)``), ``substep(nodes, h, stages, x_new, x_clipped)`` (per substep of the masked
     nodes: the three stages' pairwise flows ``F[j, k]`` (``j -> k``, per year), entry inflows
     ``ε m`` and outflows ``ε s``) and ``end(out, out_normalised)``; it changes nothing.
-    ``substep_factor`` (diagnostic, default 1): the substep counts multiplied by this."""
+    ``substep_factor`` (diagnostic, default 1): the substep counts multiplied by this; a
+    positive integer (anything else raises ``ValueError``)."""
     lam = np.asarray(potential, dtype=np.float64)
     ref = np.asarray(reference, dtype=np.float64)
     a_k = np.asarray(alpha, dtype=np.float64)
@@ -1107,6 +1108,12 @@ def labour_transition(
     k_n = lam.shape[0]
     if r.shape != (k_n,) or np.any(r < 0) or entry < 0:
         raise ValueError(f"need {k_n} non-negative rates and entry, got {r}, {entry}")
+    if (
+        isinstance(substep_factor, bool)
+        or not isinstance(substep_factor, (int, np.integer))
+        or substep_factor < 1
+    ):
+        raise ValueError(f"substep_factor must be a positive integer, got {substep_factor!r}")
     avail = (lam > 0) & (ref > 0)
     w_ref = np.where(avail, ref, 0.0)
     tot_ref = w_ref.sum(axis=0)
@@ -1138,7 +1145,7 @@ def labour_transition(
     n_sub = 2 ** np.ceil(np.log2(np.maximum(need, 1.0) - 1e-9)).clip(0, None).astype(np.int64)
     n_sub = np.minimum(n_sub, TRANSITION_MAX_SUBSTEPS)
     if substep_factor != 1:  # diagnostic (docs/p7-flow.md §4)
-        n_sub = n_sub * int(substep_factor)
+        n_sub = n_sub * substep_factor
     r_row = r[None, :]
     b_row = (1.0 - a_k)[None, :]
     out = s.copy()
